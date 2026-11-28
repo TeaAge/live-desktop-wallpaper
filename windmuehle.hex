@@ -1,0 +1,381 @@
+# =====================================================================
+#  Windmühle (IMO 2011, Aufgabe 2) – handgeschriebener x86-64 Maschinencode
+#  Kein Assembler, kein Compiler, kein Linker. Jedes Byte von Hand.
+#  Format: Hexbytes, alles nach '#' ist Kommentar.
+#
+#  Speicherkarte (ein Segment, geladen ab 0x400000, RWX):
+#    0x400000  ELF-Header + Program-Header
+#    0x400078  X-Koordinaten (9 dwords)     0x40009C  Y-Koordinaten
+#    0x4000C0  timespec für nanosleep (40 ms)
+#    0x4000D0  Texte
+#    0x4001C8  Code (Einsprungpunkt)
+#    0x402000  Variablen (bss, mit Nullen gefüllt)
+#      +00 PIVOT  +04 DX  +08 DY  +0C BEST  +10 BX  +14 BY  +18 KK
+#      +1C STEP   +20 REMAIN  +24 NLINKS  +28 NRECHTS
+#      +30 FX(q)  +38 FY(q)  +40 PX(q)  +48 PY(q)  +50 NORM(q)  +58 LCH(b)
+#      +60 CNT[9]
+#    0x403000  Bildpuffer
+# =====================================================================
+
+# ---------- ELF-Header ----------
+7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00
+02 00 3e 00 01 00 00 00
+c8 01 40 00 00 00 00 00            # Einsprung 0x4001C8
+40 00 00 00 00 00 00 00            # Program-Header bei 0x40
+00 00 00 00 00 00 00 00
+00 00 00 00
+40 00 38 00 01 00 00 00 00 00 00 00
+# ---------- Program-Header ----------
+01 00 00 00 07 00 00 00            # PT_LOAD, rwx
+00 00 00 00 00 00 00 00
+00 00 40 00 00 00 00 00
+00 00 40 00 00 00 00 00
+3e 06 00 00 00 00 00 00            # Dateigröße 0x63E = 1598
+00 80 00 00 00 00 00 00            # Speichergröße 32 KB
+00 10 00 00 00 00 00 00
+
+# ---------- 0x078: X[A..I] ----------
+08 00 00 00 19 00 00 00 2f 00 00 00 37 00 00 00 28 00 00 00
+12 00 00 00 04 00 00 00 1e 00 00 00 32 00 00 00
+# ---------- 0x09C: Y[A..I] ----------
+03 00 00 00 01 00 00 00 04 00 00 00 0c 00 00 00 0a 00 00 00
+0b 00 00 00 10 00 00 00 12 00 00 00 13 00 00 00
+# ---------- 0x0C0: timespec {0 s, 40 000 000 ns} ----------
+00 00 00 00 00 00 00 00 00 5a 62 02 00 00 00 00
+# ---------- 0x0D0: S_TOP (38) "ESC[H Windmühle – IMO 2011, Aufgabe 2\n" ----------
+1b 5b 48 57 69 6e 64 6d c3 bc 68 6c 65 20 e2 80 93 20
+49 4d 4f 20 32 30 31 31 2c 20 41 75 66 67 61 62 65 20 32 0a
+# ---------- 0x0F6: "Schritt " (8) ----------
+53 63 68 72 69 74 74 20
+# ---------- 0x0FE: "   Drehpunkt: " (14) ----------
+20 20 20 44 72 65 68 70 75 6e 6b 74 3a 20
+# ---------- 0x10C: "   Seiten: <cyan>●<reset> " (26) ----------
+20 20 20 53 65 69 74 65 6e 3a 20 1b 5b 31 3b 33 36 6d e2 97 8f 1b 5b 30 6d 20
+# ---------- 0x126: " <grün>●<reset> " (16) ----------
+20 1b 5b 31 3b 33 32 6d e2 97 8f 1b 5b 30 6d 20
+# ---------- 0x136: "ESC[K\nBesuche: " (13) ----------
+1b 5b 4b 0a 42 65 73 75 63 68 65 3a 20
+# ---------- 0x143: Legende (116) ----------
+1b 5b 4b 0a
+1b 5b 31 3b 33 31 6d e2 97 8f 1b 5b 30 6d                 # rot ●
+20 44 72 65 68 70 75 6e 6b 74 20 20 20                     # " Drehpunkt   "
+1b 5b 31 3b 33 33 6d e2 97 8f 1b 5b 30 6d                 # gelb ●
+20 61 75 66 20 64 65 72 20 4c 69 6e 69 65 20 20 20         # " auf der Linie   "
+1b 5b 31 3b 33 36 6d e2 97 8f 1b 5b 31 3b 33 32 6d e2 97 8f 1b 5b 30 6d   # cyan ● grün ●
+20 64 69 65 20 7a 77 65 69 20 53 65 69 74 65 6e 20 64 65 72 20 4c 69 6e 69 65   # " die zwei Seiten der Linie"
+1b 5b 4b 0a
+# ---------- 0x1B7: S_INIT "ESC[2J ESC[?25l" (10) ----------
+1b 5b 32 4a 1b 5b 3f 32 35 6c
+# ---------- 0x1C1: S_END "ESC[?25h\n" (7) ----------
+1b 5b 3f 32 35 68 0a
+
+# =====================================================================
+#  CODE   (Offsets @n relativ zum Codebeginn 0x4001C8)
+# =====================================================================
+# --- Start: Bildschirm löschen, Cursor aus ---
+b8 01 00 00 00                     # @0    eax = 1 (write)
+bf 01 00 00 00                     # @5    edi = 1
+be b7 01 40 00                     # @10   esi = S_INIT
+ba 0a 00 00 00                     # @15   edx = 10
+0f 05                              # @20   syscall
+c7 04 25 00 20 40 00 05 00 00 00   # @22   PIVOT = 5 (F: 4 Punkte drüber, 4 drunter)
+c7 04 25 04 20 40 00 01 00 00 00   # @33   D = (1,0) waagrecht
+c7 04 25 20 20 40 00 32 00 00 00   # @44   REMAIN = 50 Drehpunktwechsel
+c7 04 25 74 20 40 00 01 00 00 00   # @55   CNT[F] = 1
+
+# --- MAIN_LOOP @66: nächsten Drehpunkt suchen ---
+8b 1c 25 00 20 40 00               # @66   ebx = PIVOT
+c7 04 25 0c 20 40 00 ff ff ff ff   # @73   BEST = -1
+31 c9                              # @84   ecx = 0
+# FN_LOOP @86
+39 d9                              # @86   i == pivot?
+74 71                              # @88   -> FN_NEXT
+8b 34 8d 78 00 40 00               # @90   esi = X[i]
+2b 34 9d 78 00 40 00               # @97   esi -= X[p]      (vx)
+8b 3c 8d 9c 00 40 00               # @104  edi = Y[i]
+2b 3c 9d 9c 00 40 00               # @111  edi -= Y[p]      (vy)
+8b 04 25 04 20 40 00               # @118  eax = DX
+0f af c7                           # @125  eax *= vy
+8b 14 25 08 20 40 00               # @128  edx = DY
+0f af d6                           # @135  edx *= vx
+29 d0                              # @138  eax = Kreuzprodukt(D, v)
+74 3d                              # @140  0 -> liegt auf Linie -> FN_NEXT
+7f 04                              # @142  >0 -> FN_POS
+f7 de                              # @144  vx = -vx
+f7 df                              # @146  vy = -vy
+# FN_POS @148
+83 3c 25 0c 20 40 00 ff            # @148  BEST == -1 ?
+74 18                              # @156  -> FN_TAKE
+8b 04 25 10 20 40 00               # @158  eax = BX
+0f af c7                           # @165  eax *= vy
+8b 14 25 14 20 40 00               # @168  edx = BY
+0f af d6                           # @175  edx *= vx
+29 d0                              # @178  Kreuzprodukt(B, v)
+7d 15                              # @180  >=0 -> nicht früher -> FN_NEXT
+# FN_TAKE @182
+89 0c 25 0c 20 40 00               # @182  BEST = i
+89 34 25 10 20 40 00               # @189  BX = vx
+89 3c 25 14 20 40 00               # @196  BY = vy
+# FN_NEXT @203
+ff c1                              # @203  i++
+83 f9 09                           # @205  i == 9 ?
+75 84                              # @208  -> FN_LOOP
+
+# --- Animation: 8 Zwischenbilder, Richtung von D nach B drehen ---
+c7 04 25 18 20 40 00 01 00 00 00   # @210  KK = 1
+# ANIM_LOOP @221
+8b 0c 25 18 20 40 00               # @221  ecx = k
+b8 08 00 00 00                     # @228  eax = 8
+29 c8                              # @233  eax = 8-k
+89 c3                              # @235  ebx = 8-k
+0f af 04 25 04 20 40 00            # @237  eax *= DX
+89 ca                              # @245  edx = k
+0f af 14 25 10 20 40 00            # @247  edx *= BX
+01 d0                              # @255  eax += edx
+48 98                              # @257  cdqe
+48 89 04 25 30 20 40 00            # @259  FX = rax
+89 d8                              # @267  eax = 8-k
+0f af 04 25 08 20 40 00            # @269  eax *= DY
+89 ca                              # @277  edx = k
+0f af 14 25 14 20 40 00            # @279  edx *= BY
+01 d0                              # @287  eax += edx
+48 98                              # @289  cdqe
+48 89 04 25 38 20 40 00            # @291  FY = rax
+e8 bb 00 00 00                     # @299  call DRAW (@491)
+b8 23 00 00 00                     # @304  eax = 35 (nanosleep)
+bf c0 00 40 00                     # @309  edi = &timespec
+31 f6                              # @314  esi = 0
+0f 05                              # @316  syscall
+ff 04 25 18 20 40 00               # @318  k++
+83 3c 25 18 20 40 00 09            # @325  k == 9 ?
+75 8e                              # @333  -> ANIM_LOOP
+
+# --- Drehpunkt wechseln ---
+8b 0c 25 0c 20 40 00               # @335  ecx = BEST
+89 0c 25 00 20 40 00               # @342  PIVOT = BEST
+ff 04 8d 60 20 40 00               # @349  CNT[BEST]++
+8b 04 25 10 20 40 00               # @356  D = B
+89 04 25 04 20 40 00               # @363
+8b 04 25 14 20 40 00               # @370
+89 04 25 08 20 40 00               # @377
+ff 04 25 1c 20 40 00               # @384  STEP++
+ff 0c 25 20 20 40 00               # @391  REMAIN--
+0f 85 ae fe ff ff                  # @398  != 0 -> MAIN_LOOP (@66)
+
+# --- Ende: Cursor wieder an, exit(0) ---
+b8 01 00 00 00                     # @404
+bf 01 00 00 00                     # @409
+be c1 01 40 00                     # @414  esi = S_END
+ba 07 00 00 00                     # @419
+0f 05                              # @424
+b8 3c 00 00 00                     # @426  exit
+31 ff                              # @431
+0f 05                              # @433
+
+# =====================================================================
+# PN @435: Zahl in eax dezimal nach [rdi] schreiben
+# =====================================================================
+53                                 # @435  push rbx
+bb 0a 00 00 00                     # @436  ebx = 10
+31 c9                              # @441  ecx = 0 (Ziffernzahl)
+31 d2                              # @443  PN_LOOP: edx = 0
+f7 f3                              # @445  div ebx
+83 c2 30                           # @447  Rest + '0'
+52                                 # @450  push rdx
+ff c1                              # @451  ecx++
+85 c0                              # @453  eax == 0 ?
+75 f2                              # @455  -> PN_LOOP
+58                                 # @457  PN_OUT: pop rax
+aa                                 # @458  stosb
+ff c9                              # @459  ecx--
+75 fa                              # @461  -> PN_OUT
+5b                                 # @463  pop rbx
+c3                                 # @464  ret
+
+# =====================================================================
+# BORDER @465: edx = linke Ecke, ebx = rechte Ecke + '\n', 60x '─'
+# =====================================================================
+89 d0                              # @465  eax = edx
+ab                                 # @467  stosd
+48 ff cf                           # @468  rdi--  (nur 3 Bytes UTF-8)
+b9 3c 00 00 00                     # @471  ecx = 60
+b8 e2 94 80 00                     # @476  B_LOOP: '─'
+ab                                 # @481
+48 ff cf                           # @482
+e2 f5                              # @485  loop B_LOOP
+89 d8                              # @487  eax = ebx
+ab                                 # @489  stosd
+c3                                 # @490  ret
+
+# =====================================================================
+# DRAW @491: ein Bild in den Puffer rendern und ausgeben
+# =====================================================================
+8b 0c 25 00 20 40 00               # @491  ecx = PIVOT
+48 63 04 8d 78 00 40 00            # @498  rax = X[p]
+48 89 04 25 40 20 40 00            # @506  PX = rax
+48 63 04 8d 9c 00 40 00            # @514  rax = Y[p]
+48 89 04 25 48 20 40 00            # @522  PY = rax
+48 8b 04 25 30 20 40 00            # @530  rax = FX
+48 0f af c0                        # @538  rax = FX²
+48 8b 1c 25 38 20 40 00            # @542  rbx = FY
+48 0f af db                        # @550  rbx = FY²
+48 01 d8                           # @554  rax += rbx
+48 89 04 25 50 20 40 00            # @557  NORM = |F|²
+# Zeichen für die Linie nach Steigung wählen
+8b 04 25 38 20 40 00               # @565  eax = FY
+99                                 # @572  cdq
+31 d0                              # @573
+29 d0                              # @575  eax = |FY|
+89 c3                              # @577  ebx = |FY|
+8b 04 25 30 20 40 00               # @579  eax = FX
+99                                 # @586
+31 d0                              # @587
+29 d0                              # @589  eax = |FX|
+b1 2d                              # @591  cl = '-'
+89 da                              # @593  edx = |FY|
+c1 e2 02                           # @595  edx *= 4
+39 d0                              # @598  |FX| > 4|FY| ?
+7f 1a                              # @600  -> STORE
+b1 7c                              # @602  cl = '|'
+39 d8                              # @604  |FX| < |FY| ?
+7c 14                              # @606  -> STORE
+b1 2f                              # @608  cl = '/'
+8b 04 25 30 20 40 00               # @610  eax = FX
+33 04 25 38 20 40 00               # @617  eax ^= FY
+78 02                              # @624  Vorzeichen verschieden -> STORE
+b1 5c                              # @626  cl = '\'
+88 0c 25 58 20 40 00               # @628  STORE: LCH = cl
+c7 04 25 24 20 40 00 00 00 00 00   # @635  NLINKS = 0
+c7 04 25 28 20 40 00 00 00 00 00   # @646  NRECHTS = 0
+bf 00 30 40 00                     # @657  edi = Puffer
+be d0 00 40 00                     # @662  esi = S_TOP
+b9 26 00 00 00                     # @667  38 Bytes
+f3 a4                              # @672  rep movsb
+ba e2 94 8c 00                     # @674  '┌'
+bb e2 94 90 0a                     # @679  '┐\n'
+e8 20 ff ff ff                     # @684  call BORDER (@465)
+31 f6                              # @689  y = 0
+# ROW_LOOP @691
+b8 e2 94 82 00                     # @691  '│'
+ab                                 # @696
+48 ff cf                           # @697
+31 ed                              # @700  x = 0
+# CELL_LOOP @702
+31 c9                              # @702  i = 0
+# PC_LOOP @704: liegt ein Punkt auf (x,y)?
+3b 2c 8d 78 00 40 00               # @704  x == X[i] ?
+75 0d                              # @711  -> PC_NEXT (@726)
+3b 34 8d 9c 00 40 00               # @713  y == Y[i] ?
+0f 84 26 01 00 00                  # @720  -> FOUND (@1020)
+ff c1                              # @726  PC_NEXT: i++
+83 f9 09                           # @728
+75 e3                              # @731  -> PC_LOOP
+# kein Punkt: Abstand zur Linie   4*(F×(c-P))² < |F|²  ?
+48 89 f0                           # @733  rax = y
+48 2b 04 25 48 20 40 00            # @736  rax -= PY
+48 0f af 04 25 30 20 40 00         # @744  rax *= FX
+48 89 eb                           # @753  rbx = x
+48 2b 1c 25 40 20 40 00            # @756  rbx -= PX
+48 0f af 1c 25 38 20 40 00         # @764  rbx *= FY
+48 29 d8                           # @773  rax -= rbx
+48 0f af c0                        # @776  rax = rax²
+48 c1 e0 02                        # @780  rax *= 4
+48 3b 04 25 50 20 40 00            # @784  < NORM ?
+7c 04                              # @792  -> IS_LINE
+b0 20                              # @794  al = ' '
+eb 07                              # @796  -> EMIT
+8a 04 25 58 20 40 00               # @798  IS_LINE: al = LCH
+aa                                 # @805  EMIT: stosb
+ff c5                              # @806  CELL_NEXT: x++
+83 fd 3c                           # @808  x == 60 ?
+75 91                              # @811  -> CELL_LOOP
+b8 e2 94 82 0a                     # @813  '│\n'
+ab                                 # @818
+ff c6                              # @819  y++
+83 fe 15                           # @821  y == 21 ?
+0f 85 75 ff ff ff                  # @824  -> ROW_LOOP
+ba e2 94 94 00                     # @830  '└'
+bb e2 94 98 0a                     # @835  '┘\n'
+e8 84 fe ff ff                     # @840  call BORDER
+# Statuszeilen
+be f6 00 40 00                     # @845  "Schritt "
+b9 08 00 00 00                     # @850
+f3 a4                              # @855
+8b 04 25 1c 20 40 00               # @857  eax = STEP
+e8 4e fe ff ff                     # @864  call PN
+be fe 00 40 00                     # @869  "   Drehpunkt: "
+b9 0e 00 00 00                     # @874
+f3 a4                              # @879
+8b 04 25 00 20 40 00               # @881  eax = PIVOT
+04 41                              # @888  + 'A'
+aa                                 # @890
+be 0c 01 40 00                     # @891  "   Seiten: ●"
+b9 1a 00 00 00                     # @896
+f3 a4                              # @901
+8b 04 25 24 20 40 00               # @903  eax = NLINKS
+e8 20 fe ff ff                     # @910  call PN
+be 26 01 40 00                     # @915  " ●"
+b9 10 00 00 00                     # @920
+f3 a4                              # @925
+8b 04 25 28 20 40 00               # @927  eax = NRECHTS
+e8 08 fe ff ff                     # @934  call PN
+be 36 01 40 00                     # @939  "Besuche: "
+b9 0d 00 00 00                     # @944
+f3 a4                              # @949
+31 db                              # @951  i = 0
+8d 43 41                           # @953  ST_LOOP: 'A'+i
+aa                                 # @956
+b0 3a                              # @957  ':'
+aa                                 # @959
+8b 04 9d 60 20 40 00               # @960  eax = CNT[i]
+e8 e7 fd ff ff                     # @967  call PN
+b0 20                              # @972  ' '
+aa                                 # @974
+ff c3                              # @975  i++
+83 fb 09                           # @977
+75 e3                              # @980  -> ST_LOOP
+be 43 01 40 00                     # @982  Legende
+b9 74 00 00 00                     # @987  116
+f3 a4                              # @992
+# Puffer ausgeben
+89 fa                              # @994  edx = rdi
+81 ea 00 30 40 00                  # @996  edx -= Puffer  (Länge)
+b8 01 00 00 00                     # @1002 write
+be 00 30 40 00                     # @1007
+bf 01 00 00 00                     # @1012
+0f 05                              # @1017
+c3                                 # @1019 ret
+# FOUND @1020: Punkt i farbig ausgeben
+b8 1b 5b 31 3b                     # @1020 "ESC[1;"
+ab                                 # @1025
+b0 33                              # @1026 '3'
+aa                                 # @1028
+3b 0c 25 00 20 40 00               # @1029 i == PIVOT ?
+75 04                              # @1036 -> NOT_PIVOT
+b0 31                              # @1038 rot
+eb 51                              # @1040 -> HAVE_COLOR
+48 63 04 8d 9c 00 40 00            # @1042 NOT_PIVOT: rax = Y[i]
+48 2b 04 25 48 20 40 00            # @1050 rax -= PY
+48 0f af 04 25 30 20 40 00         # @1058 rax *= FX
+48 63 1c 8d 78 00 40 00            # @1067 rbx = X[i]
+48 2b 1c 25 40 20 40 00            # @1075 rbx -= PX
+48 0f af 1c 25 38 20 40 00         # @1083 rbx *= FY
+48 29 d8                           # @1092 Seite = Vorzeichen
+b2 33                              # @1095 gelb (auf der Linie)
+74 16                              # @1097 -> SET
+7c 0b                              # @1099 <0 -> NEG
+b2 32                              # @1101 grün
+ff 04 25 28 20 40 00               # @1103 NRECHTS++
+eb 09                              # @1110 -> SET
+b2 36                              # @1112 NEG: cyan
+ff 04 25 24 20 40 00               # @1114 NLINKS++
+88 d0                              # @1121 SET: al = dl
+aa                                 # @1123 HAVE_COLOR: stosb
+b0 6d                              # @1124 'm'
+aa                                 # @1126
+8d 41 41                           # @1127 'A'+i
+aa                                 # @1130
+b8 1b 5b 30 6d                     # @1131 "ESC[0m"
+ab                                 # @1136
+e9 b0 fe ff ff                     # @1137 -> CELL_NEXT (@806)
+# Ende @1142  (Datei: 0x1C8 + 1142 = 1598 Bytes)
