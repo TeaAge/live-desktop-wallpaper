@@ -22,6 +22,8 @@ const MAX_HITS_PER_STEP: usize = 4096;
 const MAX_DT: f64 = 0.25;
 /// Upper bound for stored trail wedges.
 const MAX_TRAIL: usize = 8192;
+/// Upper bound for stored chords and ripples each.
+const MAX_EFFECTS: usize = 2048;
 /// A point whose remaining rotation angle is below this counts as "already on the line".
 const ANGLE_EPS: f64 = 1e-12;
 
@@ -72,6 +74,10 @@ pub struct Config {
     pub trail_seconds: f64,
     /// Rate limit for audible hit events (token bucket). 0 mutes all events.
     pub max_sounds_per_sec: f64,
+    /// How long the segment between consecutive pivots is kept (seconds). 0 = off.
+    pub chord_seconds: f64,
+    /// How long the ring emitted at each pivot change lives (seconds). 0 = off.
+    pub ripple_seconds: f64,
 }
 
 impl Default for Config {
@@ -80,14 +86,32 @@ impl Default for Config {
             num_points: 24,
             seed: 1,
             start_mode: StartMode::Balanced,
-            speed: 45f64.to_radians(),
+            speed: 30f64.to_radians(),
             rotation: Rotation::Clockwise,
             margin: 0.08,
             flash_decay: 0.35,
             trail_seconds: 1.5,
-            max_sounds_per_sec: 12.0,
+            max_sounds_per_sec: 8.0,
+            chord_seconds: 0.0,
+            ripple_seconds: 0.0,
         }
     }
+}
+
+/// Segment from the previous to the new pivot, recorded at a pivot change.
+#[derive(Clone, Copy, Debug)]
+pub struct Chord {
+    pub from: Vec2,
+    pub to: Vec2,
+    pub birth: f64,
+}
+
+/// Expanding ring emitted where the line met a point.
+#[derive(Clone, Copy, Debug)]
+pub struct Ripple {
+    pub pos: Vec2,
+    pub birth: f64,
+    pub note: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -167,6 +191,8 @@ pub struct Windmill {
     rotated: f64,
     events: Vec<HitEvent>,
     trail: VecDeque<Sweep>,
+    chords: VecDeque<Chord>,
+    ripples: VecDeque<Ripple>,
     time: f64,
     total_hits: u64,
     sound_tokens: f64,
@@ -186,6 +212,8 @@ impl Windmill {
             rotated: 0.0,
             events: Vec::new(),
             trail: VecDeque::new(),
+            chords: VecDeque::new(),
+            ripples: VecDeque::new(),
             time: 0.0,
             total_hits: 0,
             sound_tokens: 1.0,
@@ -215,6 +243,8 @@ impl Windmill {
         self.rotated = 0.0;
         self.events.clear();
         self.trail.clear();
+        self.chords.clear();
+        self.ripples.clear();
         self.time = 0.0;
         self.total_hits = 0;
         self.points[pivot].visits = 1;
@@ -257,6 +287,24 @@ impl Windmill {
         }
     }
 
+    pub fn set_chord_seconds(&mut self, seconds: f64) {
+        self.cfg.chord_seconds = seconds.max(0.0);
+        self.prune_effects();
+    }
+
+    pub fn set_ripple_seconds(&mut self, seconds: f64) {
+        self.cfg.ripple_seconds = seconds.max(0.0);
+        self.prune_effects();
+    }
+
+    /// Take over the effect lifetimes a style needs (chords, ripples).
+    pub fn apply_style(&mut self, style: &crate::style::Style) {
+        let chords = if style.chords.a > 0.0 { style.chord_seconds as f64 } else { 0.0 };
+        let ripples = if style.ripples.a > 0.0 { style.ripple_seconds as f64 } else { 0.0 };
+        self.set_chord_seconds(chords);
+        self.set_ripple_seconds(ripples);
+    }
+
     /// Change the world size. Points are scaled with it. Scaling is an affine map, so which side
     /// of the line each point is on (and therefore the proof's invariant) is preserved.
     pub fn resize(&mut self, width: f64, height: f64) {
@@ -265,8 +313,16 @@ impl Windmill {
             return;
         }
         let (sx, sy) = (w / self.width, h / self.height);
+        let scale = |v: Vec2| Vec2::new(v.x * sx, v.y * sy);
         for p in &mut self.points {
-            p.pos = Vec2::new(p.pos.x * sx, p.pos.y * sy);
+            p.pos = scale(p.pos);
+        }
+        for c in &mut self.chords {
+            c.from = scale(c.from);
+            c.to = scale(c.to);
+        }
+        for r in &mut self.ripples {
+            r.pos = scale(r.pos);
         }
         let mapped = Vec2::new(self.angle.cos() * sx, self.angle.sin() * sy).angle();
         self.angle += wrap_pi(mapped - self.angle);
@@ -371,9 +427,25 @@ impl Windmill {
 
         self.time += dt;
         self.prune_trail();
+        self.prune_effects();
     }
 
     fn hit(&mut self, q: usize, t: f64, dt: f64) {
+        let birth = self.time + t;
+        let (from_pos, to_pos) = (self.points[self.pivot].pos, self.points[q].pos);
+        if self.cfg.chord_seconds > 0.0 {
+            self.chords.push_back(Chord { from: from_pos, to: to_pos, birth });
+            while self.chords.len() > MAX_EFFECTS {
+                self.chords.pop_front();
+            }
+        }
+        if self.cfg.ripple_seconds > 0.0 {
+            self.ripples.push_back(Ripple { pos: to_pos, birth, note: self.points[q].note });
+            while self.ripples.len() > MAX_EFFECTS {
+                self.ripples.pop_front();
+            }
+        }
+
         let from = self.pivot;
         self.prev_pivot = Some(from);
         self.pivot = q;
@@ -459,6 +531,18 @@ impl Windmill {
         }
     }
 
+    fn prune_effects(&mut self) {
+        let now = self.time;
+        let keep = self.cfg.chord_seconds;
+        while self.chords.front().is_some_and(|c| now - c.birth > keep) {
+            self.chords.pop_front();
+        }
+        let keep = self.cfg.ripple_seconds;
+        while self.ripples.front().is_some_and(|r| now - r.birth > keep) {
+            self.ripples.pop_front();
+        }
+    }
+
     fn note_for(&self, pos: Vec2) -> u32 {
         let up = (1.0 - pos.y / self.height).clamp(0.0, 1.0);
         ((up * (NOTE_COUNT - 1) as f64).round() as u32).min(NOTE_COUNT - 1)
@@ -505,6 +589,16 @@ impl Windmill {
         &self.trail
     }
 
+    /// Pivot-to-pivot segments, oldest first. Age = `time() - chord.birth`.
+    pub fn chords(&self) -> &VecDeque<Chord> {
+        &self.chords
+    }
+
+    /// Rings emitted at pivot changes, oldest first. Age = `time() - ripple.birth`.
+    pub fn ripples(&self) -> &VecDeque<Ripple> {
+        &self.ripples
+    }
+
     pub fn time(&self) -> f64 {
         self.time
     }
@@ -523,29 +617,38 @@ impl Windmill {
     }
 
     pub fn side_of(&self, i: usize) -> Side {
-        if i == self.pivot {
-            return Side::OnLine;
-        }
-        let p = self.points[self.pivot].pos;
-        let c = self.direction().cross(self.points[i].pos - p);
+        self.sides().nth(i).unwrap_or(Side::OnLine)
+    }
+
+    /// Side of every point, in point order (the pivot is `OnLine`). Computes the direction once.
+    pub fn sides(&self) -> impl Iterator<Item = Side> + '_ {
+        let pivot = self.pivot;
+        let p = self.points[pivot].pos;
+        let d = self.direction();
         let eps = 1e-9 * (self.width + self.height);
-        if c > eps {
-            Side::Right
-        } else if c < -eps {
-            Side::Left
-        } else {
-            Side::OnLine
-        }
+        self.points.iter().enumerate().map(move |(i, q)| {
+            if i == pivot {
+                return Side::OnLine;
+            }
+            let c = d.cross(q.pos - p);
+            if c > eps {
+                Side::Right
+            } else if c < -eps {
+                Side::Left
+            } else {
+                Side::OnLine
+            }
+        })
     }
 
     /// Points left/right of the oriented line. By the proof this never changes while running.
     pub fn side_counts(&self) -> SideCounts {
         let mut c = SideCounts::default();
-        for i in 0..self.points.len() {
+        for (i, side) in self.sides().enumerate() {
             if i == self.pivot {
                 continue;
             }
-            match self.side_of(i) {
+            match side {
                 Side::Left => c.left += 1,
                 Side::Right => c.right += 1,
                 Side::OnLine => c.on_line += 1,
@@ -757,6 +860,41 @@ mod tests {
         w.set_speed(1e6);
         for _ in 0..5 {
             assert!(w.step(0.1).len() <= MAX_HITS_PER_STEP);
+        }
+    }
+
+    #[test]
+    fn chords_and_ripples_follow_hits_and_expire() {
+        let mut w = make(12, 4, StartMode::Balanced, Rotation::Clockwise);
+        w.set_chord_seconds(2.0);
+        w.set_ripple_seconds(0.5);
+        let from = w.points()[w.pivot()].pos;
+        let ev = w.step_to_next_hit().to_vec();
+        assert_eq!(ev.len(), 1);
+        let chord = *w.chords().back().unwrap();
+        assert_eq!(chord.from, from);
+        assert_eq!(chord.to, w.points()[ev[0].point].pos);
+        assert_eq!(w.ripples().back().unwrap().pos, chord.to);
+        let mut hits = 0;
+        for _ in 0..600 {
+            hits += w.step(1.0 / 60.0).len();
+            let now = w.time();
+            assert!(w.chords().iter().all(|c| now - c.birth <= 2.0 + 1e-9));
+            assert!(w.ripples().iter().all(|r| now - r.birth <= 0.5 + 1e-9));
+        }
+        assert!(hits > 0 && !w.chords().is_empty());
+        w.set_chord_seconds(0.0);
+        w.set_ripple_seconds(0.0);
+        assert!(w.chords().is_empty() && w.ripples().is_empty());
+    }
+
+    #[test]
+    fn sides_match_side_of() {
+        let mut w = make(20, 2, StartMode::Balanced, Rotation::Clockwise);
+        w.step(0.7);
+        let all: Vec<Side> = w.sides().collect();
+        for (i, s) in all.iter().enumerate() {
+            assert_eq!(*s, w.side_of(i));
         }
     }
 }
