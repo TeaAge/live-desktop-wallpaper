@@ -1,0 +1,11 @@
+[package]
+name = "windmill-ffi"
+description = "C ABI over windmill-core: used by the wasm debug viewer and by native hosts (C, C++, C#, ...)."
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windmill-core = { path = "../core" }

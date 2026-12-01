@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windmill Debug Viewer</title>
+<style>
+  :root {
+    --bg: #0a0e1a;
+    --panel: rgba(16, 21, 36, 0.9);
+    --text: #dfe6f5;
+    --muted: #8b97b3;
+    --accent: #ffc65a;
+    --border: rgba(255, 255, 255, 0.09);
+    --field: #1a2133;
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  button, select, input[type=number] { background: var(--field); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover, select:hover { border-color: var(--accent); }
+  #gear { position: fixed; top: 12px; right: 12px; width: 36px; height: 36px; font-size: 18px;
+    padding: 0; border-radius: 10px; background: var(--panel); }
+  #panel { position: fixed; top: 56px; right: 12px; width: 290px; max-width: calc(100% - 24px);
+    max-height: calc(100% - 80px); overflow: auto; box-sizing: border-box; padding: 6px 16px 14px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    backdrop-filter: blur(8px); }
+  #panel.hidden { display: none; }
+  #panel h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted); margin: 14px 0 6px; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
+  .row > label:first-child { flex: 0 0 92px; }
+  .row input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .row output { flex: 0 0 52px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row select, .row input[type=number] { flex: 1; min-width: 0; }
+  .row.check label { flex: 1; cursor: pointer; }
+  .row.check input { accent-color: var(--accent); }
+  .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .buttons button { flex: 1; }
+  .keys { margin-top: 12px; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+  kbd { font: 11px ui-monospace, Consolas, monospace; background: var(--field); border: 1px solid var(--border);
+    border-radius: 4px; padding: 0 4px; }
+  #stats { position: fixed; left: 12px; bottom: 12px; margin: 0; padding: 8px 12px; pointer-events: none;
+    font: 12px/1.55 ui-monospace, Consolas, monospace; background: var(--panel);
+    border: 1px solid var(--border); border-radius: 8px; white-space: pre; }
+  #stats.hidden, #soundHint.hidden { display: none; }
+  #soundHint { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); padding: 6px 12px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 999px; color: var(--muted);
+    pointer-events: none; font-size: 12px; }
+  #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 14px;
+    background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; opacity: 0;
+    transition: opacity .25s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #error { position: fixed; inset: 0; display: none; place-items: center; padding: 24px; text-align: center;
+    color: #ff9a9a; font-size: 15px; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<button id="gear" title="Settings (H)" aria-label="Toggle settings">⚙</button>
+
+<aside id="panel">
+  <h2>Simulation</h2>
+  <div class="row"><label for="points">Points</label><input id="points" type="range" min="2" max="400" step="1"><output id="pointsOut"></output></div>
+  <div class="row"><label for="speed">Speed</label><input id="speed" type="range" min="1" max="720" step="1"><output id="speedOut"></output></div>
+  <div class="row"><label for="direction">Direction</label>
+    <select id="direction"><option value="1">Clockwise</option><option value="0">Counter-clockwise</option></select></div>
+  <div class="row"><label for="start">Start line</label>
+    <select id="start"><option value="0">Balanced (proof)</option><option value="1">Random</option><option value="2">Hull edge</option></select></div>
+  <div class="row"><label for="seed">Seed</label><input id="seed" type="number" min="0" max="4294967295" step="1">
+    <button id="seedRandom" title="Random seed (R)">🎲</button></div>
+  <div class="buttons">
+    <button id="restart">Restart</button>
+    <button id="pause">Pause</button>
+    <button id="next" title="Rotate to the next pivot change (N)">Next hit</button>
+  </div>
+
+  <h2>Sound</h2>
+  <div class="row check"><input id="sound" type="checkbox"><label for="sound">Sound when the line hits a point</label></div>
+  <div class="row"><label for="instrument">Instrument</label>
+    <select id="instrument"><option value="0">Pluck</option><option value="1">Bell</option><option value="2">Marimba</option><option value="3">Click</option></select></div>
+  <div class="row"><label for="volume">Volume</label><input id="volume" type="range" min="0" max="100" step="1"><output id="volumeOut"></output></div>
+  <div class="row"><label for="maxSounds">Max sounds/s</label><input id="maxSounds" type="range" min="1" max="60" step="1"><output id="maxSoundsOut"></output></div>
+
+  <h2>Display</h2>
+  <div class="row"><label for="trail">Trail</label><input id="trail" type="range" min="0" max="6" step="0.1"><output id="trailOut"></output></div>
+  <div class="row check"><input id="colorSides" type="checkbox"><label for="colorSides">Color points by side of the line</label></div>
+  <div class="row check"><input id="showCounts" type="checkbox"><label for="showCounts">Show pivot counts</label></div>
+  <div class="row check"><input id="showStats" type="checkbox"><label for="showStats">Show stats</label></div>
+
+  <div class="keys">
+    <kbd>Space</kbd> pause · <kbd>N</kbd> next hit · <kbd>R</kbd> new seed · <kbd>H</kbd> hide panel · <kbd>M</kbd> mute<br>
+    <kbd>Shift</kbd>+click adds a point
+  </div>
+</aside>
+
+<pre id="stats"></pre>
+<div id="soundHint" class="hidden">Click or press a key to enable sound</div>
+<div id="toast"></div>
+<div id="error"></div>
+
+<!-- Generated by build_web.ps1: the Rust core compiled to wasm, base64-embedded so file:// works. -->
+<script src="windmill_wasm.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
