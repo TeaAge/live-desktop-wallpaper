@@ -48,11 +48,21 @@ impl Composite {
 /// Straight (not premultiplied) color, 0..1.
 pub type Color = [f32; 4];
 
+/// How one point looks in the progress display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLook {
+    pub color: Color,
+    /// Radius factor relative to the style's point radius.
+    pub scale: f32,
+    /// Radius of the inner core relative to the ball (0 = none).
+    pub core: f32,
+    pub core_color: Color,
+}
+
 /// Per-point colors and sizes for the progress display.
 #[derive(Clone, Debug)]
 pub struct ProgressLook {
-    /// (color, radius factor) per point.
-    pub looks: Vec<(Color, f32)>,
+    pub looks: Vec<PointLook>,
     /// The point drawn as a pie (point S).
     pub s_index: usize,
     /// Filled share of S, 0..1, clockwise from 12 o'clock.
@@ -813,14 +823,20 @@ impl Painter {
             // Progress display: plain balls; point S is an outline whose inside fills clockwise.
             for (i, p) in sim.points().iter().enumerate() {
                 let (x, y) = (p.pos.x as f32, p.pos.y as f32);
-                let (c, scale) = look.looks.get(i).copied().unwrap_or(([1.0; 4], 1.0));
-                if i == look.s_index {
+                let Some(&l) = look.looks.get(i) else { continue };
+                let c = l.color;
+                let rb = if i == look.s_index {
                     let rs = r * look.s_scale;
                     let outline = [c[0], c[1], c[2], c[3].max(0.9)];
                     pts.ring(x, y, rs, 0.75, outline);
                     pts.pie(x, y, rs, look.s_fill, c);
+                    rs
                 } else {
-                    pts.disc(x, y, r * scale, c);
+                    pts.disc(x, y, r * l.scale, c);
+                    r * l.scale
+                };
+                if l.core > 0.0 {
+                    pts.disc(x, y, rb * l.core, l.core_color);
                 }
             }
         }

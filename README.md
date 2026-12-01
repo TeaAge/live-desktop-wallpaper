@@ -129,31 +129,46 @@ Einstellungen liegen in `%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll in `wa
 Die Punkte zeigen, wie lange die Windmühle schon läuft. Alles hängt nur an den Treffern der
 Linie (`wallpaper/src/progress.rs`):
 
+Es funktioniert wie ein Kilometerzähler mit drei Rädern:
+
 1. **Wachsen**: Am Anfang sind alle Punkte blass und klein (30 % der normalen Größe). Jeder
    Treffer macht den getroffenen Punkt ein kleines Stück größer, bis er 125 % der normalen
    Größe hat. Ein Schritt ist so bemessen, dass die am seltensten getroffenen Punkte (etwa
    ein Treffer pro halber Umdrehung) nach rund 40 Minuten voll sind, bei jedem Tempo.
-2. **Lila**: Haben alle Punkte die volle Größe, wird jeder getroffene Punkt mit jedem Treffer
-   ein Stück dunkellila. Nach 20 Treffern ist er ganz dunkellila.
-3. **Grün**: Sind alle ganz dunkellila, dasselbe mit Grün (20 Treffer pro Punkt).
-4. **Rot**: Sind alle ganz grün, dasselbe mit Rot. Danach bleibt alles rot.
+2. **Lila-Runden**: Danach wird jeder getroffene Punkt mit jedem Treffer ein Stück
+   dunkellila. Nach 20 Treffern ist er ganz dunkellila. Sind **alle** ganz dunkellila,
+   bekommt ein zufälliger Punkt einen **Grün-Segen**, und alle Punkte werden wieder blass.
+3. **Grüner Kern**: Grün ist keine Tönung. Ein gesegneter Punkt hat einen grünen Kern in der
+   Mitte, der mit jedem Grün-Segen größer wird (20 Segen = größter Kern, 75 % des Radius).
+   Drumherum sieht die Kugel aus wie alle anderen und wird in jeder Runde wieder lila. Der
+   Kern bleibt.
+4. **Rot**: Haben **alle** Punkte den größten Kern, verschwinden die Kerne, alles wird
+   blass, und ein zufälliger Punkt bekommt einen **Rot-Segen**. Rot bleibt für immer: Das Lila
+   dieses Punkts ist ab dann röter. Nach 3 Rot-Segen ist es ganz rot. Sind alle ganz rot,
+   ist der Fortschritt fertig.
+
+Der Zufall ist eine feste Zahlenfolge und wählt immer unter den Punkten, die noch einen Segen
+annehmen können. Dadurch hängt alles nur von den Treffern ab.
 
 **Punkt S** ist ein normaler Punkt der Windmühle, immer so groß und so gefärbt wie die anderen.
 Er wird aber als ganz dünner Umriss gezeichnet, dessen Inneres sich im Uhrzeigersinn ab 12 Uhr
 füllt. Der gefüllte Anteil ist der durchschnittliche Größenfortschritt aller Punkte: Bei 25 %
 ist ein Viertelkreis gefüllt.
 
-Bei 10 °/s und 24 Punkten (gemessen): voll gewachsen nach etwa 40 min, lila bis etwa 47 min,
-grün bis etwa 53 min, rot bis etwa 59 min.
+Bei 10 °/s und 24 Punkten (gemessen): voll gewachsen nach etwa 40 min. Eine Lila-Runde dauert
+etwa 6 min. Alle 480 Grün-Segen sind nach etwa 49 h verteilt, dann kommt der erste Rot-Segen.
+Bis alle 72 Rot-Segen verteilt sind, vergehen rund 150 Tage Laufzeit.
 
-![Fortschritt von 0,5 bis 70 Minuten](docs/fortschritt.png)
+![Fortschritt nach 45 min, 4 h, 30 h und 52 h](docs/fortschritt-lang.png)
+![Grüne Kerne nach 30 h (vergrößert)](docs/gruener-kern.png)
 ![Punkt S nach 6, 12, 20 und 30 Minuten (vergrößert)](docs/punkt-s.png)
 
 **Kein Unterschied durch Pausen beim Zeichnen**: Die Simulation folgt der echten Uhr. Solange
 nichts gezeichnet wird (Vollbild, maximiertes Fenster, Sperrbildschirm), rechnet sie im
 Hintergrund weiter, Treffer für Treffer. Kommt der Desktop wieder, steht alles genau dort, wo
 es ohne Unterbrechung stünde. Ein Test vergleicht 3 Stunden mit 66,7 Bildern pro Sekunde mit 3
-Stunden mit 10-Minuten-Lücken: Die Treffer sind identisch. Nur „Pause“ im Menü hält die Zeit
+Stunden mit 10-Minuten-Lücken: Treffer, Segen und Zufall sind identisch. 52 Stunden nachzurechnen
+dauert etwa eine Sekunde. Nur „Pause“ im Menü hält die Zeit
 wirklich an.
 
 Im Menü unter „Fortschritt“: Anzeigen an/aus, zählt ab Start der Windmühle oder ab
