@@ -4,9 +4,9 @@
 //! (browser debug viewer, desktop app, wallpaper, ...) behaves identically:
 //!
 //! * [`sim`]   – exact, event-driven windmill simulation (pivot changes, flashes, sweep trail,
-//!               hit events with timing for sound scheduling).
+//!               chords and ripples, hit events with timing for sound scheduling).
 //! * [`audio`] – note mapping and a tiny synthesizer that renders hit sounds to PCM samples.
-//! * [`theme`] – colors and sizes as plain data.
+//! * [`style`] – the visual styles (colors, sizes, effect switches) as plain data.
 //!
 //! The crate has no dependencies, performs no I/O and contains no `unsafe` code.
 //! Frontends only have to draw lines/circles/wedges and play sample buffers.
@@ -22,12 +22,12 @@ pub mod audio;
 pub mod geom;
 pub mod rng;
 pub mod sim;
-pub mod theme;
+pub mod style;
 
 pub use audio::{note_frequency, render_note, Instrument, NOTE_COUNT};
 pub use geom::Vec2;
 pub use sim::{
-    AddPointError, Config, HitEvent, Point, Rotation, Side, SideCounts, StartMode, Sweep,
-    Windmill, MAX_POINTS, MIN_POINTS,
+    AddPointError, Chord, Config, HitEvent, Point, Ripple, Rotation, Side, SideCounts, StartMode,
+    Sweep, Windmill, MAX_POINTS, MIN_POINTS,
 };
-pub use theme::{Rgba, Theme};
+pub use style::{Blend, Grid, PointShape, Rgba, Style, STYLES};

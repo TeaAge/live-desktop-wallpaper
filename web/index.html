@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Windmill Debug Viewer</title>
+<title>Windmühle Debug</title>
 <style>
   :root {
     --bg: #0a0e1a;
@@ -23,7 +23,7 @@
   button:hover, select:hover { border-color: var(--accent); }
   #gear { position: fixed; top: 12px; right: 12px; width: 36px; height: 36px; font-size: 18px;
     padding: 0; border-radius: 10px; background: var(--panel); }
-  #panel { position: fixed; top: 56px; right: 12px; width: 290px; max-width: calc(100% - 24px);
+  #panel { position: fixed; top: 56px; right: 12px; width: 300px; max-width: calc(100% - 24px);
     max-height: calc(100% - 80px); overflow: auto; box-sizing: border-box; padding: 6px 16px 14px;
     background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
     backdrop-filter: blur(8px); }
@@ -31,24 +31,26 @@
   #panel h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em;
     color: var(--muted); margin: 14px 0 6px; }
   .row { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
-  .row > label:first-child { flex: 0 0 92px; }
+  .row > label:first-child { flex: 0 0 100px; }
   .row input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
-  .row output { flex: 0 0 52px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row output { flex: 0 0 56px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
   .row select, .row input[type=number] { flex: 1; min-width: 0; }
   .row.check label { flex: 1; cursor: pointer; }
   .row.check input { accent-color: var(--accent); }
+  .row.style button { flex: 0 0 30px; padding: 4px 0; }
+  .info { margin: 4px 0 2px; color: var(--muted); font-size: 12px; min-height: 2.8em; }
   .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .buttons button { flex: 1; }
-  .keys { margin-top: 12px; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+  .keys { margin-top: 12px; color: var(--muted); font-size: 11.5px; line-height: 1.7; }
   kbd { font: 11px ui-monospace, Consolas, monospace; background: var(--field); border: 1px solid var(--border);
     border-radius: 4px; padding: 0 4px; }
   #stats { position: fixed; left: 12px; bottom: 12px; margin: 0; padding: 8px 12px; pointer-events: none;
-    font: 12px/1.55 ui-monospace, Consolas, monospace; background: var(--panel);
+    font: 12px/1.55 ui-monospace, Consolas, monospace; background: var(--panel); color: var(--text);
     border: 1px solid var(--border); border-radius: 8px; white-space: pre; }
   #stats.hidden, #soundHint.hidden { display: none; }
   #soundHint { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); padding: 6px 12px;
     background: var(--panel); border: 1px solid var(--border); border-radius: 999px; color: var(--muted);
-    pointer-events: none; font-size: 12px; }
+    pointer-events: none; font-size: 12px; white-space: nowrap; }
   #toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 14px;
     background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; opacity: 0;
     transition: opacity .25s; pointer-events: none; }
@@ -59,49 +61,58 @@
 </head>
 <body>
 <canvas id="view"></canvas>
-<button id="gear" title="Settings (H)" aria-label="Toggle settings">⚙</button>
+<button id="gear" title="Einstellungen (H)" aria-label="Einstellungen ein/aus">⚙</button>
 
 <aside id="panel">
+  <h2>Stil</h2>
+  <div class="row style">
+    <button id="stylePrev" title="Vorheriger Stil (←)" aria-label="Vorheriger Stil">◀</button>
+    <select id="style" aria-label="Stil"></select>
+    <button id="styleNext" title="Nächster Stil (→)" aria-label="Nächster Stil">▶</button>
+  </div>
+  <p id="styleInfo" class="info"></p>
+
   <h2>Simulation</h2>
-  <div class="row"><label for="points">Points</label><input id="points" type="range" min="2" max="400" step="1"><output id="pointsOut"></output></div>
-  <div class="row"><label for="speed">Speed</label><input id="speed" type="range" min="1" max="720" step="1"><output id="speedOut"></output></div>
-  <div class="row"><label for="direction">Direction</label>
-    <select id="direction"><option value="1">Clockwise</option><option value="0">Counter-clockwise</option></select></div>
-  <div class="row"><label for="start">Start line</label>
-    <select id="start"><option value="0">Balanced (proof)</option><option value="1">Random</option><option value="2">Hull edge</option></select></div>
+  <div class="row"><label for="points">Punkte</label><input id="points" type="range"><output id="pointsOut"></output></div>
+  <div class="row"><label for="speed">Tempo</label><input id="speed" type="range"><output id="speedOut"></output></div>
+  <div class="row"><label for="direction">Richtung</label>
+    <select id="direction"><option value="1">Im Uhrzeigersinn</option><option value="0">Gegen den Uhrzeigersinn</option></select></div>
+  <div class="row"><label for="start">Startlinie</label>
+    <select id="start"><option value="0">Ausgewogen (Beweis)</option><option value="1">Zufällig</option><option value="2">Hüllenkante</option></select></div>
   <div class="row"><label for="seed">Seed</label><input id="seed" type="number" min="0" max="4294967295" step="1">
-    <button id="seedRandom" title="Random seed (R)">🎲</button></div>
+    <button id="seedRandom" title="Zufälliger Seed (R)">🎲</button></div>
   <div class="buttons">
-    <button id="restart">Restart</button>
+    <button id="restart">Neustart</button>
     <button id="pause">Pause</button>
-    <button id="next" title="Rotate to the next pivot change (N)">Next hit</button>
+    <button id="next" title="Bis zum nächsten Drehpunktwechsel (N)">Nächster Treffer</button>
   </div>
 
-  <h2>Sound</h2>
-  <div class="row check"><input id="sound" type="checkbox"><label for="sound">Sound when the line hits a point</label></div>
+  <h2>Klang</h2>
+  <div class="row check"><input id="sound" type="checkbox"><label for="sound">Ton, wenn die Linie einen Punkt trifft</label></div>
   <div class="row"><label for="instrument">Instrument</label>
-    <select id="instrument"><option value="0">Pluck</option><option value="1">Bell</option><option value="2">Marimba</option><option value="3">Click</option></select></div>
-  <div class="row"><label for="volume">Volume</label><input id="volume" type="range" min="0" max="100" step="1"><output id="volumeOut"></output></div>
-  <div class="row"><label for="maxSounds">Max sounds/s</label><input id="maxSounds" type="range" min="1" max="60" step="1"><output id="maxSoundsOut"></output></div>
+    <select id="instrument"><option value="0">Zupfen</option><option value="1">Glocke</option><option value="2">Marimba</option><option value="3">Klick</option></select></div>
+  <div class="row"><label for="volume">Lautstärke</label><input id="volume" type="range"><output id="volumeOut"></output></div>
+  <div class="row"><label for="maxSounds">Max. Töne</label><input id="maxSounds" type="range"><output id="maxSoundsOut"></output></div>
 
-  <h2>Display</h2>
-  <div class="row"><label for="trail">Trail</label><input id="trail" type="range" min="0" max="6" step="0.1"><output id="trailOut"></output></div>
-  <div class="row check"><input id="colorSides" type="checkbox"><label for="colorSides">Color points by side of the line</label></div>
-  <div class="row check"><input id="showCounts" type="checkbox"><label for="showCounts">Show pivot counts</label></div>
-  <div class="row check"><input id="showStats" type="checkbox"><label for="showStats">Show stats</label></div>
+  <h2>Darstellung</h2>
+  <div class="row"><label for="trail">Spur</label><input id="trail" type="range"><output id="trailOut"></output></div>
+  <div class="row"><label for="glow">Leuchtkraft</label><input id="glow" type="range"><output id="glowOut"></output></div>
+  <div class="row check"><input id="colorSides" type="checkbox"><label for="colorSides">Punkte nach Seite der Linie färben</label></div>
+  <div class="row check"><input id="showCounts" type="checkbox"><label for="showCounts">Drehpunkt-Zähler anzeigen</label></div>
+  <div class="row check"><input id="showStats" type="checkbox"><label for="showStats">Statistik anzeigen</label></div>
 
   <div class="keys">
-    <kbd>Space</kbd> pause · <kbd>N</kbd> next hit · <kbd>R</kbd> new seed · <kbd>H</kbd> hide panel · <kbd>M</kbd> mute<br>
-    <kbd>Shift</kbd>+click adds a point
+    <kbd>1</kbd>–<kbd>9</kbd> / <kbd>←</kbd> <kbd>→</kbd> Stil · <kbd>Leertaste</kbd> Pause · <kbd>N</kbd> nächster Treffer<br>
+    <kbd>R</kbd> neuer Seed · <kbd>H</kbd> Menü · <kbd>M</kbd> Ton · <kbd>Shift</kbd>+Klick neuer Punkt
   </div>
 </aside>
 
 <pre id="stats"></pre>
-<div id="soundHint" class="hidden">Click or press a key to enable sound</div>
+<div id="soundHint" class="hidden">Tippen oder Taste drücken für Ton</div>
 <div id="toast"></div>
 <div id="error"></div>
 
-<!-- Generated by build_web.ps1: the Rust core compiled to wasm, base64-embedded so file:// works. -->
+<!-- Erzeugt von build_web.ps1: der Rust-Kern als wasm, base64-eingebettet, damit file:// funktioniert. -->
 <script src="windmill_wasm.js"></script>
 <script src="app.js"></script>
 </body>

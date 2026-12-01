@@ -7,21 +7,22 @@
 //!   Rust hosts should depend on `windmill-core` directly instead.
 //!
 //! Every function tolerates a null handle. Pointers returned by `wm_frame`, `wm_audio_ptr` and
-//! `wm_theme` stay valid until the next call on the same handle.
+//! `wm_style_json` stay valid until the next call on the same handle.
 
 use std::f64::consts::TAU;
 
 use windmill_core::{
-    render_note, AddPointError, Config, Instrument, Rotation, Side, StartMode, Theme, Vec2,
-    Windmill,
+    render_note, AddPointError, Config, Instrument, Rotation, Side, StartMode, Vec2, Windmill,
+    STYLES,
 };
 
 /// Layout of the packed frame returned by [`wm_frame`] (all values `f32`):
-/// `HEADER_LEN` header floats, then `point_count` points, `event_count` events and
-/// `sweep_count` trail wedges, each with the stride below.
+/// `HEADER_LEN` header floats, then `point_count` points, `event_count` events,
+/// `sweep_count` trail wedges, `chord_count` chords and `ripple_count` ripples,
+/// each with the stride below.
 pub mod layout {
-    pub const VERSION: u32 = 1;
-    pub const HEADER_LEN: usize = 20;
+    pub const VERSION: u32 = 2;
+    pub const HEADER_LEN: usize = 24;
 
     pub const WIDTH: usize = 0;
     pub const HEIGHT: usize = 1;
@@ -46,6 +47,10 @@ pub mod layout {
     pub const TIME: usize = 17;
     pub const TOTAL_HITS: usize = 18;
     pub const TRAIL_SECONDS: usize = 19;
+    pub const CHORD_COUNT: usize = 20;
+    pub const RIPPLE_COUNT: usize = 21;
+    pub const CHORD_SECONDS: usize = 22;
+    pub const RIPPLE_SECONDS: usize = 23;
 
     /// x, y, flash (0..1), visits, note, side (-1 left, 0 pivot/on line, +1 right)
     pub const POINT_STRIDE: usize = 6;
@@ -53,13 +58,17 @@ pub mod layout {
     pub const EVENT_STRIDE: usize = 6;
     /// pivot x, pivot y, start angle in [0, 2π), signed delta, age (s)
     pub const SWEEP_STRIDE: usize = 5;
+    /// from x, from y, to x, to y, age (s)
+    pub const CHORD_STRIDE: usize = 5;
+    /// x, y, age (s), note
+    pub const RIPPLE_STRIDE: usize = 4;
 }
 
 pub struct WmInstance {
     sim: Windmill,
     frame: Vec<f32>,
     audio: Vec<f32>,
-    theme: Vec<f32>,
+    text: String,
 }
 
 unsafe fn get<'a>(h: *mut WmInstance) -> Option<&'a mut WmInstance> {
@@ -74,6 +83,11 @@ pub extern "C" fn wm_layout_version() -> u32 {
 #[no_mangle]
 pub extern "C" fn wm_note_count() -> u32 {
     windmill_core::NOTE_COUNT
+}
+
+#[no_mangle]
+pub extern "C" fn wm_style_count() -> u32 {
+    STYLES.len() as u32
 }
 
 /// `start_mode`: 0 balanced (proof), 1 random, 2 hull edge.
@@ -91,13 +105,11 @@ pub extern "C" fn wm_create(
         start_mode: StartMode::from_u32(start_mode),
         ..Config::default()
     };
-    let mut theme = Vec::with_capacity(Theme::PACKED_LEN);
-    Theme::default().pack(&mut theme);
     Box::into_raw(Box::new(WmInstance {
         sim: Windmill::new(cfg, width as f64, height as f64),
         frame: Vec::new(),
         audio: Vec::new(),
-        theme,
+        text: String::new(),
     }))
 }
 
@@ -162,6 +174,38 @@ pub unsafe extern "C" fn wm_set_max_sounds_per_sec(h: *mut WmInstance, rate: f32
     if let Some(i) = get(h) {
         i.sim.set_max_sounds_per_sec(rate as f64);
     }
+}
+
+/// Switch the simulation's effect lifetimes (chords, ripples) to the given style preset.
+///
+/// # Safety
+/// `h` must be null or a live handle from [`wm_create`].
+#[no_mangle]
+pub unsafe extern "C" fn wm_set_style(h: *mut WmInstance, index: u32) {
+    if let (Some(i), Some(style)) = (get(h), STYLES.get(index as usize)) {
+        i.sim.apply_style(style);
+    }
+}
+
+/// Style preset `index` as UTF-8 JSON; the length is [`wm_text_len`]. Null for a bad index.
+///
+/// # Safety
+/// `h` must be null or a live handle from [`wm_create`].
+#[no_mangle]
+pub unsafe extern "C" fn wm_style_json(h: *mut WmInstance, index: u32) -> *const u8 {
+    let Some(i) = get(h) else { return std::ptr::null() };
+    let Some(style) = STYLES.get(index as usize) else { return std::ptr::null() };
+    i.text = style.to_json();
+    i.text.as_ptr()
+}
+
+/// Byte length of the text returned by the last [`wm_style_json`] call.
+///
+/// # Safety
+/// `h` must be null or a live handle from [`wm_create`].
+#[no_mangle]
+pub unsafe extern "C" fn wm_text_len(h: *mut WmInstance) -> u32 {
+    get(h).map_or(0, |i| i.text.len() as u32)
 }
 
 /// Returns the new point's index, or -1 out of bounds, -2 too close, -3 collinear, -4 full.
@@ -242,28 +286,18 @@ pub unsafe extern "C" fn wm_audio_ptr(h: *mut WmInstance) -> *const f32 {
     get(h).map_or(std::ptr::null(), |i| i.audio.as_ptr())
 }
 
-/// Packed [`Theme`] (`wm_theme_len()` floats, see `Theme::pack`).
-///
-/// # Safety
-/// `h` must be null or a live handle from [`wm_create`].
-#[no_mangle]
-pub unsafe extern "C" fn wm_theme(h: *mut WmInstance) -> *const f32 {
-    get(h).map_or(std::ptr::null(), |i| i.theme.as_ptr())
-}
-
-#[no_mangle]
-pub extern "C" fn wm_theme_len() -> u32 {
-    Theme::PACKED_LEN as u32
-}
-
 fn build_frame(sim: &Windmill, out: &mut Vec<f32>) {
     use layout::*;
     out.clear();
     let points = sim.points();
     let events = sim.events();
     let trail = sim.trail();
+    let chords = sim.chords();
+    let ripples = sim.ripples();
     let (a, b) = sim.line_endpoints();
     let sides = sim.side_counts();
+    let cfg = sim.config();
+    let now = sim.time();
 
     out.resize(HEADER_LEN, 0.0);
     out[WIDTH] = sim.width() as f32;
@@ -283,13 +317,23 @@ fn build_frame(sim: &Windmill, out: &mut Vec<f32>) {
     out[VISITED_COUNT] = sim.visited_count() as f32;
     out[EVENT_COUNT] = events.len() as f32;
     out[SWEEP_COUNT] = trail.len() as f32;
-    out[TIME] = sim.time() as f32;
+    out[TIME] = now as f32;
     out[TOTAL_HITS] = sim.total_hits() as f32;
-    out[TRAIL_SECONDS] = sim.config().trail_seconds as f32;
+    out[TRAIL_SECONDS] = cfg.trail_seconds as f32;
+    out[CHORD_COUNT] = chords.len() as f32;
+    out[RIPPLE_COUNT] = ripples.len() as f32;
+    out[CHORD_SECONDS] = cfg.chord_seconds as f32;
+    out[RIPPLE_SECONDS] = cfg.ripple_seconds as f32;
 
-    out.reserve(points.len() * POINT_STRIDE + events.len() * EVENT_STRIDE + trail.len() * SWEEP_STRIDE);
-    for (idx, p) in points.iter().enumerate() {
-        let side = match sim.side_of(idx) {
+    out.reserve(
+        points.len() * POINT_STRIDE
+            + events.len() * EVENT_STRIDE
+            + trail.len() * SWEEP_STRIDE
+            + chords.len() * CHORD_STRIDE
+            + ripples.len() * RIPPLE_STRIDE,
+    );
+    for (p, side) in points.iter().zip(sim.sides()) {
+        let side = match side {
             Side::Left => -1.0,
             Side::Right => 1.0,
             Side::OnLine => 0.0,
@@ -313,7 +357,6 @@ fn build_frame(sim: &Windmill, out: &mut Vec<f32>) {
             if e.audible { 1.0 } else { 0.0 },
         ]);
     }
-    let now = sim.time();
     for s in trail {
         out.extend_from_slice(&[
             s.pivot.x as f32,
@@ -321,6 +364,23 @@ fn build_frame(sim: &Windmill, out: &mut Vec<f32>) {
             s.start_angle.rem_euclid(TAU) as f32,
             s.delta as f32,
             (now - s.birth).max(0.0) as f32,
+        ]);
+    }
+    for c in chords {
+        out.extend_from_slice(&[
+            c.from.x as f32,
+            c.from.y as f32,
+            c.to.x as f32,
+            c.to.y as f32,
+            (now - c.birth).max(0.0) as f32,
+        ]);
+    }
+    for r in ripples {
+        out.extend_from_slice(&[
+            r.pos.x as f32,
+            r.pos.y as f32,
+            (now - r.birth).max(0.0) as f32,
+            r.note as f32,
         ]);
     }
 }
