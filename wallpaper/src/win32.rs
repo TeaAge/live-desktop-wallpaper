@@ -155,6 +155,12 @@ pub struct NOTIFYICONDATAW {
 }
 
 #[repr(C)]
+pub struct INITCOMMONCONTROLSEX {
+    pub dwSize: u32,
+    pub dwICC: u32,
+}
+
+#[repr(C)]
 pub struct ICONINFO {
     pub fIcon: BOOL,
     pub xHotspot: u32,
@@ -180,6 +186,20 @@ pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_DPICHANGED: u32 = 0x02E0;
 pub const WM_APP: u32 = 0x8000;
+pub const WM_CREATE: u32 = 0x0001;
+pub const WM_SETFONT: u32 = 0x0030;
+pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_TIMER: u32 = 0x0113;
+pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
+pub const WM_CTLCOLORBTN: u32 = 0x0135;
+pub const CB_ADDSTRING: u32 = 0x0143;
+pub const CB_GETCURSEL: u32 = 0x0147;
+pub const CB_RESETCONTENT: u32 = 0x014B;
+pub const CB_SETCURSEL: u32 = 0x014E;
+pub const CB_SETMINVISIBLE: u32 = 0x1701;
+pub const BM_GETCHECK: u32 = 0x00F0;
+pub const BM_SETCHECK: u32 = 0x00F1;
+pub const BST_CHECKED: usize = 1;
 
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
@@ -187,6 +207,32 @@ pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
 pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+pub const WS_OVERLAPPED: u32 = 0x0000_0000;
+pub const WS_CAPTION: u32 = 0x00C0_0000;
+pub const WS_SYSMENU: u32 = 0x0008_0000;
+pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+pub const WS_TABSTOP: u32 = 0x0001_0000;
+pub const WS_GROUP: u32 = 0x0002_0000;
+pub const WS_VSCROLL: u32 = 0x0020_0000;
+pub const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
+pub const BS_PUSHBUTTON: u32 = 0x0000;
+pub const BS_DEFPUSHBUTTON: u32 = 0x0001;
+pub const BS_AUTOCHECKBOX: u32 = 0x0003;
+pub const BS_GROUPBOX: u32 = 0x0007;
+pub const CBS_DROPDOWNLIST: u32 = 0x0003;
+pub const SS_LEFT: u32 = 0x0000;
+pub const SS_RIGHT: u32 = 0x0002;
+pub const SS_CENTERIMAGE: u32 = 0x0200;
+pub const COLOR_WINDOW: i32 = 5;
+pub const COLOR_GRAYTEXT: i32 = 17;
+pub const TRANSPARENT: i32 = 1;
+pub const FW_NORMAL: i32 = 400;
+pub const FW_SEMIBOLD: i32 = 600;
+pub const IDOK: u32 = 1;
+pub const IDCANCEL: u32 = 2;
+pub const IDYES: i32 = 6;
+pub const SW_RESTORE: i32 = 9;
+pub const ICC_STANDARD_CLASSES: u32 = 0x4000;
 pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 pub const WS_EX_LAYERED: u32 = 0x0008_0000;
@@ -257,12 +303,23 @@ pub const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 pub const MB_OK: u32 = 0x0000;
 pub const MB_ICONERROR: u32 = 0x0010;
 pub const MB_ICONINFORMATION: u32 = 0x0040;
+pub const MB_YESNO: u32 = 0x0004;
+pub const MB_ICONQUESTION: u32 = 0x0020;
+pub const MB_ICONWARNING: u32 = 0x0030;
+pub const MB_DEFBUTTON2: u32 = 0x0100;
 
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize;
 pub const KEY_READ: u32 = 0x2_0019;
 pub const KEY_WRITE: u32 = 0x2_0006;
 pub const REG_SZ: u32 = 1;
+pub const REG_DWORD: u32 = 4;
+pub const SYNCHRONIZE: u32 = 0x0010_0000;
+pub const PROCESS_TERMINATE: u32 = 0x0001;
+pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
+pub const CLSCTX_INPROC_SERVER: u32 = 0x1;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const PFD_DOUBLEBUFFER: u32 = 0x0001;
 pub const PFD_DRAW_TO_WINDOW: u32 = 0x0004;
@@ -358,6 +415,20 @@ extern "system" {
     pub fn OpenInputDesktop(flags: u32, inherit: BOOL, access: u32) -> HANDLE;
     pub fn CloseDesktop(desktop: HANDLE) -> BOOL;
     pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    pub fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32) -> BOOL;
+    pub fn IsDialogMessageW(dlg: HWND, msg: *mut MSG) -> BOOL;
+    pub fn SendMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+    pub fn PostQuitMessage(code: i32);
+    pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
+    pub fn EnableWindow(hwnd: HWND, enable: BOOL) -> BOOL;
+    pub fn SetTimer(hwnd: HWND, id: usize, ms: u32, f: *const c_void) -> usize;
+    pub fn KillTimer(hwnd: HWND, id: usize) -> BOOL;
+    pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: BOOL, ex_style: u32) -> BOOL;
+    pub fn GetSysColor(index: i32) -> u32;
+    pub fn GetSysColorBrush(index: i32) -> HBRUSH;
+    pub fn SetFocus(hwnd: HWND) -> HWND;
+    pub fn GetDlgItem(hwnd: HWND, id: i32) -> HWND;
+    pub fn UpdateWindow(hwnd: HWND) -> BOOL;
 }
 
 #[link(name = "kernel32")]
@@ -372,6 +443,10 @@ extern "system" {
     pub fn GetTickCount64() -> u64;
     pub fn CreateEventW(attrs: *const c_void, manual_reset: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(event: HANDLE) -> BOOL;
+    pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
+    pub fn TerminateProcess(process: HANDLE, code: u32) -> BOOL;
+    pub fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
+    pub fn QueryFullProcessImageNameW(process: HANDLE, flags: u32, buf: *mut u16, size: *mut u32) -> BOOL;
 }
 
 #[link(name = "gdi32")]
@@ -384,6 +459,25 @@ extern "system" {
     pub fn DeleteObject(obj: isize) -> BOOL;
     pub fn CreateDCW(driver: *const u16, device: *const u16, port: *const u16, mode: *const c_void) -> HDC;
     pub fn DeleteDC(hdc: HDC) -> BOOL;
+    pub fn CreateFontW(
+        height: i32,
+        width: i32,
+        escapement: i32,
+        orientation: i32,
+        weight: i32,
+        italic: u32,
+        underline: u32,
+        strike: u32,
+        charset: u32,
+        precision: u32,
+        clip: u32,
+        quality: u32,
+        pitch: u32,
+        face: *const u16,
+    ) -> isize;
+    pub fn SetBkColor(hdc: HDC, color: u32) -> u32;
+    pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
+    pub fn SetTextColor(hdc: HDC, color: u32) -> u32;
 }
 
 #[link(name = "shell32")]
@@ -405,6 +499,30 @@ extern "system" {
     ) -> i32;
     pub fn RegDeleteValueW(key: HKEY, name: *const u16) -> i32;
     pub fn RegCloseKey(key: HKEY) -> i32;
+    pub fn RegCreateKeyExW(
+        key: HKEY,
+        sub: *const u16,
+        reserved: u32,
+        class: *const u16,
+        options: u32,
+        sam: u32,
+        attrs: *const c_void,
+        out: *mut HKEY,
+        disposition: *mut u32,
+    ) -> i32;
+    pub fn RegDeleteTreeW(key: HKEY, sub: *const u16) -> i32;
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    pub fn InitCommonControlsEx(icc: *const INITCOMMONCONTROLSEX) -> BOOL;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+    pub fn CoUninitialize();
+    pub fn CoCreateInstance(clsid: *const GUID, outer: *mut c_void, ctx: u32, iid: *const GUID, out: *mut *mut c_void) -> i32;
 }
 
 #[link(name = "winmm")]

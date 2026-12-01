@@ -1,7 +1,10 @@
 # Builds the Windows wallpaper (windmill-wallpaper.exe) into dist\.
 #
 #   powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1          # build only
-#   powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1 -Start   # build and start it
+#   powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1 -Start   # build and start the wallpaper
+#
+# Without arguments the exe opens its settings window (the launcher); with --hintergrund it
+# runs as the wallpaper.
 #
 # Uses the MSVC toolchain when the Visual C++ build tools are installed. Otherwise it uses the
 # GNU toolchain, which brings its own linker (installed on first use, no admin rights needed).
@@ -61,9 +64,11 @@ if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Stop-Wallpaper
 Copy-Item $built $target -Force
-Write-Host "Built: $target ($([math]::Round((Get-Item $target).Length / 1KB)) KB)"
+# The same exe under the name users download from the release page.
+Copy-Item $built (Join-Path $dist 'Windmuehle.exe') -Force
+Write-Host "Built: $target ($([math]::Round((Get-Item $target).Length / 1KB)) KB) and dist\Windmuehle.exe"
 
 if ($Start) {
-    Start-Process $target
+    Start-Process $target -ArgumentList '--hintergrund'
     Write-Host "Started. The menu is in the tray icon at the bottom right of the taskbar."
 }

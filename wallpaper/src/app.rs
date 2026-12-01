@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
 
 use crate::desktop::{self, Cover, CoverCheck};
+use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
 use crate::mesh::Painter;
 use crate::render::{write_bmp, GlRenderer};
 use crate::progress::{self, Progress};
-use crate::settings::{self, Settings};
+use crate::settings::{self, minutes, number, Settings, FPS_CHOICES, GLOW_CHOICES, POINT_CHOICES, RESEED_CHOICES, SPEED_CHOICES, STYLE_CYCLE_CHOICES, TRAIL_CHOICES};
 use crate::vblank::VBlankPacer;
 use crate::win32::*;
 
-const CTRL_CLASS: &str = "WindmillWallpaperCtrl";
 const SURFACE_CLASS: &str = "WindmillWallpaperSurface";
 const WM_TRAY: u32 = WM_APP + 1;
 const MANUAL_FADE: f32 = 0.6;
@@ -38,6 +38,7 @@ enum Event {
     Redraw,
     Key(u32),
     Recheck,
+    ReloadSettings,
 }
 
 thread_local! {
@@ -68,6 +69,10 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_CLOSE => {
             push(Event::Quit);
+            0
+        }
+        WM_RELOAD_SETTINGS => {
+            push(Event::ReloadSettings);
             0
         }
         WM_ENDSESSION => {
@@ -129,12 +134,12 @@ fn log(msg: &str) {
     }
 }
 
-fn init_log() {
+/// Start a fresh log file. Test runs and diagnosis get their own file, so they never wipe
+/// the running wallpaper's log.
+fn init_log(name: &str) {
     let dir = settings::dir();
     let _ = std::fs::create_dir_all(&dir);
-    // Test runs in a window must not overwrite the running wallpaper's log.
-    let window = std::env::args().any(|a| a == "--fenster" || a == "--window");
-    let path = dir.join(if window { "fenster.log" } else { "wallpaper.log" });
+    let path = dir.join(name);
     let _ = std::fs::write(&path, "");
     let _ = LOG.set((path, Instant::now()));
 }
@@ -150,6 +155,7 @@ fn message_box(text: &str, error: bool) {
 struct Args {
     window: bool,
     quit: bool,
+    uninstall: bool,
     diagnose: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -167,6 +173,8 @@ impl Args {
         while let Some(arg) = it.next() {
             let mut value = |name: &str| it.next().ok_or(format!("{name} braucht einen Wert"));
             match arg.as_str() {
+                "--hintergrund" | "--background" => {}
+                "--deinstallieren" | "--uninstall" => a.uninstall = true,
                 "--fenster" | "--window" => a.window = true,
                 "--beenden" | "--quit" => a.quit = true,
                 "--diagnose" => a.diagnose = true,
@@ -323,14 +331,6 @@ impl Surface {
 
 // ---- menu ----------------------------------------------------------------------------------
 
-const POINT_CHOICES: [usize; 8] = [8, 12, 16, 24, 32, 48, 64, 80];
-const SPEED_CHOICES: [f64; 8] = [2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0];
-const TRAIL_CHOICES: [f64; 6] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0];
-const GLOW_CHOICES: [f32; 6] = [0.0, 0.5, 0.75, 1.0, 1.25, 1.5];
-const FPS_CHOICES: [u32; 3] = [30, 60, 0];
-const RESEED_CHOICES: [u32; 5] = [0, 1, 5, 15, 60];
-const STYLE_CYCLE_CHOICES: [u32; 4] = [0, 5, 15, 60];
-
 const ID_STYLE: u32 = 100;
 const ID_POINTS: u32 = 200;
 const ID_SPEED: u32 = 300;
@@ -350,6 +350,7 @@ const ID_PROGRESS: u32 = 520;
 const ID_PROGRESS_RESET: u32 = 521;
 const ID_PROGRESS_FROM_START: u32 = 540;
 const ID_PROGRESS_FROM_BOOT: u32 = 541;
+const ID_SETTINGS: u32 = 604;
 const ID_QUIT: u32 = 699;
 
 struct Menu(HMENU);
@@ -379,21 +380,9 @@ impl Menu {
     }
 }
 
-fn number(v: f64) -> String {
-    if v.fract() == 0.0 {
-        format!("{v:.0}")
-    } else {
-        format!("{v}").replace('.', ",")
-    }
-}
-
-fn minutes(m: u32) -> String {
-    match m {
-        0 => "Nie".into(),
-        1 => "Jede Minute".into(),
-        60 => "Jede Stunde".into(),
-        m => format!("Alle {m} Minuten"),
-    }
+/// Whether the autostart entry starts this exe.
+fn autostart_here() -> bool {
+    std::env::current_exe().is_ok_and(|exe| install::autostart_for(&exe))
 }
 
 fn random_seed() -> u64 {
@@ -474,13 +463,18 @@ fn sim_config(s: &Settings) -> Config {
 }
 
 pub fn run() {
-    init_log();
+    // Without arguments (double-click, Start menu) the settings window opens; the wallpaper
+    // itself runs with --hintergrund (autostart, "Starten" in the settings window).
+    if std::env::args().len() <= 1 {
+        crate::launcher::run();
+        return;
+    }
     let args = match Args::parse() {
         Ok(a) => a,
         Err(e) => {
             message_box(
                 &format!(
-                    "{e}\n\nOptionen:\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
+                    "{e}\n\nOhne Optionen öffnen sich die Einstellungen.\n\nOptionen:\n  --hintergrund        als Hintergrundbild starten\n  --deinstallieren     Windmühle entfernen\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
                     STYLES.len()
                 ),
                 true,
@@ -489,19 +483,20 @@ pub fn run() {
         }
     };
     if args.quit {
-        unsafe {
-            let h = FindWindowW(wide(CTRL_CLASS).as_ptr(), std::ptr::null());
-            if h != 0 {
-                PostMessageW(h, WM_CLOSE, 0, 0);
-            }
-        }
+        install::stop_wallpaper();
+        return;
+    }
+    if args.uninstall {
+        crate::launcher::uninstall_interactive();
         return;
     }
     unsafe { SetProcessDPIAware() };
     if args.diagnose {
+        init_log("diagnose.log");
         diagnose();
         return;
     }
+    init_log(if args.window { "fenster.log" } else { "wallpaper.log" });
     let wallpaper = !args.window;
     if wallpaper {
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide("Local\\WindmillWallpaper").as_ptr()) };
@@ -1035,9 +1030,10 @@ impl App {
         root.item(ID_PAUSE, "Pause", self.user_paused, false);
         if self.wallpaper {
             root.item(ID_PAUSE_COVERED, "Ruhen, wenn verdeckt", s.pause_when_covered, false);
-            root.item(ID_AUTOSTART, "Mit Windows starten", desktop::autostart_enabled(), false);
+            root.item(ID_AUTOSTART, "Mit Windows starten", autostart_here(), false);
         }
         root.separator();
+        root.item(ID_SETTINGS, "Einstellungen …", false, false);
         root.item(ID_QUIT, "Beenden", false, false);
 
         let cmd = unsafe {
@@ -1090,15 +1086,7 @@ impl App {
         } else if id == ID_PROGRESS {
             self.settings.progress = !self.settings.progress;
         } else if id == ID_PROGRESS_FROM_START || id == ID_PROGRESS_FROM_BOOT {
-            let boot = id == ID_PROGRESS_FROM_BOOT;
-            if boot != self.settings.progress_from_boot {
-                // Start over on the new clock: every hit since then is simulated again.
-                self.settings.progress_from_boot = boot;
-                self.progress = Progress::new(self.sim.points().len());
-                self.time_offset = self.base_offset();
-                self.sim_elapsed = 0.0;
-                self.catch_up();
-            }
+            self.set_progress_from_boot(id == ID_PROGRESS_FROM_BOOT);
         } else if id == ID_PROGRESS_RESET {
             self.progress = Progress::new(self.sim.points().len());
         } else if id == ID_NEW_POINTS {
@@ -1109,15 +1097,80 @@ impl App {
             self.settings.pause_when_covered = !self.settings.pause_when_covered;
             self.covered = None;
             self.next_cover_check = Instant::now();
+        } else if id == ID_SETTINGS {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Err(e) = std::process::Command::new(exe).spawn() {
+                    log(&format!("Einstellungen nicht geöffnet: {e}"));
+                }
+            }
         } else if id == ID_AUTOSTART {
-            let on = !desktop::autostart_enabled();
-            if !desktop::set_autostart(on) {
+            let on = !autostart_here();
+            let exe = std::env::current_exe().ok();
+            if !install::set_autostart(if on { exe.as_deref() } else { None }) {
                 message_box("Der Autostart-Eintrag konnte nicht geändert werden.", true);
             }
             log(&format!("Autostart {}", if on { "an" } else { "aus" }));
         } else if id == ID_QUIT {
             self.quit = true;
         }
+        self.save();
+        self.update_tray();
+        self.redraw = true;
+    }
+
+    fn set_progress_from_boot(&mut self, boot: bool) {
+        if boot != self.settings.progress_from_boot {
+            // Start over on the new clock: every hit since then is simulated again.
+            self.settings.progress_from_boot = boot;
+            self.progress = Progress::new(self.sim.points().len());
+            self.time_offset = self.base_offset();
+            self.sim_elapsed = 0.0;
+            self.catch_up();
+        }
+    }
+
+    /// Apply the settings file (written by the settings window) to the running wallpaper.
+    fn reload_settings(&mut self) {
+        let new = Settings::load(&self.ini);
+        let old = self.settings.clone();
+        log("Einstellungen neu geladen");
+        // The current points stay unless their number or start line changed.
+        let reset = new.points != old.points || new.start != old.start;
+        self.settings = Settings { seed: old.seed, progress_from_boot: old.progress_from_boot, ..new.clone() };
+        if new.style != old.style {
+            if reset {
+                self.since_style = 0.0;
+                self.apply(Change::Style(new.style));
+            } else {
+                self.set_style(new.style, MANUAL_FADE);
+            }
+        }
+        if reset {
+            self.request(Change::Reset, MANUAL_FADE);
+        }
+        if new.speed != old.speed {
+            self.sim.set_speed(new.speed.to_radians());
+        }
+        if new.clockwise != old.clockwise {
+            self.sim.set_rotation(if new.clockwise { Rotation::Clockwise } else { Rotation::CounterClockwise });
+        }
+        if new.trail != old.trail {
+            self.sim.set_trail_seconds(new.trail);
+        }
+        if new.fps != old.fps {
+            self.configure_pacing();
+        }
+        if new.reseed_minutes != old.reseed_minutes {
+            self.since_reseed = 0.0;
+        }
+        if new.style_minutes != old.style_minutes {
+            self.since_style = 0.0;
+        }
+        if new.pause_when_covered != old.pause_when_covered {
+            self.covered = None;
+            self.next_cover_check = Instant::now();
+        }
+        self.set_progress_from_boot(new.progress_from_boot);
         self.save();
         self.update_tray();
         self.redraw = true;
@@ -1278,6 +1331,7 @@ impl App {
                 }
                 Event::Redraw => self.redraw = true,
                 Event::Key(k) => self.key(k),
+                Event::ReloadSettings => self.reload_settings(),
                 Event::Recheck => {
                     let soon = Instant::now() + Duration::from_millis(100);
                     if self.next_cover_check > soon {

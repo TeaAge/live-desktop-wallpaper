@@ -287,93 +287,12 @@ unsafe fn window_monitor(hwnd: HWND) -> Option<RECT> {
     (GetMonitorInfoW(mon, &mut info) != 0).then_some(info.rcMonitor)
 }
 
-// ---- autostart -----------------------------------------------------------------------------
-
-const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "Windmuehle";
-
-/// Whether the autostart entry points at this executable.
-pub fn autostart_enabled() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    unsafe {
-        let mut key: HKEY = 0;
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_READ, &mut key) != 0 {
-            return false;
-        }
-        let mut buf = [0u16; 1024];
-        let mut len = (buf.len() * 2) as u32;
-        let mut kind = 0;
-        let ok = RegQueryValueExW(key, wide(RUN_VALUE).as_ptr(), std::ptr::null_mut(), &mut kind, buf.as_mut_ptr() as *mut u8, &mut len) == 0;
-        RegCloseKey(key);
-        ok && from_wide(&buf).trim_matches('"').eq_ignore_ascii_case(&exe.to_string_lossy())
-    }
-}
-
-/// Add or remove the autostart entry (current user only).
-pub fn set_autostart(on: bool) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    unsafe {
-        let mut key: HKEY = 0;
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_WRITE, &mut key) != 0 {
-            return false;
-        }
-        let ok = if on {
-            let value = wide(&format!("\"{}\"", exe.to_string_lossy()));
-            RegSetValueExW(key, wide(RUN_VALUE).as_ptr(), 0, REG_SZ, value.as_ptr() as *const u8, (value.len() * 2) as u32) == 0
-        } else {
-            let r = RegDeleteValueW(key, wide(RUN_VALUE).as_ptr());
-            r == 0 || r == 2 // ERROR_FILE_NOT_FOUND: already gone
-        };
-        RegCloseKey(key);
-        ok
-    }
-}
-
 // ---- tray icon -----------------------------------------------------------------------------
 
-/// A small windmill drawn in code: dark disc, golden line through a pivot, a few points.
+/// The windmill icon (see [`crate::icon`]) as an `HICON`.
 pub fn make_icon(size: i32) -> HICON {
     let s = size.max(16) as usize;
-    let mut px = vec![[0f32; 4]; s * s]; // straight RGBA
-    let k = s as f32 / 32.0;
-    let c = s as f32 / 2.0;
-    let cover = |d: f32| (0.5 - d).clamp(0.0, 1.0); // signed distance -> coverage
-    let over = |dst: &mut [f32; 4], rgb: [f32; 3], a: f32| {
-        let out_a = a + dst[3] * (1.0 - a);
-        if out_a > 0.0 {
-            for i in 0..3 {
-                dst[i] = (rgb[i] * a + dst[i] * dst[3] * (1.0 - a)) / out_a;
-            }
-        }
-        dst[3] = out_a;
-    };
-    let hex = |v: u32| [((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0];
-    let (dx, dy) = (0.819_f32, -0.574_f32); // line direction, about 35 degrees
-    let dots = [(-8.5, -3.0), (6.0, 7.5), (-3.5, 9.0), (8.5, -8.0), (-6.5, -10.0)];
-    for y in 0..s {
-        for x in 0..s {
-            let (fx, fy) = (x as f32 + 0.5 - c, y as f32 + 0.5 - c);
-            let p = &mut px[y * s + x];
-            let disc = fx.hypot(fy) - 15.5 * k;
-            over(p, hex(0x0B1020), cover(disc));
-            let inside = cover(disc);
-            let line = (fx * dy - fy * dx).abs() - 1.1 * k;
-            over(p, hex(0xFFDB99), cover(line) * inside);
-            for (ox, oy) in dots {
-                let d = (fx - ox * k).hypot(fy - oy * k) - 1.7 * k;
-                over(p, hex(0xB3CCFF), cover(d) * inside);
-            }
-            let pivot = fx.hypot(fy) - 2.8 * k;
-            over(p, hex(0xFFCC66), cover(pivot));
-        }
-    }
-    let bgra: Vec<u8> = px
-        .iter()
-        .flat_map(|p| {
-            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            [b(p[2]), b(p[1]), b(p[0]), b(p[3])]
-        })
-        .collect();
+    let bgra = crate::icon::windmill_bgra(s);
     let mask = vec![0u8; s.div_ceil(16) * 2 * s];
     unsafe {
         let color = CreateBitmap(s as i32, s as i32, 1, 32, bgra.as_ptr() as *const c_void);

@@ -11,6 +11,10 @@ antreiben, etwa ein Desktop-Programm oder ein Hintergrundbild.
 | ![Neon](docs/stile/4-neon.jpg) **4 Neon** | ![Minimal](docs/stile/5-minimal.jpg) **5 Minimal** | ![Fadenkunst](docs/stile/6-fadenkunst.jpg) **6 Fadenkunst** *(exp.)* |
 | ![Kosmos](docs/stile/7-kosmos.jpg) **7 Kosmos** *(exp.)* | ![Kaleidoskop](docs/stile/8-kaleidoskop.jpg) **8 Kaleidoskop** *(exp.)* | ![Oszilloskop](docs/stile/9-oszilloskop.jpg) **9 Oszilloskop** *(exp.)* |
 
+**Als Hintergrundbild für Windows:** `Windmuehle.exe` aus den
+[Releases](https://github.com/TeaAge/windmill/releases/latest) laden, doppelklicken,
+„Starten“. Mehr dazu unter [Hintergrundbild für Windows](#hintergrundbild-für-windows).
+
 > Die frühere Version in handgeschriebenem x86-64-Maschinencode liegt jetzt in
 > [`maschinencode/`](maschinencode/). Der alte Stand des Repos ist außerdem mit dem Tag
 > `maschinencode-v1` markiert.
@@ -103,21 +107,58 @@ Startlinien:
 
 `wallpaper/` ist ein natives Windows-Programm, das die Windmühle als Live-Hintergrundbild auf
 den Hauptbildschirm zeichnet: hinter die Desktop-Symbole, ohne Ton. Es benutzt den Rust-Kern
-direkt (kein Browser, keine Fremdprogramme wie Wallpaper Engine).
+direkt (kein Browser, keine Fremdprogramme wie Wallpaper Engine). Eine einzige Datei, etwa
+1 MB, ohne Installer und ohne Admin-Rechte.
+
+### Einrichten
+
+1. [`Windmuehle.exe`](https://github.com/TeaAge/windmill/releases/latest) herunterladen.
+2. Doppelklicken. Windows zeigt bei neuen, unsignierten Programmen vielleicht „Der Computer
+   wurde durch Windows geschützt“: auf „Weitere Informationen“ und dann „Trotzdem ausführen“
+   klicken.
+3. Im Fenster „Windmühle – Einstellungen“ auf **Starten** klicken. Fertig.
+
+Voraussetzung: Windows 10 (64 Bit) und eine Grafikkarte mit OpenGL-Treiber. Getestet ist es
+auf Windows 10 mit einer NVIDIA-Karte; Windows 11 ist noch ungetestet.
+
+„Starten“ kopiert das Programm nach `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen Eintrag im
+Startmenü an, startet die Windmühle mit Windows (abschaltbar) und startet sie sofort. Die
+heruntergeladene Datei kann danach gelöscht werden.
+
+![Einstellungsfenster](docs/launcher.png)
+
+Das Einstellungsfenster öffnet sich über das Startmenü („Windmühle“), über „Einstellungen …“
+im Menü des Windmühlen-Symbols unten rechts in der Taskleiste oder durch einen Doppelklick auf
+die exe. „Übernehmen“ ändert das laufende Hintergrundbild sofort, ohne Neustart; der
+Fortschritt bleibt erhalten. Die Standardwerte: Stil Klassik, 24 Punkte, 10 °/s im
+Uhrzeigersinn, ausgewogene Startlinie, Spur 1,5 s, Leuchtkraft 100 %, 60 Bilder/s, alle 15
+Minuten neue Punkte, Fortschritt an, Ruhen bei Vollbild-Fenstern, mit Windows starten.
+
+Das Menü am Symbol in der Taskleiste hat dieselben Einstellungen, dazu Pause, „Neue Punkte
+jetzt“ und Beenden.
+
+**Entfernen:** In den Windows-Einstellungen unter „Apps & Features“ → „Windmühle“ →
+Deinstallieren, oder im Einstellungsfenster „Deinstallieren …“. Das beendet das
+Hintergrundbild und löscht Programm, Autostart, Startmenü-Eintrag und Einstellungen.
+
+### Selbst bauen
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1 -Start
 ```
 
-Das baut `dist\windmill-wallpaper.exe` und startet es. Ohne Visual-C++-Build-Tools installiert
-das Skript beim ersten Mal die GNU-Variante von Rust, die ihren eigenen Linker mitbringt
-(ohne Admin-Rechte). Bedient wird es über das Symbol im Infobereich der Taskleiste:
-Stil, Punkte, Tempo, Richtung, Startlinie, Spur, Leuchtkraft, Bildrate, automatisch neue
-Punkte oder Stile, Pause, „Ruhen, wenn verdeckt“, „Mit Windows starten“ und Beenden. Die
-Einstellungen liegen in `%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll in `wallpaper.log`.
+Das baut `dist\windmill-wallpaper.exe` (und dieselbe Datei als `dist\Windmuehle.exe` für
+Releases) und startet sie als Hintergrundbild. Ohne Visual-C++-Build-Tools installiert das
+Skript beim ersten Mal die GNU-Variante von Rust, die ihren eigenen Linker mitbringt (ohne
+Admin-Rechte). Icon, Manifest und Versionsinfo schreibt `wallpaper/build.rs` direkt in die exe,
+ein Resource-Compiler ist nicht nötig. Die Einstellungen liegen in
+`%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll in `wallpaper.log`.
 
 | Option | Wirkung |
 |---|---|
+| *(keine)* | Einstellungsfenster öffnen |
+| `--hintergrund` | als Hintergrundbild starten (so startet sie der Autostart) |
+| `--deinstallieren` | Windmühle entfernen (nach Rückfrage) |
 | `--fenster` | in einem normalen Fenster statt als Hintergrund (Tasten `1`–`9`, `←` `→`, Leertaste, `R`, `Esc`, Rechtsklick = Menü) |
 | `--beenden` | laufendes Hintergrundbild beenden, das normale Hintergrundbild kommt zurück |
 | `--stil N` | mit Stil N starten |

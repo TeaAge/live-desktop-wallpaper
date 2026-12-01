@@ -5,6 +5,32 @@ use std::path::{Path, PathBuf};
 
 use windmill_core::{MAX_POINTS, MIN_POINTS, STYLES};
 
+// Choices offered in the tray menu and the launcher.
+pub const POINT_CHOICES: [usize; 8] = [8, 12, 16, 24, 32, 48, 64, 80];
+pub const SPEED_CHOICES: [f64; 8] = [2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0];
+pub const TRAIL_CHOICES: [f64; 6] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0];
+pub const GLOW_CHOICES: [f32; 6] = [0.0, 0.5, 0.75, 1.0, 1.25, 1.5];
+pub const FPS_CHOICES: [u32; 3] = [30, 60, 0];
+pub const RESEED_CHOICES: [u32; 5] = [0, 1, 5, 15, 60];
+pub const STYLE_CYCLE_CHOICES: [u32; 4] = [0, 5, 15, 60];
+
+pub fn number(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}").replace('.', ",")
+    }
+}
+
+pub fn minutes(m: u32) -> String {
+    match m {
+        0 => "Nie".into(),
+        1 => "Jede Minute".into(),
+        60 => "Jede Stunde".into(),
+        m => format!("Alle {m} Minuten"),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// Index into `STYLES`.

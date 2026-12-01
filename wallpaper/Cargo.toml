@@ -1,8 +1,10 @@
 [package]
 name = "windmill-wallpaper"
 description = "Windmühle als Live-Hintergrundbild für Windows (hinter den Desktop-Symbolen, ohne Ton)"
-version.workspace = true
+version = "1.0.0"
 edition.workspace = true
+
+build = "build.rs"
 
 [[bin]]
 name = "windmill-wallpaper"

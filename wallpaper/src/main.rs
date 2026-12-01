@@ -15,6 +15,12 @@ mod app;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod icon;
+#[cfg(windows)]
+mod install;
+#[cfg(windows)]
+mod launcher;
+#[cfg(windows)]
 mod render;
 #[cfg(windows)]
 mod vblank;
