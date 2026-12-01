@@ -367,6 +367,7 @@ extern "system" {
     pub fn LoadLibraryW(name: *const u16) -> HINSTANCE;
     pub fn GetProcAddress(module: HINSTANCE, name: *const u8) -> *const c_void;
     pub fn GetCurrentProcessId() -> u32;
+    pub fn GetTickCount64() -> u64;
     pub fn CreateEventW(attrs: *const c_void, manual_reset: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(event: HANDLE) -> BOOL;
 }

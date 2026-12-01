@@ -124,6 +124,23 @@ Einstellungen liegen in `%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll in `wa
 | `--screenshot DATEI --frames N --vorlauf S` | S Sekunden vorsimulieren, nach N Bildern als BMP speichern und beenden |
 | `--diagnose` | ins Protokoll schreiben, welche Fenster den Desktop verdecken würden |
 
+### Fortschritt (Branch `wallpaper-fortschritt`)
+
+Auf einen Blick sieht man, wie lange die Windmühle schon läuft (oder Windows, umschaltbar im
+Menü unter „Fortschritt“). Alle Punkte beginnen blass. Im Uhrzeigersinn ab 12 Uhr wird einer
+nach dem anderen langsam rot und größer und bekommt einen roten Schein. Der rote Anteil wächst
+wie ein Uhrzeiger, und der Anteil roter Punkte ist der Anteil der verstrichenen Zeit. Nach der
+eingestellten Zeit (Standard 8 Stunden, wählbar 1–24 h) sind alle rot. Danach werden sie in
+einer zweiten Runde violett, in einer dritten blau. Neue Punkte ändern daran nichts, weil nur
+die Reihenfolge zählt. Der Tooltip und das Menü zeigen die Zeit („Läuft seit 2 h 14 min“). Die
+Drehung ist standardmäßig langsamer (10 °/s, wählbar ab 2 °/s).
+
+![Fortschritt nach 0,3 bis 10 Stunden](docs/fortschritt.png)
+
+`--stunden H` zeigt den Fortschritt so, als liefe sie seit H Stunden (zum Ausprobieren).
+Hinweis: Mit dem Windows-Schnellstart zählt „ab Windows-Start“ ab dem letzten echten
+Neustart, nicht ab dem letzten Herunterfahren.
+
 So funktioniert es:
 - **Ebene hinter den Symbolen**: Die Nachricht `0x052C` an `Progman` teilt den Desktop in eine
   `WorkerW`-Ebene für das Hintergrundbild und eine für die Symbole. Das Fenster wird ein Kind

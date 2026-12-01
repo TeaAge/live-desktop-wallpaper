@@ -154,6 +154,8 @@ struct Args {
     frames: u32,
     style: Option<usize>,
     preroll: f64,
+    /// Debug: pretend this many hours have passed (progress display).
+    hours: Option<f64>,
     size: Option<(i32, i32)>,
 }
 
@@ -173,6 +175,7 @@ impl Args {
                     let n: usize = value("--stil")?.parse().map_err(|_| "--stil: Zahl erwartet")?;
                     a.style = Some(n.clamp(1, STYLES.len()) - 1);
                 }
+                "--stunden" => a.hours = Some(value("--stunden")?.replace(',', ".").parse().map_err(|_| "--stunden: Zahl erwartet")?),
                 "--vorlauf" => a.preroll = value("--vorlauf")?.parse().map_err(|_| "--vorlauf: Sekunden erwartet")?,
                 "--groesse" | "--size" => {
                     let v = value("--groesse")?;
@@ -320,7 +323,8 @@ impl Surface {
 // ---- menu ----------------------------------------------------------------------------------
 
 const POINT_CHOICES: [usize; 8] = [8, 12, 16, 24, 32, 48, 64, 80];
-const SPEED_CHOICES: [f64; 8] = [5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0];
+const SPEED_CHOICES: [f64; 8] = [2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0];
+const PROGRESS_CHOICES: [u32; 7] = [0, 1, 2, 4, 8, 12, 24];
 const TRAIL_CHOICES: [f64; 6] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0];
 const GLOW_CHOICES: [f32; 6] = [0.0, 0.5, 0.75, 1.0, 1.25, 1.5];
 const FPS_CHOICES: [u32; 3] = [30, 60, 0];
@@ -342,6 +346,9 @@ const ID_NEW_POINTS: u32 = 600;
 const ID_PAUSE: u32 = 601;
 const ID_PAUSE_COVERED: u32 = 602;
 const ID_AUTOSTART: u32 = 603;
+const ID_PROGRESS: u32 = 520;
+const ID_PROGRESS_FROM_START: u32 = 540;
+const ID_PROGRESS_FROM_BOOT: u32 = 541;
 const ID_QUIT: u32 = 699;
 
 struct Menu(HMENU);
@@ -426,6 +433,7 @@ struct App {
     cover: CoverCheck,
     covered: Option<Cover>,
     next_cover_check: Instant,
+    next_tip: Instant,
     user_paused: bool,
     redraw: bool,
     pending: Option<(Change, f32)>,
@@ -463,7 +471,7 @@ pub fn run() {
         Err(e) => {
             message_box(
                 &format!(
-                    "{e}\n\nOptionen:\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
+                    "{e}\n\nOptionen:\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          Fortschritt so zeigen, als liefe sie seit H Stunden\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
                     STYLES.len()
                 ),
                 true,
@@ -607,6 +615,7 @@ impl App {
             cover: CoverCheck::new(),
             covered: None,
             next_cover_check: now,
+            next_tip: now,
             user_paused: false,
             redraw: true,
             pending: None,
@@ -809,11 +818,38 @@ impl App {
         d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = self.icon;
-        let tip = format!("Windmühle · {}{}", self.painter.style().name, self.status_suffix());
+        let tip = format!("Windmühle · {}{}\n{}", self.painter.style().name, self.status_suffix(), self.progress_text());
         for (dst, src) in d.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
             *dst = src;
         }
         d
+    }
+
+    /// Seconds the progress display counts: since the wallpaper started or since Windows started.
+    fn elapsed(&self) -> f64 {
+        if let Some(h) = self.args.hours {
+            return h * 3600.0;
+        }
+        if self.settings.progress_from_boot {
+            unsafe { GetTickCount64() as f64 / 1000.0 }
+        } else {
+            self.clock.elapsed().as_secs_f64()
+        }
+    }
+
+    fn progress(&self) -> Option<f64> {
+        let hours = self.settings.progress_hours;
+        (hours > 0).then(|| self.elapsed() / (hours as f64 * 3600.0))
+    }
+
+    fn progress_text(&self) -> String {
+        let total = self.elapsed() as u64 / 60;
+        let since = if self.settings.progress_from_boot { "Windows läuft seit" } else { "Läuft seit" };
+        let time = if total >= 60 { format!("{} h {} min", total / 60, total % 60) } else { format!("{total} min") };
+        match self.settings.progress_hours {
+            0 => format!("{since} {time}"),
+            h => format!("{since} {time} (rot nach {h} h)"),
+        }
     }
 
     fn status_suffix(&self) -> String {
@@ -853,7 +889,22 @@ impl App {
         let s = &self.settings;
         let root = Menu::new();
         root.label(&format!("Windmühle · {}{}", self.painter.style().name, self.status_suffix()));
+        root.label(&self.progress_text());
         root.separator();
+
+        let progress = Menu::new();
+        for (k, &h) in PROGRESS_CHOICES.iter().enumerate() {
+            let text = match h {
+                0 => "Aus".to_string(),
+                1 => "Rot nach 1 Stunde".to_string(),
+                h => format!("Rot nach {h} Stunden"),
+            };
+            progress.item(ID_PROGRESS + k as u32, &text, h == s.progress_hours, true);
+        }
+        progress.separator();
+        progress.item(ID_PROGRESS_FROM_START, "Zählt ab Start der Windmühle", !s.progress_from_boot, true);
+        progress.item(ID_PROGRESS_FROM_BOOT, "Zählt ab Windows-Start", s.progress_from_boot, true);
+        root.submenu("Fortschritt", progress);
 
         let styles = Menu::new();
         let mut experimental = false;
@@ -979,6 +1030,10 @@ impl App {
         } else if let Some(k) = index(ID_STYLE_CYCLE, STYLE_CYCLE_CHOICES.len()) {
             self.settings.style_minutes = STYLE_CYCLE_CHOICES[k];
             self.since_style = 0.0;
+        } else if let Some(k) = index(ID_PROGRESS, PROGRESS_CHOICES.len()) {
+            self.settings.progress_hours = PROGRESS_CHOICES[k];
+        } else if id == ID_PROGRESS_FROM_START || id == ID_PROGRESS_FROM_BOOT {
+            self.settings.progress_from_boot = id == ID_PROGRESS_FROM_BOOT;
         } else if id == ID_NEW_POINTS {
             self.new_points(MANUAL_FADE);
         } else if id == ID_PAUSE {
@@ -1180,6 +1235,11 @@ impl App {
         if self.wallpaper && !self.tray_added && self.frames % 600 == 599 {
             self.add_tray();
         }
+        if self.wallpaper && now >= self.next_tip {
+            // The tooltip shows the running time.
+            self.update_tray();
+            self.next_tip = now + Duration::from_secs(30);
+        }
         if !self.wallpaper || now < self.next_cover_check {
             return;
         }
@@ -1263,7 +1323,8 @@ impl App {
         let step = if self.user_paused { 0.0 } else { dt };
         self.auto_changes(step);
         self.sim.step(step);
-        self.painter.build(&self.sim, self.settings.glow, (start - self.clock).as_secs_f64());
+        let progress = self.progress();
+        self.painter.build(&self.sim, self.settings.glow, (start - self.clock).as_secs_f64(), progress);
 
         let pending = self.pending.take();
         let mut shot = None;

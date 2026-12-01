@@ -596,8 +596,9 @@ impl Painter {
     }
 
     /// Build the per-frame meshes. `glow` is the user's glow factor (0..1.5), `seconds` a
-    /// free-running clock for the twinkling stars.
-    pub fn build(&mut self, sim: &Windmill, glow: f32, seconds: f64) {
+    /// free-running clock for the twinkling stars. `progress` (elapsed time / progress
+    /// period, may exceed 1) turns on the progress display, see [`progress_colors`].
+    pub fn build(&mut self, sim: &Windmill, glow: f32, seconds: f64, progress: Option<f64>) {
         self.stars.clear();
         self.effects.clear();
         self.flashes.clear();
@@ -607,7 +608,7 @@ impl Painter {
         self.build_chords(sim);
         self.build_ripples(sim, glow);
         self.build_line(sim, glow);
-        self.build_points(sim, glow);
+        self.build_points(sim, glow, progress);
     }
 
     fn build_stars(&mut self, seconds: f64) {
@@ -744,7 +745,7 @@ impl Painter {
         self.effects = mesh;
     }
 
-    fn build_points(&mut self, sim: &Windmill, glow: f32) {
+    fn build_points(&mut self, sim: &Windmill, glow: f32, progress: Option<f64>) {
         let s = self.style.clone();
         let m = self.min_side();
         let r = (s.point_radius * m).max(1.5);
@@ -768,11 +769,28 @@ impl Painter {
             }
         }
 
+        let fills = progress.map(|p| {
+            let pale = rgba(s.point_unvisited, 0.85);
+            progress_colors(sim, self.width / 2.0, self.height / 2.0, p, pale)
+        });
+        if let Some(fills) = &fills {
+            // Filled points glow softly, so the progress reads even from across the room.
+            for (p, &(c, f)) in sim.points().iter().zip(fills) {
+                if f > 0.01 {
+                    let rad = r * (2.5 + 2.5 * f);
+                    self.flashes.sprite(p.pos.x as f32, p.pos.y as f32, rad, [c[0], c[1], c[2], 0.45 * f * glow.max(0.3)]);
+                }
+            }
+        }
+
         let stroke = (r * 0.45).max(1.0);
         let pts = &mut self.points;
-        for p in sim.points() {
+        for (i, p) in sim.points().iter().enumerate() {
             let (x, y) = (p.pos.x as f32, p.pos.y as f32);
-            let c = rgba(if p.visits > 0 { s.point } else { s.point_unvisited }, 1.0);
+            let (c, r) = match &fills {
+                Some(f) => (f[i].0, r * (1.0 + 0.45 * f[i].1)),
+                None => (rgba(if p.visits > 0 { s.point } else { s.point_unvisited }, 1.0), r),
+            };
             match s.point_shape {
                 PointShape::Dot => pts.disc(x, y, r, c),
                 PointShape::Star => {
@@ -797,6 +815,53 @@ impl Painter {
         pts.disc(px, py, pr, rgba(s.pivot, 1.0));
         pts.ring(px, py, pr + 4.0, 1.5, rgba(s.pivot, 0.45));
     }
+}
+
+/// Colors the points fill with, one full progress period each: red, then violet, then blue.
+pub const LAP_COLORS: [Color; 3] = [[1.0, 0.16, 0.12, 1.0], [0.72, 0.28, 1.0, 1.0], [0.28, 0.52, 1.0, 1.0]];
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    [0, 1, 2, 3].map(|k| a[k] + (b[k] - a[k]) * t)
+}
+
+/// Progress display: the points, ordered clockwise from 12 o'clock around the screen center,
+/// turn from pale to red one after another, each over its share of the period. So the red part
+/// grows like a clock hand and the share of red points is the share of time elapsed. After a
+/// full period the next lap turns them violet, then blue.
+///
+/// Returns (color, fill 0..1 of the current lap's color) per point, in point order.
+pub fn progress_colors(sim: &Windmill, cx: f32, cy: f32, progress: f64, pale: Color) -> Vec<(Color, f32)> {
+    let points = sim.points();
+    let n = points.len();
+    let angle = |i: usize| {
+        let p = points[i].pos;
+        let a = (p.x - cx as f64).atan2(-(p.y - cy as f64));
+        if a < 0.0 {
+            a + TAU
+        } else {
+            a
+        }
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+
+    let progress = if progress.is_finite() { progress.max(0.0) } else { 0.0 };
+    let lap = progress.floor() as usize;
+    let mut out = vec![(pale, 0.0); n];
+    if lap >= LAP_COLORS.len() {
+        out.iter_mut().for_each(|o| *o = (LAP_COLORS[LAP_COLORS.len() - 1], 1.0));
+        return out;
+    }
+    let from = if lap == 0 { pale } else { LAP_COLORS[lap - 1] };
+    let to = LAP_COLORS[lap];
+    let filled = (progress - lap as f64) * n as f64;
+    for (rank, &i) in order.iter().enumerate() {
+        let f = (filled - rank as f64).clamp(0.0, 1.0) as f32;
+        // From the second lap on every point is already fully colored.
+        let glow = if lap == 0 { f } else { 1.0 };
+        out[i] = (mix(from, to, f), glow);
+    }
+    out
 }
 
 /// Alpha mask of the flash sprite (radial gradient with stops 0 → 1, 0.3 → 0.35, 1 → 0),
@@ -829,13 +894,29 @@ mod tests {
             for _ in 0..120 {
                 sim.step(1.0 / 60.0);
             }
-            painter.build(&sim, 1.0, 2.0);
+            painter.build(&sim, 1.0, 2.0, Some(0.4));
             assert_eq!(painter.effects.verts.len() % 3, 0, "{}", style.name);
             assert_eq!(painter.points.verts.len() % 3, 0, "{}", style.name);
             assert!(!painter.points.verts.is_empty(), "{}", style.name);
             assert!(!painter.background.verts.is_empty(), "{}", style.name);
             assert!(!painter.transforms.is_empty(), "{}", style.name);
         }
+    }
+
+    #[test]
+    fn progress_fills_points_in_order() {
+        let sim = Windmill::new(Config::default(), 1000.0, 1000.0);
+        let n = sim.points().len();
+        let pale = [0.5, 0.5, 0.5, 0.5];
+        let fill = |p: f64| progress_colors(&sim, 500.0, 500.0, p, pale).iter().map(|c| c.1).sum::<f32>();
+        assert_eq!(fill(0.0), 0.0);
+        assert!((fill(0.25) - n as f32 * 0.25).abs() < 1e-3);
+        assert!((fill(0.999_999) - n as f32).abs() < 1e-3);
+        // Second lap: everything red, filling towards violet.
+        let lap2 = progress_colors(&sim, 500.0, 500.0, 1.0, pale);
+        assert!(lap2.iter().all(|c| c.0 == LAP_COLORS[0]));
+        let done = progress_colors(&sim, 500.0, 500.0, 7.0, pale);
+        assert!(done.iter().all(|c| c.0 == LAP_COLORS[2]));
     }
 
     #[test]
