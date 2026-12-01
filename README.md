@@ -1,78 +1,93 @@
-# Windmühle in reinem Maschinencode
+# Windmühle
 
-Eine Terminal-Simulation des **Windmühlen-Problems** (IMO 2011, Aufgabe 2), direkt in
-x86-64-Maschinencode geschrieben. Es gibt **keinen Assembler, keinen Compiler und keinen
-Linker**: Jedes Byte der ausführbaren ELF-Datei wurde von Hand kodiert, einschließlich
-ELF-Header, Opcodes, Adressen und Sprungabständen.
+Animation des Windmühlen-Prozesses aus der IMO 2011, Aufgabe 2. Wenn die Linie einen Punkt
+trifft, ertönt ein Klang. Die gesamte Logik steckt in einem plattformunabhängigen Rust-Kern.
+Die Browser-Seite dient nur zum Debuggen. Derselbe Kern soll später auch andere Oberflächen
+antreiben, etwa ein Desktop-Programm oder ein Hintergrundbild.
 
-![Screenshot](windmuehle.png)
+![Debug-Ansicht](docs/viewer.jpg)
 
-## Das Problem
+> Die frühere Version in handgeschriebenem x86-64-Maschinencode liegt jetzt in
+> [`maschinencode/`](maschinencode/). Der alte Stand des Repos ist außerdem mit dem Tag
+> `maschinencode-v1` markiert.
 
-Sei 𝒮 eine endliche Menge von mindestens zwei Punkten in der Ebene, von denen keine drei
-auf einer Geraden liegen. Eine Gerade ℓ geht durch genau einen Punkt P ∈ 𝒮 und dreht
-sich im Uhrzeigersinn um P, bis sie einen anderen Punkt Q ∈ 𝒮 trifft. Dann wird Q zum
-neuen Drehpunkt, und so weiter.
-**Zu zeigen:** P und ℓ lassen sich so wählen, dass jeder Punkt unendlich oft Drehpunkt wird.
-
-Kern des Beweises: Die Anzahl der Punkte auf jeder Seite der Linie bleibt unverändert.
-Startet man ausgewogen (hier 4 : 4), so geht die Linie bei jeder halben Umdrehung durch
-jeden Punkt.
-
-## Was die Simulation zeigt
-
-- **rot**: aktueller Drehpunkt
-- **gelb**: ein Punkt, den die Linie gerade trifft
-- **cyan / grün**: die beiden Seiten der Linie. Die Statuszeile zählt sie, und die
-  Zählung bleibt immer 4 : 4.
-- **Besuche**: wie oft jeder Punkt bisher Drehpunkt war
-
-## Ausführen
-
-Benötigt Linux auf x86-64:
-
-```sh
-chmod +x windmuehle
-./windmuehle
+```
+core/   windmill-core  reines Rust: keine Abhängigkeiten, kein unsafe, kein I/O
+        sim.rs    exakte, ereignisgesteuerte Simulation, Startmodi, Spur, Treffer-Ereignisse
+        audio.rs  Pentatonik-Notenzuordnung und additiver Synthesizer (Pluck/Glocke/Marimba/Klick)
+        theme.rs  Farben und Größen als Daten
+ffi/    windmill-ffi   C-ABI (cdylib) für die wasm-Ansicht und für native Hosts ohne Rust
+        windmill.h     C-Header
+web/    Debug-Ansicht (Canvas 2D + WebAudio), zeichnet nur, was der Kern liefert
+tools/  run-wasi-tests.mjs  führt die Kern-Tests unter Node aus (ohne nativen Linker)
+maschinencode/  die alte Version in reinem x86-64-Maschinencode (Linux-Terminal)
 ```
 
-Das Programm läuft 50 Drehpunktwechsel lang (etwa 16 s) und beendet sich dann.
+## Debug-Ansicht starten
 
-## Aus dem Hex-Quelltext neu bauen
+`web/index.html` per Doppelklick öffnen. Das wasm ist base64-kodiert in `web/windmill_wasm.js`
+eingebettet. Deshalb funktioniert `file://`, und es wird kein Server gebraucht.
 
-`windmuehle.hex` ist der eigentliche Quelltext: Hexbytes, alles nach `#` ist Kommentar.
-Jeder Befehl steht mit seinem Offset da. Zum Umwandeln werden nur die Hexziffern zu Bytes
-gemacht, es wird nichts übersetzt:
+Nach Änderungen am Rust-Code neu bauen:
 
-```sh
-python3 -c "import sys;t=open('windmuehle.hex').read();open('windmuehle','wb').write(bytes.fromhex(''.join(l.split('#')[0] for l in t.splitlines())))"
+```powershell
+powershell -ExecutionPolicy Bypass -File build_web.ps1
 ```
 
-## Aufbau (1598 Bytes)
+Tasten: `Leertaste` Pause · `N` zum nächsten Drehpunktwechsel · `R` neuer Seed ·
+`H` Einstellungen ein/aus · `M` Ton aus · `Shift`+Klick fügt einen Punkt hinzu.
 
-| Offset  | Inhalt |
-|---------|--------|
-| `0x000` | ELF-Header (64 B) und Program-Header (56 B), ein RWX-Segment ab `0x400000` |
-| `0x078` | Koordinaten der 9 Punkte, `timespec` für `nanosleep` (40 ms) |
-| `0x0D0` | Texte (UTF-8 und ANSI-Farbcodes) |
-| `0x1C8` | Code: Hauptschleife, Zahlenausgabe, Rahmen, Bildaufbau |
+Im Einstellungsmenü lassen sich Punktanzahl, Geschwindigkeit, Drehrichtung, Startlinie,
+Seed, Klang (an/aus, Instrument, Lautstärke, max. Klänge pro Sekunde) und Spurlänge
+einstellen. Dazu kommen Debug-Overlays: Punkte nach Seite einfärben und Drehpunkt-Zähler
+anzeigen.
 
-Alles rechnet mit ganzen Zahlen, ohne Gleitkomma und ohne Winkelfunktionen:
+Startlinien:
+- **Balanced (Beweis)**: die Konstruktion aus dem Beweis. Jeder Punkt wird in jeder halben
+  Umdrehung Drehpunkt, und die L/R-Zählung in der Statistik ändert sich nie.
+- **Random**: zufälliger Drehpunkt und zufällige Richtung.
+- **Hull edge**: eine Stützgerade der konvexen Hülle. Nur die Ecken der Hülle werden je
+  besucht. Das zeigt, warum die Wahl der Startlinie wichtig ist.
 
-- **Nächster Drehpunkt:** Das Vorzeichen des Kreuzprodukts `D × (Q−P)` bestimmt die
-  Seite. Mit `B × w < 0` erkennt das Programm, welchen Punkt die Linie zuerst erreicht.
-- **Animation:** Die Zwischenrichtungen sind `(8−k)·D + k·B`. Weil der Drehwinkel unter
-  180° liegt, dreht sich diese Richtung gleichmäßig in eine Richtung.
-- **Linie zeichnen:** Eine Zelle gehört zur Linie, wenn `4·(F × (c−P))² < |F|²` gilt,
-  also wenn ihr Abstand kleiner als 0,5 ist.
+## Tests
 
-## Anpassen
+Die Unit-Tests des Kerns prüfen die Invarianten aus dem Beweis:
+- Die Anzahl der Punkte auf jeder Seite bleibt konstant.
+- Im Modus „Balanced“ wird jeder Punkt besucht.
+- Im Modus „Hull edge“ bleibt eine Seite leer.
+- Eine Größenänderung erhält die Seiten.
+- Sehr hohe Geschwindigkeiten führen zu keinem Hänger.
 
-- **Anzahl der Schritte:** das Byte `32` in der Zeile `@44` (`REMAIN = 50`)
-- **Geschwindigkeit:** `tv_nsec` im timespec bei `0x0C0`
-- **Punkte:** die Arrays bei `0x078` (X) und `0x09C` (Y). Keine drei Punkte dürfen auf
-  einer Geraden liegen, und der Startpunkt (Index 5) braucht eine waagrechte Linie mit
-  4 Punkten darüber und 4 darunter.
+```powershell
+cargo test -p windmill-core                     # braucht einen nativen Linker (MSVC Build Tools)
+```
 
-Außerdem liegt `programm.hex` bei: ein kleines „Hallo Welt“ mit einer Ziffern-Schleife
-(241 Bytes), ebenfalls von Hand kodiert.
+Ohne MSVC Build Tools lassen sich die Tests als WASI-wasm unter Node ausführen:
+
+```powershell
+rustup target add wasm32-wasip1
+cargo test -p windmill-core --release --target wasm32-wasip1 --no-run
+node tools/run-wasi-tests.mjs <Pfad aus der Ausgabe des vorigen Befehls>
+```
+
+## Auf andere Plattformen übertragen
+
+Eine Oberfläche hat vier Aufgaben:
+
+1. Jeden Frame `step(dt)` aufrufen (`dt = 0` während der Pause).
+2. Spur-Keile (additiv), Linie, Punkte mit Aufleuchten und den Drehpunkt zeichnen. Farben und
+   Größen kommen aus `Theme`.
+3. Für jedes hörbare `HitEvent` den Klang `render_note(instrument, note, sample_rate)`
+   abspielen. Die Samples pro (Instrument, Note) zwischenspeichern, zum Zeitpunkt
+   `event.time` innerhalb des Frames einplanen und mit `event.pan` im Stereobild platzieren.
+4. Bei Größenänderung von Fenster oder Hintergrundbild `resize` aufrufen.
+
+- **Rust-Hosts** (z. B. winit + wgpu/softbuffer oder macroquad für ein eigenständiges
+  Programm, ein natives Hintergrundbild): direkt von `windmill-core` abhängen.
+- **Hosts ohne Rust** (C, C++, C#, …): `windmill-ffi` als native Bibliothek bauen und
+  `ffi/windmill.h` verwenden. Unter Windows braucht das die MSVC Build Tools.
+- **Web-basierte Hintergrundbild-Programme**: können den Ordner `web/` unverändert
+  übernehmen.
+
+Die Koordinaten sind bildschirmartig (y zeigt nach unten), in der Einheit, die der Host
+übergibt (meist Pixel).

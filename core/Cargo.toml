@@ -1,0 +1,7 @@
+[package]
+name = "windmill-core"
+description = "Platform-independent simulation of the IMO 2011 windmill process (no dependencies, no I/O)."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
