@@ -12,3 +12,10 @@ version = "0.1.0"
 dependencies = [
  "windmill-core",
 ]
+
+[[package]]
+name = "windmill-wallpaper"
+version = "0.1.0"
+dependencies = [
+ "windmill-core",
+]

@@ -1,0 +1,504 @@
+//! The few Win32 and OpenGL 1.1 declarations the wallpaper needs, written by hand so the
+//! crate has no dependencies. Import libraries come with both the MSVC and the GNU toolchain.
+
+#![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms, dead_code)]
+
+use std::ffi::c_void;
+
+pub type HWND = isize;
+pub type HANDLE = isize;
+pub type HDC = isize;
+pub type HGLRC = isize;
+pub type HMENU = isize;
+pub type HICON = isize;
+pub type HCURSOR = isize;
+pub type HBRUSH = isize;
+pub type HINSTANCE = isize;
+pub type HBITMAP = isize;
+pub type HMONITOR = isize;
+pub type HKEY = isize;
+pub type HWINEVENTHOOK = isize;
+pub type WPARAM = usize;
+pub type LPARAM = isize;
+pub type LRESULT = isize;
+pub type BOOL = i32;
+
+pub type WNDPROC = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+pub type WNDENUMPROC = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
+pub type WINEVENTPROC = unsafe extern "system" fn(HWINEVENTHOOK, u32, HWND, i32, i32, u32, u32);
+
+#[repr(C)]
+pub struct WNDCLASSEXW {
+    pub cbSize: u32,
+    pub style: u32,
+    pub lpfnWndProc: Option<WNDPROC>,
+    pub cbClsExtra: i32,
+    pub cbWndExtra: i32,
+    pub hInstance: HINSTANCE,
+    pub hIcon: HICON,
+    pub hCursor: HCURSOR,
+    pub hbrBackground: HBRUSH,
+    pub lpszMenuName: *const u16,
+    pub lpszClassName: *const u16,
+    pub hIconSm: HICON,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct POINT {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct RECT {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl RECT {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+}
+
+#[repr(C)]
+pub struct MSG {
+    pub hwnd: HWND,
+    pub message: u32,
+    pub wParam: WPARAM,
+    pub lParam: LPARAM,
+    pub time: u32,
+    pub pt: POINT,
+}
+
+#[repr(C)]
+pub struct MONITORINFOEXW {
+    pub cbSize: u32,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: u32,
+    pub szDevice: [u16; 32],
+}
+
+#[repr(C)]
+pub struct MONITORINFO {
+    pub cbSize: u32,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PIXELFORMATDESCRIPTOR {
+    pub nSize: u16,
+    pub nVersion: u16,
+    pub dwFlags: u32,
+    pub iPixelType: u8,
+    pub cColorBits: u8,
+    pub cRedBits: u8,
+    pub cRedShift: u8,
+    pub cGreenBits: u8,
+    pub cGreenShift: u8,
+    pub cBlueBits: u8,
+    pub cBlueShift: u8,
+    pub cAlphaBits: u8,
+    pub cAlphaShift: u8,
+    pub cAccumBits: u8,
+    pub cAccumRedBits: u8,
+    pub cAccumGreenBits: u8,
+    pub cAccumBlueBits: u8,
+    pub cAccumAlphaBits: u8,
+    pub cDepthBits: u8,
+    pub cStencilBits: u8,
+    pub cAuxBuffers: u8,
+    pub iLayerType: u8,
+    pub bReserved: u8,
+    pub dwLayerMask: u32,
+    pub dwVisibleMask: u32,
+    pub dwDamageMask: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GUID {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+#[repr(C)]
+pub struct NOTIFYICONDATAW {
+    pub cbSize: u32,
+    pub hWnd: HWND,
+    pub uID: u32,
+    pub uFlags: u32,
+    pub uCallbackMessage: u32,
+    pub hIcon: HICON,
+    pub szTip: [u16; 128],
+    pub dwState: u32,
+    pub dwStateMask: u32,
+    pub szInfo: [u16; 256],
+    pub uTimeoutOrVersion: u32,
+    pub szInfoTitle: [u16; 64],
+    pub dwInfoFlags: u32,
+    pub guidItem: GUID,
+    pub hBalloonIcon: HICON,
+}
+
+#[repr(C)]
+pub struct ICONINFO {
+    pub fIcon: BOOL,
+    pub xHotspot: u32,
+    pub yHotspot: u32,
+    pub hbmMask: HBITMAP,
+    pub hbmColor: HBITMAP,
+}
+
+// ---- messages and flags ------------------------------------------------------------------
+pub const WM_NULL: u32 = 0x0000;
+pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_SIZE: u32 = 0x0005;
+pub const WM_PAINT: u32 = 0x000F;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_QUIT: u32 = 0x0012;
+pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_ENDSESSION: u32 = 0x0016;
+pub const WM_SETTINGCHANGE: u32 = 0x001A;
+pub const WM_DISPLAYCHANGE: u32 = 0x007E;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const WM_APP: u32 = 0x8000;
+
+pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_CHILD: u32 = 0x4000_0000;
+pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+pub const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+pub const WS_EX_LAYERED: u32 = 0x0008_0000;
+pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+pub const CS_OWNDC: u32 = 0x0020;
+pub const CS_HREDRAW: u32 = 0x0002;
+pub const CS_VREDRAW: u32 = 0x0001;
+pub const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
+
+pub const GWL_STYLE: i32 = -16;
+pub const GWL_EXSTYLE: i32 = -20;
+pub const HWND_BOTTOM: HWND = 1;
+pub const SWP_NOSIZE: u32 = 0x0001;
+pub const SWP_NOMOVE: u32 = 0x0002;
+pub const SWP_NOZORDER: u32 = 0x0004;
+pub const SWP_NOACTIVATE: u32 = 0x0010;
+pub const SWP_FRAMECHANGED: u32 = 0x0020;
+pub const SWP_SHOWWINDOW: u32 = 0x0040;
+pub const SW_SHOW: i32 = 5;
+pub const SW_SHOWNORMAL: i32 = 1;
+
+pub const PM_REMOVE: u32 = 0x0001;
+pub const SMTO_NORMAL: u32 = 0x0000;
+pub const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
+pub const QS_ALLINPUT: u32 = 0x04FF;
+pub const WAIT_OBJECT_0: u32 = 0;
+pub const WAIT_TIMEOUT: u32 = 258;
+pub const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+
+pub const MF_STRING: u32 = 0x0000;
+pub const MF_GRAYED: u32 = 0x0001;
+pub const MF_CHECKED: u32 = 0x0008;
+pub const MF_POPUP: u32 = 0x0010;
+pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MFT_RADIOCHECK: u32 = 0x0200;
+pub const TPM_RIGHTBUTTON: u32 = 0x0002;
+pub const TPM_RETURNCMD: u32 = 0x0100;
+pub const TPM_NONOTIFY: u32 = 0x0080;
+
+pub const NIM_ADD: u32 = 0;
+pub const NIM_MODIFY: u32 = 1;
+pub const NIM_DELETE: u32 = 2;
+pub const NIF_MESSAGE: u32 = 0x01;
+pub const NIF_ICON: u32 = 0x02;
+pub const NIF_TIP: u32 = 0x04;
+
+pub const SPI_SETDESKWALLPAPER: u32 = 0x0014;
+pub const SPI_GETDESKWALLPAPER: u32 = 0x0073;
+
+pub const RDW_INVALIDATE: u32 = 0x0001;
+pub const RDW_ERASE: u32 = 0x0004;
+pub const RDW_ALLCHILDREN: u32 = 0x0080;
+pub const RDW_UPDATENOW: u32 = 0x0100;
+
+pub const SM_CXSMICON: i32 = 49;
+pub const SM_CYSMICON: i32 = 50;
+pub const LOGPIXELSX: i32 = 88;
+pub const VREFRESH: i32 = 116;
+
+pub const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+pub const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+pub const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+pub const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+pub const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+pub const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
+pub const MB_OK: u32 = 0x0000;
+pub const MB_ICONERROR: u32 = 0x0010;
+pub const MB_ICONINFORMATION: u32 = 0x0040;
+
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
+pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize;
+pub const KEY_READ: u32 = 0x2_0019;
+pub const KEY_WRITE: u32 = 0x2_0006;
+pub const REG_SZ: u32 = 1;
+
+pub const PFD_DOUBLEBUFFER: u32 = 0x0001;
+pub const PFD_DRAW_TO_WINDOW: u32 = 0x0004;
+pub const PFD_SUPPORT_OPENGL: u32 = 0x0020;
+pub const PFD_SUPPORT_COMPOSITION: u32 = 0x8000;
+
+pub const DWMWA_CLOAKED: u32 = 14;
+pub const DESKTOP_SWITCHDESKTOP: u32 = 0x0100;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
+    pub fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: HMENU,
+        instance: HINSTANCE,
+        param: *mut c_void,
+    ) -> HWND;
+    pub fn DestroyWindow(hwnd: HWND) -> BOOL;
+    pub fn DefWindowProcW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+    pub fn PeekMessageW(msg: *mut MSG, hwnd: HWND, min: u32, max: u32, remove: u32) -> BOOL;
+    pub fn TranslateMessage(msg: *const MSG) -> BOOL;
+    pub fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+    pub fn PostMessageW(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> BOOL;
+    pub fn SendMessageTimeoutW(
+        hwnd: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> LRESULT;
+    pub fn FindWindowW(class: *const u16, name: *const u16) -> HWND;
+    pub fn FindWindowExW(parent: HWND, after: HWND, class: *const u16, name: *const u16) -> HWND;
+    pub fn EnumWindows(f: WNDENUMPROC, lp: LPARAM) -> BOOL;
+    pub fn SetParent(child: HWND, parent: HWND) -> HWND;
+    pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+    pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    pub fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, w: i32, h: i32, flags: u32) -> BOOL;
+    pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
+    pub fn GetDC(hwnd: HWND) -> HDC;
+    pub fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
+    pub fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+    pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+    pub fn MapWindowPoints(from: HWND, to: HWND, points: *mut POINT, count: u32) -> i32;
+    pub fn MonitorFromPoint(pt: POINT, flags: u32) -> HMONITOR;
+    pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
+    pub fn IsWindow(hwnd: HWND) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn IsIconic(hwnd: HWND) -> BOOL;
+    pub fn IsZoomed(hwnd: HWND) -> BOOL;
+    pub fn GetForegroundWindow() -> HWND;
+    pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+    pub fn GetClassNameW(hwnd: HWND, buf: *mut u16, len: i32) -> i32;
+    pub fn GetWindowTextW(hwnd: HWND, buf: *mut u16, len: i32) -> i32;
+    pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+    pub fn CreatePopupMenu() -> HMENU;
+    pub fn AppendMenuW(menu: HMENU, flags: u32, id: usize, text: *const u16) -> BOOL;
+    pub fn TrackPopupMenu(menu: HMENU, flags: u32, x: i32, y: i32, reserved: i32, hwnd: HWND, rect: *const RECT) -> BOOL;
+    pub fn DestroyMenu(menu: HMENU) -> BOOL;
+    pub fn GetCursorPos(pt: *mut POINT) -> BOOL;
+    pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> HCURSOR;
+    pub fn CreateIconIndirect(info: *const ICONINFO) -> HICON;
+    pub fn DestroyIcon(icon: HICON) -> BOOL;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, flags: u32) -> i32;
+    pub fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, win_ini: u32) -> BOOL;
+    pub fn RegisterWindowMessageW(name: *const u16) -> u32;
+    pub fn MsgWaitForMultipleObjectsEx(count: u32, handles: *const HANDLE, ms: u32, wake: u32, flags: u32) -> u32;
+    pub fn SetProcessDPIAware() -> BOOL;
+    pub fn GetSystemMetrics(index: i32) -> i32;
+    pub fn SetWinEventHook(
+        min: u32,
+        max: u32,
+        module: HINSTANCE,
+        f: WINEVENTPROC,
+        pid: u32,
+        tid: u32,
+        flags: u32,
+    ) -> HWINEVENTHOOK;
+    pub fn UnhookWinEvent(hook: HWINEVENTHOOK) -> BOOL;
+    pub fn RedrawWindow(hwnd: HWND, rect: *const RECT, region: isize, flags: u32) -> BOOL;
+    pub fn ValidateRect(hwnd: HWND, rect: *const RECT) -> BOOL;
+    pub fn OpenInputDesktop(flags: u32, inherit: BOOL, access: u32) -> HANDLE;
+    pub fn CloseDesktop(desktop: HANDLE) -> BOOL;
+    pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+    pub fn CreateMutexW(attrs: *const c_void, owner: BOOL, name: *const u16) -> HANDLE;
+    pub fn GetLastError() -> u32;
+    pub fn CloseHandle(h: HANDLE) -> BOOL;
+    pub fn LoadLibraryW(name: *const u16) -> HINSTANCE;
+    pub fn GetProcAddress(module: HINSTANCE, name: *const u8) -> *const c_void;
+    pub fn GetCurrentProcessId() -> u32;
+    pub fn CreateEventW(attrs: *const c_void, manual_reset: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
+    pub fn SetEvent(event: HANDLE) -> BOOL;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn ChoosePixelFormat(hdc: HDC, pfd: *const PIXELFORMATDESCRIPTOR) -> i32;
+    pub fn SetPixelFormat(hdc: HDC, format: i32, pfd: *const PIXELFORMATDESCRIPTOR) -> BOOL;
+    pub fn SwapBuffers(hdc: HDC) -> BOOL;
+    pub fn GetDeviceCaps(hdc: HDC, index: i32) -> i32;
+    pub fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, data: *const c_void) -> HBITMAP;
+    pub fn DeleteObject(obj: isize) -> BOOL;
+    pub fn CreateDCW(driver: *const u16, device: *const u16, port: *const u16, mode: *const c_void) -> HDC;
+    pub fn DeleteDC(hdc: HDC) -> BOOL;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub fn Shell_NotifyIconW(msg: u32, data: *const NOTIFYICONDATAW) -> BOOL;
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegOpenKeyExW(key: HKEY, sub: *const u16, options: u32, sam: u32, out: *mut HKEY) -> i32;
+    pub fn RegSetValueExW(key: HKEY, name: *const u16, reserved: u32, kind: u32, data: *const u8, len: u32) -> i32;
+    pub fn RegQueryValueExW(
+        key: HKEY,
+        name: *const u16,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
+        len: *mut u32,
+    ) -> i32;
+    pub fn RegDeleteValueW(key: HKEY, name: *const u16) -> i32;
+    pub fn RegCloseKey(key: HKEY) -> i32;
+}
+
+#[link(name = "winmm")]
+extern "system" {
+    pub fn timeBeginPeriod(ms: u32) -> u32;
+    pub fn timeEndPeriod(ms: u32) -> u32;
+}
+
+// ---- OpenGL 1.1 (opengl32.dll) -----------------------------------------------------------
+pub const GL_TRIANGLES: u32 = 0x0004;
+pub const GL_ZERO: u32 = 0;
+pub const GL_ONE: u32 = 1;
+pub const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+pub const GL_DST_COLOR: u32 = 0x0306;
+pub const GL_BLEND: u32 = 0x0BE2;
+pub const GL_DEPTH_TEST: u32 = 0x0B71;
+pub const GL_CULL_FACE: u32 = 0x0B44;
+pub const GL_TEXTURE_2D: u32 = 0x0DE1;
+pub const GL_UNSIGNED_BYTE: u32 = 0x1401;
+pub const GL_FLOAT: u32 = 0x1406;
+pub const GL_MODELVIEW: u32 = 0x1700;
+pub const GL_PROJECTION: u32 = 0x1701;
+pub const GL_RGB: u32 = 0x1907;
+pub const GL_RGBA: u32 = 0x1908;
+pub const GL_BGRA_EXT: u32 = 0x80E1;
+pub const GL_VENDOR: u32 = 0x1F00;
+pub const GL_RENDERER: u32 = 0x1F01;
+pub const GL_VERSION: u32 = 0x1F02;
+pub const GL_TEXTURE_ENV_MODE: u32 = 0x2200;
+pub const GL_TEXTURE_ENV: u32 = 0x2300;
+pub const GL_MODULATE: u32 = 0x2100;
+pub const GL_LINEAR: u32 = 0x2601;
+pub const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+pub const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+pub const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+pub const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+pub const GL_CLAMP_TO_EDGE: u32 = 0x812F;
+pub const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+pub const GL_VERTEX_ARRAY: u32 = 0x8074;
+pub const GL_COLOR_ARRAY: u32 = 0x8076;
+pub const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
+pub const GL_PACK_ALIGNMENT: u32 = 0x0D05;
+pub const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
+
+#[link(name = "opengl32")]
+extern "system" {
+    pub fn wglCreateContext(hdc: HDC) -> HGLRC;
+    pub fn wglMakeCurrent(hdc: HDC, rc: HGLRC) -> BOOL;
+    pub fn wglDeleteContext(rc: HGLRC) -> BOOL;
+    pub fn wglGetProcAddress(name: *const u8) -> *const c_void;
+
+    pub fn glGetString(name: u32) -> *const u8;
+    pub fn glGetError() -> u32;
+    pub fn glViewport(x: i32, y: i32, w: i32, h: i32);
+    pub fn glMatrixMode(mode: u32);
+    pub fn glLoadIdentity();
+    pub fn glLoadMatrixf(m: *const f32);
+    pub fn glOrtho(l: f64, r: f64, b: f64, t: f64, n: f64, f: f64);
+    pub fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    pub fn glClear(mask: u32);
+    pub fn glEnable(cap: u32);
+    pub fn glDisable(cap: u32);
+    pub fn glBlendFunc(src: u32, dst: u32);
+    pub fn glEnableClientState(array: u32);
+    pub fn glVertexPointer(size: i32, kind: u32, stride: i32, ptr: *const c_void);
+    pub fn glTexCoordPointer(size: i32, kind: u32, stride: i32, ptr: *const c_void);
+    pub fn glColorPointer(size: i32, kind: u32, stride: i32, ptr: *const c_void);
+    pub fn glDrawArrays(mode: u32, first: i32, count: i32);
+    pub fn glGenTextures(n: i32, out: *mut u32);
+    pub fn glDeleteTextures(n: i32, textures: *const u32);
+    pub fn glBindTexture(target: u32, texture: u32);
+    pub fn glTexImage2D(
+        target: u32,
+        level: i32,
+        internal: i32,
+        w: i32,
+        h: i32,
+        border: i32,
+        format: u32,
+        kind: u32,
+        data: *const c_void,
+    );
+    pub fn glTexParameteri(target: u32, name: u32, value: i32);
+    pub fn glTexEnvi(target: u32, name: u32, value: i32);
+    pub fn glCopyTexSubImage2D(target: u32, level: i32, xo: i32, yo: i32, x: i32, y: i32, w: i32, h: i32);
+    pub fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, out: *mut c_void);
+    pub fn glPixelStorei(name: u32, value: i32);
+    pub fn glFinish();
+}
+
+/// NUL-terminated UTF-16 for Win32 calls.
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// UTF-16 buffer (NUL-terminated or full) to a Rust string.
+pub fn from_wide(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}

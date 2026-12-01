@@ -1,0 +1,12 @@
+[package]
+name = "windmill-wallpaper"
+description = "Windmühle als Live-Hintergrundbild für Windows (hinter den Desktop-Symbolen, ohne Ton)"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "windmill-wallpaper"
+path = "src/main.rs"
+
+[dependencies]
+windmill-core = { path = "../core" }

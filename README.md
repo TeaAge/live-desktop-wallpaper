@@ -23,6 +23,7 @@ core/   windmill-core  reines Rust: keine Abhängigkeiten, kein unsafe, kein I/O
 ffi/    windmill-ffi   C-ABI (cdylib) für die wasm-Ansicht und für native Hosts ohne Rust
         windmill.h     C-Header
 web/    Debug-Ansicht (Canvas 2D + WebAudio), zeichnet nur, was der Kern liefert
+wallpaper/  windmill-wallpaper  Live-Hintergrundbild für Windows (Win32 + OpenGL, ohne Ton)
 tools/  run-wasi-tests.mjs  führt die Kern-Tests unter Node aus (ohne nativen Linker)
 maschinencode/  die alte Version in reinem x86-64-Maschinencode (Linux-Terminal)
 ```
@@ -97,6 +98,48 @@ Startlinien:
 - **Random**: zufälliger Drehpunkt und zufällige Richtung.
 - **Hull edge**: eine Stützgerade der konvexen Hülle. Nur die Ecken der Hülle werden je
   besucht. Das zeigt, warum die Wahl der Startlinie wichtig ist.
+
+## Hintergrundbild für Windows
+
+`wallpaper/` ist ein natives Windows-Programm, das die Windmühle als Live-Hintergrundbild auf
+den Hauptbildschirm zeichnet: hinter die Desktop-Symbole, ohne Ton. Es benutzt den Rust-Kern
+direkt (kein Browser, keine Fremdprogramme wie Wallpaper Engine).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1 -Start
+```
+
+Das baut `dist\windmill-wallpaper.exe` und startet es. Ohne Visual-C++-Build-Tools installiert
+das Skript beim ersten Mal die GNU-Variante von Rust, die ihren eigenen Linker mitbringt
+(ohne Admin-Rechte). Bedient wird es über das Symbol im Infobereich der Taskleiste:
+Stil, Punkte, Tempo, Richtung, Startlinie, Spur, Leuchtkraft, Bildrate, automatisch neue
+Punkte oder Stile, Pause, „Ruhen, wenn verdeckt“, „Mit Windows starten“ und Beenden. Die
+Einstellungen liegen in `%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll in `wallpaper.log`.
+
+| Option | Wirkung |
+|---|---|
+| `--fenster` | in einem normalen Fenster statt als Hintergrund (Tasten `1`–`9`, `←` `→`, Leertaste, `R`, `Esc`, Rechtsklick = Menü) |
+| `--beenden` | laufendes Hintergrundbild beenden, das normale Hintergrundbild kommt zurück |
+| `--stil N` | mit Stil N starten |
+| `--screenshot DATEI --frames N --vorlauf S` | S Sekunden vorsimulieren, nach N Bildern als BMP speichern und beenden |
+| `--diagnose` | ins Protokoll schreiben, welche Fenster den Desktop verdecken würden |
+
+So funktioniert es:
+- **Ebene hinter den Symbolen**: Die Nachricht `0x052C` an `Progman` teilt den Desktop in eine
+  `WorkerW`-Ebene für das Hintergrundbild und eine für die Symbole. Das Fenster wird ein Kind
+  der ersten. Nach einem Neustart des Explorers bindet es sich selbst wieder an.
+- **Zeichnen**: `wallpaper/src/mesh.rs` macht aus Simulation und Stil Dreiecke (reines Rust,
+  für andere Grafik-APIs wiederverwendbar), `render.rs` zeichnet sie mit OpenGL 1.1 und 4x
+  MSAA. Alle 9 Stile sehen aus wie in der Debug-Ansicht.
+- **Sparsam**: Der Takt wartet in einem Hilfsthread im Kernel auf jeden n-ten Bildaufbau des
+  Monitors (`D3DKMTWaitForVerticalBlankEvent`) statt im Treiber-V-Sync, der bei NVIDIA die CPU
+  belastet. Gemessen auf einer GTX 1080 Ti bei 2560×1440 und 200 Hz (66,7 fps): rund 4 % eines
+  CPU-Kerns statt 9,5 %.
+- **Ruhen**: Verdeckt ein maximiertes oder Vollbild-Fenster den Monitor oder ist der PC
+  gesperrt, zeichnet es nichts (0 % CPU) und läuft danach an derselben Stelle weiter.
+
+Nicht getestet: Neustart des Explorers, Sperrbildschirm, der Autostart-Eintrag und andere
+Grafikkarten als NVIDIA.
 
 ## Tests
 
