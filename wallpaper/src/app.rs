@@ -656,7 +656,14 @@ impl App {
             scale,
             refresh
         ));
-        app.attach()?;
+        if let Err(e) = app.attach() {
+            if !wallpaper {
+                return Err(e);
+            }
+            // Started with Windows: the desktop may not exist yet. Keep trying instead of giving up.
+            log(&format!("Anbinden fehlgeschlagen: {e}, versuche es weiter"));
+            app.reattach_at = Some(Instant::now() + Duration::from_secs(2));
+        }
         if wallpaper {
             app.add_tray();
             app.hook = unsafe {
