@@ -210,6 +210,7 @@ pub const SW_SHOWNORMAL: i32 = 1;
 
 pub const PM_REMOVE: u32 = 0x0001;
 pub const SMTO_NORMAL: u32 = 0x0000;
+pub const MONITOR_DEFAULTTONULL: u32 = 0;
 pub const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
 pub const QS_ALLINPUT: u32 = 0x04FF;
 pub const WAIT_OBJECT_0: u32 = 0;
@@ -317,6 +318,7 @@ extern "system" {
     pub fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
     pub fn MapWindowPoints(from: HWND, to: HWND, points: *mut POINT, count: u32) -> i32;
     pub fn MonitorFromPoint(pt: POINT, flags: u32) -> HMONITOR;
+    pub fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
     pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MONITORINFO) -> BOOL;
     pub fn IsWindow(hwnd: HWND) -> BOOL;
     pub fn IsWindowVisible(hwnd: HWND) -> BOOL;

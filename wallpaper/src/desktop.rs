@@ -258,17 +258,33 @@ unsafe fn judge(ctx: &EnumCtx, hwnd: HWND) -> Result<&'static str, &'static str>
         return Err("-");
     }
     let m = ctx.monitor;
-    let intersects = r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top;
-    if !intersects || r.width() <= 0 || r.height() <= 0 {
+    if r.width() <= 0 || r.height() <= 0 {
         return Err("woanders");
     }
-    if IsZoomed(hwnd) != 0 {
+    let zoomed = IsZoomed(hwnd) != 0;
+    if r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom {
+        return Ok(if zoomed { "maximiert" } else { "vollbild" });
+    }
+    // A maximized window sticks out by its invisible resize border (about 8 px), so one
+    // maximized on the neighbouring monitor overlaps this one slightly. Ask Windows which
+    // monitor the window belongs to (largest overlap) instead of testing for any overlap.
+    if window_monitor(hwnd) != Some(m) {
+        return Err("woanders");
+    }
+    if zoomed {
         return Ok("maximiert");
     }
-    if r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom {
-        return Ok("vollbild");
-    }
     Err("fenster")
+}
+
+/// The full rectangle of the monitor Windows assigns `hwnd` to.
+unsafe fn window_monitor(hwnd: HWND) -> Option<RECT> {
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+    if mon == 0 {
+        return None;
+    }
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: RECT::default(), rcWork: RECT::default(), dwFlags: 0 };
+    (GetMonitorInfoW(mon, &mut info) != 0).then_some(info.rcMonitor)
 }
 
 // ---- autostart -----------------------------------------------------------------------------
