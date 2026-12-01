@@ -15,6 +15,7 @@ use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
 use crate::desktop::{self, Cover, CoverCheck};
 use crate::mesh::Painter;
 use crate::render::{write_bmp, GlRenderer};
+use crate::progress::{self, Progress};
 use crate::settings::{self, Settings};
 use crate::vblank::VBlankPacer;
 use crate::win32::*;
@@ -154,7 +155,7 @@ struct Args {
     frames: u32,
     style: Option<usize>,
     preroll: f64,
-    /// Debug: pretend this many hours have passed (progress display).
+    /// Debug: start as if the wallpaper had already run this many hours (exact fast-forward).
     hours: Option<f64>,
     size: Option<(i32, i32)>,
 }
@@ -324,7 +325,6 @@ impl Surface {
 
 const POINT_CHOICES: [usize; 8] = [8, 12, 16, 24, 32, 48, 64, 80];
 const SPEED_CHOICES: [f64; 8] = [2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0];
-const PROGRESS_CHOICES: [u32; 7] = [0, 1, 2, 4, 8, 12, 24];
 const TRAIL_CHOICES: [f64; 6] = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0];
 const GLOW_CHOICES: [f32; 6] = [0.0, 0.5, 0.75, 1.0, 1.25, 1.5];
 const FPS_CHOICES: [u32; 3] = [30, 60, 0];
@@ -347,6 +347,7 @@ const ID_PAUSE: u32 = 601;
 const ID_PAUSE_COVERED: u32 = 602;
 const ID_AUTOSTART: u32 = 603;
 const ID_PROGRESS: u32 = 520;
+const ID_PROGRESS_RESET: u32 = 521;
 const ID_PROGRESS_FROM_START: u32 = 540;
 const ID_PROGRESS_FROM_BOOT: u32 = 541;
 const ID_QUIT: u32 = 699;
@@ -440,6 +441,14 @@ struct App {
     fade: f32,
     fade_seconds: f32,
     clock: Instant,
+    /// Hit-driven progress display.
+    progress: Progress,
+    /// Simulated seconds so far, counted on the same clock as [`App::target_time`].
+    sim_elapsed: f64,
+    /// Seconds added to the wall clock: uptime at start ("since Windows start"), debug hours.
+    time_offset: f64,
+    paused_total: Duration,
+    pause_start: Option<Instant>,
     last_frame: Instant,
     next_frame: Instant,
     frame_dt: f64,
@@ -471,7 +480,7 @@ pub fn run() {
         Err(e) => {
             message_box(
                 &format!(
-                    "{e}\n\nOptionen:\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          Fortschritt so zeigen, als liefe sie seit H Stunden\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
+                    "{e}\n\nOptionen:\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
                     STYLES.len()
                 ),
                 true,
@@ -622,6 +631,11 @@ impl App {
             fade: 0.0,
             fade_seconds: MANUAL_FADE,
             clock: now,
+            progress: Progress::new(0),
+            sim_elapsed: 0.0,
+            time_offset: 0.0,
+            paused_total: Duration::ZERO,
+            pause_start: None,
             last_frame: now,
             next_frame: now,
             frame_dt: 1.0 / 60.0,
@@ -657,10 +671,10 @@ impl App {
                 )
             };
         }
-        let steps = (app.args.preroll * 60.0).round() as u64;
-        for _ in 0..steps {
-            app.sim.step(1.0 / 60.0);
-        }
+        app.progress = Progress::new(app.sim.points().len());
+        app.time_offset = app.base_offset();
+        // Simulate everything up to now, hit by hit (Windows uptime, debug hours).
+        app.catch_up();
         Ok(app)
     }
 
@@ -825,31 +839,72 @@ impl App {
         d
     }
 
-    /// Seconds the progress display counts: since the wallpaper started or since Windows started.
-    fn elapsed(&self) -> f64 {
-        if let Some(h) = self.args.hours {
-            return h * 3600.0;
-        }
-        if self.settings.progress_from_boot {
-            unsafe { GetTickCount64() as f64 / 1000.0 }
+    /// Time already passed when the clock starts: Windows uptime if the progress counts from
+    /// Windows start, plus debug hours and pre-roll.
+    fn base_offset(&self) -> f64 {
+        let boot = if self.settings.progress_from_boot {
+            let uptime = unsafe { GetTickCount64() } as f64 / 1000.0;
+            uptime - self.clock.elapsed().as_secs_f64()
         } else {
-            self.clock.elapsed().as_secs_f64()
+            0.0
+        };
+        boot.max(0.0) + self.args.hours.unwrap_or(0.0) * 3600.0 + self.args.preroll
+    }
+
+    /// Where the simulation should be now: the wall clock since start (without manual pauses)
+    /// plus the offset. It keeps running while nothing is drawn.
+    fn target_time(&self) -> f64 {
+        let now = Instant::now();
+        let mut paused = self.paused_total;
+        if let Some(p) = self.pause_start {
+            paused += now - p;
+        }
+        (now - self.clock).saturating_sub(paused).as_secs_f64() + self.time_offset
+    }
+
+    /// Advance the simulation by `dt` seconds exactly (in steps the core accepts), feeding every
+    /// hit to the progress display and running the timed automatic changes.
+    fn advance(&mut self, dt: f64) {
+        let mut left = dt;
+        while left > 1e-9 {
+            let step = left.min(0.25);
+            let grow = progress::grow_hits(self.settings.speed);
+            for e in self.sim.step(step) {
+                self.progress.hit(e.point, grow);
+            }
+            self.sim_elapsed += step;
+            left -= step;
+            self.auto_changes(step);
         }
     }
 
-    fn progress(&self) -> Option<f64> {
-        let hours = self.settings.progress_hours;
-        (hours > 0).then(|| self.elapsed() / (hours as f64 * 3600.0))
+    /// Bring the simulation up to the clock, e.g. while the desktop is covered.
+    fn catch_up(&mut self) {
+        let behind = self.target_time() - self.sim_elapsed;
+        if behind > 0.0 {
+            self.advance(behind);
+        }
     }
 
     fn progress_text(&self) -> String {
-        let total = self.elapsed() as u64 / 60;
+        let total = self.target_time().max(0.0) as u64 / 60;
         let since = if self.settings.progress_from_boot { "Windows läuft seit" } else { "Läuft seit" };
         let time = if total >= 60 { format!("{} h {} min", total / 60, total % 60) } else { format!("{total} min") };
-        match self.settings.progress_hours {
-            0 => format!("{since} {time}"),
-            h => format!("{since} {time} (rot nach {h} h)"),
+        format!("{} · {since} {time}", self.progress.status())
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        let now = Instant::now();
+        match (paused, self.pause_start) {
+            (true, None) => self.pause_start = Some(now),
+            (false, Some(p)) => {
+                self.paused_total += now - p;
+                self.pause_start = None;
+            }
+            _ => {}
         }
+        self.user_paused = paused;
+        self.last_frame = now;
     }
 
     fn status_suffix(&self) -> String {
@@ -893,17 +948,12 @@ impl App {
         root.separator();
 
         let progress = Menu::new();
-        for (k, &h) in PROGRESS_CHOICES.iter().enumerate() {
-            let text = match h {
-                0 => "Aus".to_string(),
-                1 => "Rot nach 1 Stunde".to_string(),
-                h => format!("Rot nach {h} Stunden"),
-            };
-            progress.item(ID_PROGRESS + k as u32, &text, h == s.progress_hours, true);
-        }
+        progress.item(ID_PROGRESS, "Anzeigen", s.progress, false);
         progress.separator();
         progress.item(ID_PROGRESS_FROM_START, "Zählt ab Start der Windmühle", !s.progress_from_boot, true);
         progress.item(ID_PROGRESS_FROM_BOOT, "Zählt ab Windows-Start", s.progress_from_boot, true);
+        progress.separator();
+        progress.item(ID_PROGRESS_RESET, "Von vorn beginnen", false, false);
         root.submenu("Fortschritt", progress);
 
         let styles = Menu::new();
@@ -1030,15 +1080,24 @@ impl App {
         } else if let Some(k) = index(ID_STYLE_CYCLE, STYLE_CYCLE_CHOICES.len()) {
             self.settings.style_minutes = STYLE_CYCLE_CHOICES[k];
             self.since_style = 0.0;
-        } else if let Some(k) = index(ID_PROGRESS, PROGRESS_CHOICES.len()) {
-            self.settings.progress_hours = PROGRESS_CHOICES[k];
+        } else if id == ID_PROGRESS {
+            self.settings.progress = !self.settings.progress;
         } else if id == ID_PROGRESS_FROM_START || id == ID_PROGRESS_FROM_BOOT {
-            self.settings.progress_from_boot = id == ID_PROGRESS_FROM_BOOT;
+            let boot = id == ID_PROGRESS_FROM_BOOT;
+            if boot != self.settings.progress_from_boot {
+                // Start over on the new clock: every hit since then is simulated again.
+                self.settings.progress_from_boot = boot;
+                self.progress = Progress::new(self.sim.points().len());
+                self.time_offset = self.base_offset();
+                self.sim_elapsed = 0.0;
+                self.catch_up();
+            }
+        } else if id == ID_PROGRESS_RESET {
+            self.progress = Progress::new(self.sim.points().len());
         } else if id == ID_NEW_POINTS {
             self.new_points(MANUAL_FADE);
         } else if id == ID_PAUSE {
-            self.user_paused = !self.user_paused;
-            self.last_frame = Instant::now();
+            self.set_paused(!self.user_paused);
         } else if id == ID_PAUSE_COVERED {
             self.settings.pause_when_covered = !self.settings.pause_when_covered;
             self.covered = None;
@@ -1063,8 +1122,7 @@ impl App {
             0x25 => self.set_style((self.settings.style + STYLES.len() - 1) % STYLES.len(), MANUAL_FADE),
             0x27 => self.set_style((self.settings.style + 1) % STYLES.len(), MANUAL_FADE),
             0x20 => {
-                self.user_paused = !self.user_paused;
-                self.last_frame = Instant::now();
+                self.set_paused(!self.user_paused);
             }
             0x52 => self.new_points(MANUAL_FADE),
             0x1B => self.quit = true,
@@ -1112,6 +1170,7 @@ impl App {
             Change::Reset => {
                 let s = &self.settings;
                 self.sim.reset(s.points, s.seed, StartMode::from_u32(s.start));
+                self.progress.resize(self.sim.points().len());
             }
         }
     }
@@ -1138,6 +1197,11 @@ impl App {
             if !self.needs_frame() {
                 if let Some(p) = &self.pacer {
                     p.set_active(false);
+                }
+                // Not drawing (covered, no surface): the simulation keeps running anyway, so
+                // when drawing resumes everything is exactly where it would have been.
+                if !self.user_paused {
+                    self.catch_up();
                 }
                 self.set_hires_timer(false);
                 self.last_frame = now;
@@ -1309,22 +1373,32 @@ impl App {
         let real_dt = (start - self.last_frame).as_secs_f64().min(0.25);
         self.last_frame = start;
         // Frames arrive at the display rate; using the nominal interval removes timer jitter.
-        let mut dt = real_dt.min(0.1);
-        if (dt - self.frame_dt).abs() < 0.25 * self.frame_dt {
-            dt = self.frame_dt;
-        }
-        if self.frames == 0 {
-            dt = 0.0;
-        }
-
+        // The simulation follows the clock exactly. Frames normally advance it by the nominal
+        // frame interval (smooth), nudged by at most 10 % towards the clock; after a gap it
+        // catches up in one go.
         if !self.wallpaper {
             self.track_window_size();
         }
-        let step = if self.user_paused { 0.0 } else { dt };
-        self.auto_changes(step);
-        self.sim.step(step);
-        let progress = self.progress();
-        self.painter.build(&self.sim, self.settings.glow, (start - self.clock).as_secs_f64(), progress);
+        let behind = self.target_time() - self.sim_elapsed;
+        let fd = self.frame_dt;
+        let step = if self.user_paused || behind <= 0.0 {
+            0.0
+        } else if (behind - fd).abs() < 0.5 * fd {
+            fd + (behind - fd).clamp(-0.1 * fd, 0.1 * fd)
+        } else {
+            behind
+        };
+        if step > 0.0 {
+            self.advance(step);
+        } else {
+            self.sim.step(0.0);
+        }
+        let look = self.settings.progress.then(|| {
+            let s = self.painter.style();
+            let u = s.point_unvisited;
+            self.progress.look(self.sim.points().len(), [u.r, u.g, u.b, u.a * 0.85])
+        });
+        self.painter.build(&self.sim, self.settings.glow, (start - self.clock).as_secs_f64(), look.as_ref());
 
         let pending = self.pending.take();
         let mut shot = None;
@@ -1355,7 +1429,16 @@ impl App {
         }
         if let (Some(pixels), Some(path)) = (shot, self.args.screenshot.clone()) {
             match write_bmp(&path, pw, ph, &pixels) {
-                Ok(()) => log(&format!("Bildschirmfoto gespeichert: {}", path.display())),
+                Ok(()) => {
+                    let sp = self.sim.points()[crate::progress::S_INDEX].pos;
+                    log(&format!(
+                        "Bildschirmfoto gespeichert: {} ({}, Punkt S bei {:.0},{:.0})",
+                        path.display(),
+                        self.progress_text(),
+                        sp.x * self.scale as f64,
+                        sp.y * self.scale as f64
+                    ))
+                }
                 Err(e) => log(&format!("Bildschirmfoto fehlgeschlagen: {e}")),
             }
             self.quit = true;

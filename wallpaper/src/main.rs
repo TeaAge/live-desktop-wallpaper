@@ -6,6 +6,8 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesh;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod progress;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 
 #[cfg(windows)]

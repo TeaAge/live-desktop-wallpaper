@@ -28,8 +28,8 @@ pub struct Settings {
     pub reseed_minutes: u32,
     /// Next style every n minutes (0 = never).
     pub style_minutes: u32,
-    /// Progress display: hours until all points are red (0 = off).
-    pub progress_hours: u32,
+    /// Progress display (points grow and change color with every hit).
+    pub progress: bool,
     /// Progress counts from Windows start instead of from the start of the wallpaper.
     pub progress_from_boot: bool,
 }
@@ -49,7 +49,7 @@ impl Default for Settings {
             pause_when_covered: true,
             reseed_minutes: 15,
             style_minutes: 0,
-            progress_hours: 8,
+            progress: true,
             progress_from_boot: false,
         }
     }
@@ -100,7 +100,7 @@ impl Settings {
             "pause_wenn_verdeckt" => self.pause_when_covered = flag(v),
             "neue_punkte_minuten" => self.reseed_minutes = v.parse().unwrap_or(self.reseed_minutes),
             "stilwechsel_minuten" => self.style_minutes = v.parse().unwrap_or(self.style_minutes),
-            "fortschritt_stunden" => self.progress_hours = v.parse().unwrap_or(self.progress_hours),
+            "fortschritt" => self.progress = flag(v),
             "fortschritt_ab" => self.progress_from_boot = v.eq_ignore_ascii_case("systemstart"),
             _ => {}
         }
@@ -118,7 +118,6 @@ impl Settings {
         }
         self.reseed_minutes = self.reseed_minutes.min(24 * 60);
         self.style_minutes = self.style_minutes.min(24 * 60);
-        self.progress_hours = self.progress_hours.min(24 * 7);
     }
 
     pub fn to_text(&self) -> String {
@@ -146,8 +145,8 @@ impl Settings {
         let _ = writeln!(t, "# 0 = nie");
         let _ = writeln!(t, "neue_punkte_minuten = {}", self.reseed_minutes);
         let _ = writeln!(t, "stilwechsel_minuten = {}", self.style_minutes);
-        let _ = writeln!(t, "# Fortschritt: Stunden, bis alle Punkte rot sind (0 = aus); danach violett, dann blau");
-        let _ = writeln!(t, "fortschritt_stunden = {}", self.progress_hours);
+        let _ = writeln!(t, "# Fortschritt: Punkte wachsen mit jedem Treffer (ca. 40 min), dann lila, grün, rot");
+        let _ = writeln!(t, "fortschritt = {}", yes(self.progress));
         let _ = writeln!(t, "# start = ab Start der Windmühle, systemstart = ab Windows-Start");
         let _ = writeln!(t, "fortschritt_ab = {}", if self.progress_from_boot { "systemstart" } else { "start" });
         t
@@ -180,7 +179,7 @@ mod tests {
             pause_when_covered: false,
             reseed_minutes: 5,
             style_minutes: 60,
-            progress_hours: 12,
+            progress: false,
             progress_from_boot: true,
         };
         let dir = std::env::temp_dir().join(format!("windmill-settings-test-{}", std::process::id()));
