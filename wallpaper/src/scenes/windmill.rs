@@ -381,14 +381,16 @@ impl Scene for WindmillScene {
         let (lw, lh) = (p.width, p.height);
         let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         gpu.begin(t);
-        gpu.draw(t, lw, lh, &p.background.verts, &gpu.white, Composite::Normal, id, [1.0; 4]);
-        gpu.draw(t, lw, lh, &p.stars.verts, &gpu.white, Composite::Normal, id, [1.0; 4]);
+        let mut b = gpu.batch(t, lw, lh);
+        b.add(&p.background.verts, &gpu.white, Composite::Normal, id);
+        b.add(&p.stars.verts, &gpu.white, Composite::Normal, id);
         for tr in &p.transforms {
-            gpu.draw(t, lw, lh, &p.effects.verts, &gpu.white, p.effect_blend, *tr, [1.0; 4]);
-            gpu.draw(t, lw, lh, &p.flashes.verts, &gpu.flash, p.effect_blend, *tr, [1.0; 4]);
-            gpu.draw(t, lw, lh, &p.points.verts, &gpu.white, p.point_blend, *tr, [1.0; 4]);
+            b.add(&p.effects.verts, &gpu.white, p.effect_blend, *tr);
+            b.add(&p.flashes.verts, &gpu.flash, p.effect_blend, *tr);
+            b.add(&p.points.verts, &gpu.white, p.point_blend, *tr);
         }
-        gpu.draw(t, lw, lh, &p.overlay.verts, &gpu.white, Composite::Normal, id, [1.0; 4]);
+        b.add(&p.overlay.verts, &gpu.white, Composite::Normal, id);
+        b.finish();
         if self.fade > 0.0 {
             if let Some(snap) = &self.snap {
                 let a = (self.fade * self.fade).clamp(0.0, 1.0);

@@ -63,6 +63,9 @@ pub struct ShaderScene {
     mouse: [f32; 4],
     name: String,
     lat_lon: (f64, f64),
+    /// Soft shaders render at reduced resolution into this and are scaled up (4× fewer pixels).
+    resolution: f32,
+    small: Option<crate::gpu::Texture>,
 }
 
 impl ShaderScene {
@@ -75,6 +78,7 @@ impl ShaderScene {
         };
         let mut s = Self::compile(gpu, body, crate::library::builtin_title(name).unwrap_or_default(), fps)?;
         s.name = name.to_string();
+        s.resolution = if name == "mandelbrot" { 1.0 } else { 0.5 };
         s.lat_lon = location(settings);
         Ok(s)
     }
@@ -102,6 +106,8 @@ impl ShaderScene {
             mouse: [0.0; 4],
             name: String::new(),
             lat_lon: (50.0, 10.0),
+            resolution: 1.0,
+            small: None,
         })
     }
 }
@@ -150,7 +156,19 @@ impl Scene for ShaderScene {
 
     fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String> {
         let gpu = ctx.gpu;
-        let t = &ctx.target;
+        let full = ctx.target;
+        // Draw into the small texture, if the shader runs at reduced resolution.
+        let small = if self.resolution < 1.0 {
+            let (w, h) = (((full.w as f32 * self.resolution) as u32).max(1), ((full.h as f32 * self.resolution) as u32).max(1));
+            if self.small.as_ref().is_none_or(|s| (s.w, s.h) != (w, h)) {
+                self.small = Some(gpu.texture(w, h, crate::gpu::FMT_BGRA8, None, true)?);
+            }
+            self.small.as_ref().map(|s| s.target())
+        } else {
+            None
+        };
+        let target = small.unwrap_or(full);
+        let t = &target;
         let mut g = Globals { resolution: [t.w as f32, t.h as f32, 1.0], ..Default::default() };
         g.time = (ctx.now - self.start).as_secs_f32();
         g.time_delta = (ctx.now - self.last).as_secs_f32();
@@ -159,7 +177,7 @@ impl Scene for ShaderScene {
         self.frame += 1;
         if let Some(m) = ctx.mouse {
             // Shadertoy: xy = position (y up), z/w > 0 while pressed.
-            let (x, y) = (m.x, t.h as f32 - m.y);
+            let (x, y) = (m.x * self.resolution, t.h as f32 - m.y * self.resolution);
             self.mouse = [x, y, if m.down { x } else { -x.abs() }, if m.down { y } else { -y.abs() }];
         }
         g.mouse = self.mouse;
@@ -196,11 +214,22 @@ impl Scene for ShaderScene {
         gpu.upload(&self.cb, std::slice::from_ref(&g));
         gpu.begin(t);
         gpu.fullscreen(t, &self.ps, Some(&self.cb), &srvs, &gpu.sampler_linear, crate::gpu::BLEND_OPAQUE);
+        if let Some(sm) = &self.small {
+            if small.is_some() {
+                gpu.unbind_target();
+                gpu.begin(&full);
+                gpu.quad(&full, &sm.srv, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, full.w as f32, full.h as f32], 1.0, crate::gpu::BLEND_OPAQUE, false);
+            }
+        }
         Ok(true)
     }
 
     fn gpu_changed(&mut self, _gpu: &Rc<Gpu>) -> Result<(), String> {
         Err(String::new())
+    }
+
+    fn resize(&mut self, _w: u32, _h: u32, _scale: f32) {
+        self.small = None;
     }
 }
 

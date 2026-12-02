@@ -345,6 +345,15 @@ impl VideoPlayer {
     pub fn video_size(&self) -> (u32, u32) {
         self.own.as_ref().map_or(self.video_size, |h| h.video_size())
     }
+
+    /// When to look for the next frame: our decoder knows exactly; the Media Engine is polled
+    /// (at most 120 times a second, not at every blank of a 200 Hz display).
+    pub fn pace(&self) -> crate::scene::Pace {
+        match &self.own {
+            Some(p) => p.next_due().map_or(crate::scene::Pace::Vsync(120), crate::scene::Pace::At),
+            None => crate::scene::Pace::Vsync(120),
+        }
+    }
 }
 
 impl Drop for VideoPlayer {

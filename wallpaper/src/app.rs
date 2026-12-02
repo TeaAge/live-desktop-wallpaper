@@ -421,6 +421,8 @@ struct App {
     frames: u64,
     native: Option<NativeWallpaper>,
     update: std::sync::Arc<std::sync::Mutex<Option<UpdateInfo>>>,
+    /// WINDMILL_STATS: frames, loop turns and time spent per 10 s in the log.
+    stats: Option<(Instant, u32, u32, Duration, Duration)>,
     quit: bool,
 }
 
@@ -594,6 +596,7 @@ impl App {
             frames: 0,
             native: None,
             update: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            stats: std::env::var_os("WINDMILL_STATS").map(|_| (now, 0, 0, Duration::ZERO, Duration::ZERO)),
             quit: false,
         };
         log(&format!(
@@ -1639,6 +1642,25 @@ impl App {
 
     fn run(&mut self) {
         while !self.quit {
+            let turn = Instant::now();
+            if let Some((start, frames, turns, render, maint)) = self.stats.as_mut() {
+                *turns += 1;
+                if start.elapsed() >= Duration::from_secs(10) {
+                    let secs = start.elapsed().as_secs_f64();
+                    log(&format!(
+                        "Statistik: {:.1} Bilder/s, {:.1} Durchläufe/s, Zeichnen {:.2} ms/Bild, Pflege {:.3} ms/Durchlauf",
+                        *frames as f64 / secs,
+                        *turns as f64 / secs,
+                        render.as_secs_f64() * 1000.0 / (*frames).max(1) as f64,
+                        maint.as_secs_f64() * 1000.0 / (*turns).max(1) as f64
+                    ));
+                    *start = Instant::now();
+                    *frames = 0;
+                    *turns = 0;
+                    *render = Duration::ZERO;
+                    *maint = Duration::ZERO;
+                }
+            }
             self.pump();
             self.handle_events();
             if self.quit {
@@ -1649,6 +1671,9 @@ impl App {
             }
             self.maintain();
             let now = Instant::now();
+            if let Some(st) = self.stats.as_mut() {
+                st.4 += now - turn;
+            }
             // Which screens want frames, and how often.
             let mut vsync_fps = 0u32;
             let mut next_at: Option<Instant> = None;
@@ -1672,7 +1697,8 @@ impl App {
                 continue;
             }
             if vsync_fps > 0 {
-                let n = (self.refresh as f64 / vsync_fps as f64).round().max(1.0) as u32;
+                // Every n-th blank, at least as often as wanted (30 on 200 Hz: every 6th = 33).
+                let n = (self.refresh / vsync_fps.max(1)).max(1);
                 if let Some(event) = self.pacer.as_ref().map(|p| {
                     p.set_every(n);
                     p.set_active(true);
@@ -1700,7 +1726,12 @@ impl App {
                     }
                 }
             }
+            let t = Instant::now();
             self.frame();
+            if let Some(st) = self.stats.as_mut() {
+                st.1 += 1;
+                st.3 += t.elapsed();
+            }
         }
         self.shutdown();
     }
@@ -2042,7 +2073,7 @@ impl App {
                 || match pace {
                     Pace::Vsync(_) => {
                         let cap = self.fps_cap(pace).unwrap_or(60).max(1);
-                        now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - 0.004
+                        now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - 0.25 / self.refresh.max(1) as f64
                     }
                     Pace::At(t) => now >= t,
                     Pace::Idle => false,
@@ -2059,10 +2090,14 @@ impl App {
             let audio = self.loopback.is_some().then_some(&self.spectrum);
             let sound = self.sound.as_ref().filter(|s| s.volume() > 0.0);
             let s = &mut self.screens[i];
-            let Some(swap) = s.swap.as_ref() else { continue };
+            let own = s.scene.as_ref().is_some_and(|sc| sc.own_window());
+            let Some(swap) = s.swap.as_mut() else { continue };
+            // The GPU has not shown the last frame yet: try again at the next wake-up.
+            if !own && !swap.ready() {
+                continue;
+            }
             let target = swap.target();
             let scene = s.scene.as_mut().unwrap();
-            let own = scene.own_window();
             let mut ctx = Ctx { gpu: &gpu, target, now, scale: self.scale, mouse, audio, sound, force };
             if s.fade.is_some() && !own {
                 gpu.begin(&target);

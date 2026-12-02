@@ -571,6 +571,16 @@ impl DxvaPlayer {
         }
     }
 
+    /// When the next decoded frame is due (None: nothing decoded ahead, look again soon).
+    pub fn next_due(&self) -> Option<Instant> {
+        if self.paused_at.is_some() {
+            return None;
+        }
+        let now = self.now();
+        let next = self.slots.iter().filter_map(|s| s.pending).filter(|&p| p > now).min()?;
+        Some(self.started + Duration::from_secs_f64(next as f64 / self.track.timescale as f64))
+    }
+
     /// Where playback is, in track time units (counting loops).
     fn now(&self) -> i64 {
         let elapsed = self.paused_at.unwrap_or_else(Instant::now).saturating_duration_since(self.started);

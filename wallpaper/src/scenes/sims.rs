@@ -37,17 +37,20 @@ struct Layers {
     back: Mesh,
     normal: Mesh,
     glow: Mesh,
+    /// Soft glow sprites (the flash texture), additive: 6 vertices each.
+    sprites: Mesh,
 }
 
 impl Layers {
     fn new() -> Self {
-        Layers { back: Mesh::with_px(1.0), normal: Mesh::with_px(1.0), glow: Mesh::with_px(1.0) }
+        Layers { back: Mesh::with_px(1.0), normal: Mesh::with_px(1.0), glow: Mesh::with_px(1.0), sprites: Mesh::with_px(1.0) }
     }
 
     fn begin(&mut self, w: f32, h: f32, top: Color, bottom: Color) {
         self.back.clear();
         self.normal.clear();
         self.glow.clear();
+        self.sprites.clear();
         self.back.rect(0.0, 0.0, w, h, top, bottom);
     }
 
@@ -57,9 +60,12 @@ impl Layers {
         let (w, h) = (t.w as f32, t.h as f32);
         let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         gpu.begin(t);
-        gpu.draw(t, w, h, &self.back.verts, &gpu.white, Composite::Normal, id, [1.0; 4]);
-        gpu.draw(t, w, h, &self.normal.verts, &gpu.white, Composite::Normal, id, [1.0; 4]);
-        gpu.draw(t, w, h, &self.glow.verts, &gpu.white, Composite::Additive, id, [1.0; 4]);
+        let mut b = gpu.batch(t, w, h);
+        b.add(&self.back.verts, &gpu.white, Composite::Normal, id);
+        b.add(&self.normal.verts, &gpu.white, Composite::Normal, id);
+        b.add(&self.glow.verts, &gpu.white, Composite::Additive, id);
+        b.add(&self.sprites.verts, &gpu.flash, Composite::Additive, id);
+        b.finish();
     }
 }
 
@@ -85,6 +91,8 @@ pub struct Life {
     age: Vec<u16>,
     tex: Option<Texture>,
     pixels: Vec<u8>,
+    /// Color by age (0..=200), RGB.
+    palette: Vec<[f32; 3]>,
     rng: Rng,
     next_step: Instant,
     history: VecDeque<usize>,
@@ -102,6 +110,10 @@ impl Life {
             age: Vec::new(),
             tex: None,
             pixels: Vec::new(),
+            palette: (0..=200).map(|a| {
+                let c = hsl(185.0 + a as f32 * 0.6, 0.75, 0.55, 1.0);
+                [c[0], c[1], c[2]]
+            }).collect(),
             rng: Rng::new(seed()),
             next_step: Instant::now(),
             history: VecDeque::new(),
@@ -187,7 +199,7 @@ impl Scene for Life {
 
     fn pace(&self) -> Pace {
         if self.playing {
-            Pace::Vsync(30)
+            Pace::Vsync(15)
         } else {
             Pace::Idle
         }
@@ -227,15 +239,15 @@ impl Scene for Life {
             let alive = self.cells[i] == 1;
             if alive {
                 self.age[i] = self.age[i].saturating_add(1);
-                self.glow[i] = (self.glow[i] + 0.35).min(1.0);
+                self.glow[i] = (self.glow[i] + 0.5).min(1.0);
             } else {
                 self.age[i] = 0;
-                self.glow[i] *= 0.93;
+                self.glow[i] *= 0.87;
             }
             let g = self.glow[i];
-            let hue = 185.0 + (self.age[i].min(200) as f32) * 0.6;
-            let c = hsl(hue, 0.75, 0.55, 1.0);
-            let bg = [0.03, 0.035, 0.07];
+            let c = self.palette[self.age[i].min(200) as usize];
+            const BG: [f32; 3] = [0.03, 0.035, 0.07];
+            let bg = BG;
             for k in 0..3 {
                 self.pixels[i * 4 + k] = ((bg[k] + (c[k] - bg[k]) * g) * 255.0) as u8;
             }
@@ -420,7 +432,7 @@ impl Scene for Boids {
             let l2 = (b.x - ux * len * 0.6 + uy * wid, b.y - uy * len * 0.6 - ux * wid);
             let hue = 190.0 + uy.atan2(ux).to_degrees() * 0.25;
             l.normal.triangle(head, l1, l2, hsl(hue, 0.6, 0.7, 0.9));
-            l.glow.disc(b.x, b.y, 3.0 * s, hsl(hue, 0.7, 0.5, 0.08));
+            l.sprites.sprite(b.x, b.y, 7.0 * s, hsl(hue, 0.7, 0.5, 0.12));
         }
         l.draw(ctx);
         Ok(true)
@@ -536,8 +548,10 @@ impl Scene for Pendulums {
             }
             let hue = 200.0 + k as f32 * 150.0 / n as f32;
             let tn = trail.len();
-            for (i, (a, b)) in trail.iter().zip(trail.iter().skip(1)).enumerate() {
-                let f = i as f32 / tn as f32;
+            // Every second point is plenty for the fading trail (fewer vertices to upload).
+            let pts: Vec<&(f32, f32)> = trail.iter().step_by(2).chain(trail.back()).collect();
+            for (i, (a, b)) in pts.iter().zip(pts.iter().skip(1)).enumerate() {
+                let f = (i * 2) as f32 / tn as f32;
                 l.glow.line(a.0, a.1, b.0, b.1, 2.2 * s, hsl(hue, 0.8, 0.55, f * f * 0.55));
             }
             let arm = hsl(hue, 0.35, 0.8, 0.5);
@@ -625,7 +639,7 @@ impl Scene for Lorenz {
             let hue = 20.0 + t as f32 * 70.0 / n as f32;
             let tn = trail.len();
             let mut prev = None;
-            for (i, q) in trail.iter().enumerate() {
+            for (i, q) in trail.iter().enumerate().step_by(3).chain(trail.back().map(|q| (tn.saturating_sub(1), q))) {
                 let p = project(q);
                 if let Some(a) = prev {
                     let f = i as f32 / tn as f32;
@@ -635,7 +649,7 @@ impl Scene for Lorenz {
                 prev = Some(p);
             }
             if let Some(p) = prev {
-                l.glow.disc(p.0, p.1, 4.0 * s, hsl(hue, 0.9, 0.7, 0.9));
+                l.sprites.sprite(p.0, p.1, 10.0 * s, hsl(hue, 0.9, 0.7, 0.9));
             }
         }
         l.draw(ctx);
@@ -769,10 +783,11 @@ impl Scene for Fourier {
             self.trace.push((x, y));
         }
         let fade = if self.t > 1.0 { 1.0 - (self.t - 1.0) / 0.6 } else { 1.0 };
-        for (a, b) in self.trace.iter().zip(self.trace.iter().skip(1)) {
+        let trace: Vec<&(f32, f32)> = self.trace.iter().step_by(2).chain(self.trace.last()).collect();
+        for (a, b) in trace.iter().zip(trace.iter().skip(1)) {
             l.glow.line(a.0, a.1, b.0, b.1, 2.6 * s, [1.0, 0.55, 0.3, 0.8 * fade]);
         }
-        l.glow.disc(x, y, 4.0 * s, [1.0, 0.8, 0.5, 0.9]);
+        l.sprites.sprite(x, y, 10.0 * s, [1.0, 0.8, 0.5, 0.9]);
         l.draw(ctx);
         Ok(true)
     }

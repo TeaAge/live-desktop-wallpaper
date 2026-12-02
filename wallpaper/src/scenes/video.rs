@@ -31,9 +31,9 @@ impl Scene for VideoScene {
         self.title.clone()
     }
 
-    /// Videos bring their own frame rate: look for a new frame at every vertical blank.
+    /// Videos bring their own frame rate.
     fn pace(&self) -> Pace {
-        Pace::Vsync(0)
+        self.player.pace()
     }
 
     fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String> {

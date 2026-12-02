@@ -23,6 +23,7 @@ pub const FMT_RGBA32F: u32 = 2;
 const IID_IDXGI_DEVICE: GUID = guid(0x54ec77fa, 0x1377, 0x44e6, [0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c]);
 const IID_IDXGI_FACTORY2: GUID = guid(0x50c83a1c, 0xe072, 0x4c48, [0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0]);
 pub const IID_ID3D11_TEXTURE2D: GUID = guid(0x6f15aaf2, 0xd208, 0x4e89, [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c]);
+const IID_IDXGI_SWAP_CHAIN2: GUID = guid(0xa8be2ac4, 0x199f, 0x4946, [0xb3, 0x31, 0x79, 0x59, 0x9f, 0xb9, 0x8d, 0xe7]);
 const IID_ID3D10_MULTITHREAD: GUID = guid(0x9b7e4e00, 0x342c, 0x4106, [0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0]);
 
 pub const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
@@ -241,6 +242,8 @@ pub struct Gpu {
     vpos: Cell<usize>,
     pub white: Texture,
     pub flash: Texture,
+    scratch: RefCell<Vec<Vertex>>,
+    last_cb: Cell<[f32; 12]>,
     manager: RefCell<Option<Com>>,
     pub video_support: bool,
     pub description: String,
@@ -316,6 +319,8 @@ impl Gpu {
             vpos: Cell::new(0),
             white: Texture { tex: Com::null(), srv: Com::null(), rtv: Com::null(), w: 0, h: 0 },
             flash: Texture { tex: Com::null(), srv: Com::null(), rtv: Com::null(), w: 0, h: 0 },
+            scratch: RefCell::new(Vec::new()),
+            last_cb: Cell::new([f32::NAN; 12]),
             manager: RefCell::new(None),
             video_support,
             description: format!("{} | D3D11 {}.{}{}", name.trim(), level >> 12, (level >> 8) & 0xF, if video_support { "" } else { " (ohne Video)" }),
@@ -595,13 +600,6 @@ impl Gpu {
         }
     }
 
-    /// Draw triangles given in logical units (`lw`×`lh` covers the target) through the affine
-    /// transform `t` (`[a, b, c, d, e, f]`, canvas order), colors multiplied by `tint`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, target: &Target, lw: f32, lh: f32, verts: &[Vertex], tex: &Texture, blend: Composite, t: [f32; 6], tint: [f32; 4]) {
-        self.draw_with(target, lw, lh, verts, &tex.srv, &self.sampler_linear, blend_index(blend), t, tint);
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn draw_with(&self, target: &Target, lw: f32, lh: f32, verts: &[Vertex], srv: &Com, sampler: &Com, blend: usize, t: [f32; 6], tint: [f32; 4]) {
         if verts.is_empty() || lw <= 0.0 || lh <= 0.0 {
@@ -625,7 +623,7 @@ impl Gpu {
             tint[2],
             tint[3],
         ];
-        self.upload(&self.cbuf, &cb);
+        self.set_cb(cb);
         unsafe {
             let c = &self.context;
             let stride = std::mem::size_of::<Vertex>() as u32;
@@ -642,6 +640,21 @@ impl Gpu {
             self.set_blend(blend);
             vcall!(c, 13, fn(u32, u32), verts.len() as u32, first);
         }
+    }
+
+    /// Upload the mesh constants only when they changed.
+    fn set_cb(&self, cb: [f32; 12]) {
+        if self.last_cb.get() != cb {
+            self.upload(&self.cbuf, &cb);
+            self.last_cb.set(cb);
+        }
+    }
+
+    /// Collect a frame's meshes and draw them with one vertex upload.
+    pub fn batch(&self, target: &Target, lw: f32, lh: f32) -> Batch<'_> {
+        let mut verts = self.scratch.take();
+        verts.clear();
+        Batch { gpu: self, target: *target, lw, lh, verts, calls: Vec::new() }
     }
 
     /// A textured rectangle: `src` in uv (left, top, right, bottom), `dst` in target pixels.
@@ -715,7 +728,7 @@ impl Gpu {
             scaling: 0,
             swap_effect: 3,
             alpha_mode: 0,
-            flags: 0,
+            flags: 0x40, // FRAME_LATENCY_WAITABLE_OBJECT
         };
         type Create = unsafe extern "system" fn(*mut c_void, *mut c_void, HWND, *const SwapChainDesc1, *const c_void, *mut c_void, *mut *mut c_void) -> i32;
         let mut sc = Com::null();
@@ -725,13 +738,25 @@ impl Gpu {
             if create(self.factory.0, self.device.0, hwnd, &desc, std::ptr::null(), std::ptr::null_mut(), &mut sc.0) < 0 {
                 desc.swap_effect = 0;
                 desc.buffer_count = 1;
+                desc.flags = 0;
                 flip = false;
                 check(create(self.factory.0, self.device.0, hwnd, &desc, std::ptr::null(), std::ptr::null_mut(), &mut sc.0), "CreateSwapChainForHwnd")?;
             }
             // No Alt+Enter full screen.
             vcall!(self.factory, 8, fn(HWND, u32) -> i32, hwnd, 2);
         }
-        let mut s = SwapChain { sc, back: Com::null(), rtv: Com::null(), w: w.max(1), h: h.max(1), flip };
+        // One frame in flight: render only when the last one was shown, waiting in the kernel
+        // (some drivers spin the CPU inside Present when the GPU is behind).
+        let mut waitable = 0;
+        if flip {
+            if let Ok(sc2) = unsafe { sc.query(&IID_IDXGI_SWAP_CHAIN2) } {
+                unsafe {
+                    vcall!(sc2, 31, fn(u32) -> i32, 1);
+                    waitable = vcall!(sc2, 33, fn() -> HANDLE);
+                }
+            }
+        }
+        let mut s = SwapChain { sc, back: Com::null(), rtv: Com::null(), w: w.max(1), h: h.max(1), flip, waitable, token: false };
         s.make_views(self)?;
         Ok(s)
     }
@@ -754,6 +779,79 @@ impl Gpu {
     }
 }
 
+/// Meshes of one frame, drawn in order by [`Batch::finish`].
+pub struct Batch<'a> {
+    gpu: &'a Gpu,
+    target: Target,
+    lw: f32,
+    lh: f32,
+    verts: Vec<Vertex>,
+    /// (first vertex, count, texture, blend state)
+    calls: Vec<(u32, u32, *mut c_void, usize)>,
+}
+
+impl Batch<'_> {
+    /// Add triangles through the affine transform `t` (applied here on the CPU, so all draws
+    /// share one constant buffer).
+    pub fn add(&mut self, verts: &[Vertex], tex: &Texture, blend: Composite, t: [f32; 6]) {
+        if verts.is_empty() {
+            return;
+        }
+        let first = self.verts.len() as u32;
+        if t == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            self.verts.extend_from_slice(verts);
+        } else {
+            self.verts.extend(verts.iter().map(|v| Vertex { x: t[0] * v.x + t[2] * v.y + t[4], y: t[1] * v.x + t[3] * v.y + t[5], ..*v }));
+        }
+        let index = blend_index(blend);
+        // Merge with the previous call when nothing changes in between.
+        if let Some(last) = self.calls.last_mut() {
+            if last.2 == tex.srv.0 && last.3 == index && last.0 + last.1 == first {
+                last.1 += verts.len() as u32;
+                return;
+            }
+        }
+        self.calls.push((first, verts.len() as u32, tex.srv.0, index));
+    }
+
+    pub fn finish(self) {
+        let gpu = self.gpu;
+        if !self.verts.is_empty() && self.lw > 0.0 && self.lh > 0.0 {
+            if let Some(base) = gpu.push_vertices(&self.verts) {
+                let (sx, sy) = (2.0 / self.lw, -2.0 / self.lh);
+                gpu.set_cb([sx, 0.0, -1.0, 0.0, 0.0, sy, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+                unsafe {
+                    let c = &gpu.context;
+                    let stride = std::mem::size_of::<Vertex>() as u32;
+                    let offset = 0u32;
+                    let vb = gpu.vbuf.get();
+                    vcall!(c, 17, fn(*mut c_void), gpu.layout.0);
+                    vcall!(c, 18, fn(u32, u32, *const *mut c_void, *const u32, *const u32), 0, 1, &vb, &stride, &offset);
+                    vcall!(c, 24, fn(u32), 4);
+                    vcall!(c, 11, fn(*mut c_void, *const c_void, u32), gpu.vs.0, std::ptr::null(), 0);
+                    vcall!(c, 9, fn(*mut c_void, *const c_void, u32), gpu.ps.0, std::ptr::null(), 0);
+                    vcall!(c, 7, fn(u32, u32, *const *mut c_void), 0, 1, &gpu.cbuf.0);
+                    vcall!(c, 10, fn(u32, u32, *const *mut c_void), 0, 1, &gpu.sampler_linear.0);
+                    let (mut srv, mut blend) = (std::ptr::null_mut(), usize::MAX);
+                    for &(first, count, tex, b) in &self.calls {
+                        if tex != srv {
+                            vcall!(c, 8, fn(u32, u32, *const *mut c_void), 0, 1, &tex);
+                            srv = tex;
+                        }
+                        if b != blend {
+                            gpu.set_blend(b);
+                            blend = b;
+                        }
+                        vcall!(c, 13, fn(u32, u32), count, base + first);
+                    }
+                }
+            }
+        }
+        let _ = self.target;
+        *gpu.scratch.borrow_mut() = self.verts;
+    }
+}
+
 unsafe fn blob_string(blob: &Com) -> String {
     let ptr = vcall!(blob, 3, fn() -> *const u8);
     let len = vcall!(blob, 4, fn() -> usize);
@@ -767,6 +865,18 @@ pub struct SwapChain {
     pub w: u32,
     pub h: u32,
     pub flip: bool,
+    /// Signaled when a new frame may be queued (0 = not available).
+    waitable: HANDLE,
+    /// We already took the waitable's signal and have not presented since.
+    token: bool,
+}
+
+impl Drop for SwapChain {
+    fn drop(&mut self) {
+        if self.waitable != 0 {
+            unsafe { CloseHandle(self.waitable) };
+        }
+    }
 }
 
 impl SwapChain {
@@ -782,8 +892,22 @@ impl SwapChain {
         Target { tex: self.back.0, rtv: self.rtv.0, w: self.w, h: self.h }
     }
 
+    /// Whether a frame can be queued now without blocking.
+    pub fn ready(&mut self) -> bool {
+        if self.waitable == 0 || self.token {
+            return true;
+        }
+        if unsafe { WaitForSingleObject(self.waitable, 0) } == WAIT_OBJECT_0 {
+            self.token = true;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Show the back buffer. Errors are HRESULTs (device removed/reset needs a new device).
-    pub fn present(&self) -> Result<(), i32> {
+    pub fn present(&mut self) -> Result<(), i32> {
+        self.token = false;
         let hr = unsafe { vcall!(self.sc, 8, fn(u32, u32) -> i32, 0, 0) };
         if hr < 0 {
             Err(hr)
@@ -800,7 +924,8 @@ impl SwapChain {
         self.rtv = Com::null();
         self.back = Com::null();
         gpu.flush();
-        unsafe { check(vcall!(self.sc, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, w, h, 0, 0), "ResizeBuffers")? };
+        let flags = if self.waitable != 0 { 0x40 } else { 0 };
+        unsafe { check(vcall!(self.sc, 13, fn(u32, u32, u32, u32, u32) -> i32, 0, w, h, 0, flags), "ResizeBuffers")? };
         self.w = w;
         self.h = h;
         self.make_views(gpu)
