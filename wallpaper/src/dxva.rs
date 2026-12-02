@@ -255,6 +255,13 @@ impl Slot {
     }
 }
 
+struct Proc {
+    size: (u32, u32),
+    en: Com,
+    vp: Com,
+    in_views: Vec<Com>,
+}
+
 struct HevcState {
     parser: Parser,
     first_picture: bool,
@@ -286,15 +293,13 @@ pub struct DxvaPlayer {
     decoder: Com,
     textures: Com,
     out_views: Vec<Com>,
-    in_views: Vec<Com>,
-    vp_enum: Com,
-    vp: Com,
+    /// One video processor per output size (monitors of different sizes share the decoder).
+    procs: Vec<Proc>,
     slots: Vec<Slot>,
     width: u32,
     height: u32,
     /// Visible part of the decoded picture (cropping): left, top, right, bottom.
     crop: [u32; 4],
-    out_size: (u32, u32),
     fit: Fit,
     // Decoding state.
     next_sample: usize,
@@ -462,14 +467,11 @@ impl DxvaPlayer {
             decoder,
             textures,
             out_views,
-            in_views: Vec::new(),
-            vp_enum: Com::null(),
-            vp: Com::null(),
+            procs: Vec::new(),
             slots: vec![Slot::EMPTY; slot_count],
             width,
             height,
             crop,
-            out_size: (out_w, out_h),
             fit,
             next_sample: 0,
             report: 0,
@@ -491,12 +493,13 @@ impl DxvaPlayer {
             secs,
             slot_count
         );
-        player.make_processor()?;
+        let p = player.make_processor((out_w, out_h))?;
+        player.procs.push(p);
         Ok(Some(player))
     }
 
-    /// The video processor scales and converts into the target.
-    unsafe fn make_processor(&mut self) -> Result<(), String> {
+    /// A video processor that scales and converts into targets of `size`.
+    unsafe fn make_processor(&self, size: (u32, u32)) -> Result<Proc, String> {
         let vd = &self.video_device;
         let content = VpContentDesc {
             input_frame_format: 0,
@@ -504,8 +507,8 @@ impl DxvaPlayer {
             input_width: self.width,
             input_height: self.height,
             output_rate: [60, 1],
-            output_width: self.out_size.0.max(1),
-            output_height: self.out_size.1.max(1),
+            output_width: size.0.max(1),
+            output_height: size.1.max(1),
             usage: 0,
         };
         let mut en = Com::null();
@@ -528,17 +531,15 @@ impl DxvaPlayer {
         let in_cs: u32 = 0x4 | 0x10;
         vcall!(vc, 28, fn(*mut c_void, u32, *const u32), vp.0, 0, &in_cs);
         vcall!(vc, 37, fn(*mut c_void, u32, BOOL), vp.0, 0, 0);
-        self.vp_enum = en;
-        self.vp = vp;
-        self.in_views = in_views;
-        self.apply_rects();
-        Ok(())
+        let p = Proc { size, en, vp, in_views };
+        self.apply_rects(&p);
+        Ok(p)
     }
 
-    unsafe fn apply_rects(&self) {
+    unsafe fn apply_rects(&self, p: &Proc) {
         let [l, t, r, b] = self.crop;
         let (vw, vh) = ((r - l) as f32, (b - t) as f32);
-        let (src, dst) = self.fit.layout(vw, vh, self.out_size.0 as f32, self.out_size.1 as f32);
+        let (src, dst) = self.fit.layout(vw, vh, p.size.0 as f32, p.size.1 as f32);
         let src = RECT {
             left: l as i32 + (src[0] * vw).round() as i32,
             top: t as i32 + (src[1] * vh).round() as i32,
@@ -547,13 +548,15 @@ impl DxvaPlayer {
         };
         let dst = RECT { left: dst[0].round() as i32, top: dst[1].round() as i32, right: dst[2].round() as i32, bottom: dst[3].round() as i32 };
         let vc = &self.video_context;
-        vcall!(vc, 30, fn(*mut c_void, u32, BOOL, *const RECT), self.vp.0, 0, 1, &src);
-        vcall!(vc, 31, fn(*mut c_void, u32, BOOL, *const RECT), self.vp.0, 0, 1, &dst);
+        vcall!(vc, 30, fn(*mut c_void, u32, BOOL, *const RECT), p.vp.0, 0, 1, &src);
+        vcall!(vc, 31, fn(*mut c_void, u32, BOOL, *const RECT), p.vp.0, 0, 1, &dst);
     }
 
     pub fn set_fit(&mut self, fit: Fit) {
         self.fit = fit;
-        unsafe { self.apply_rects() };
+        for p in &self.procs {
+            unsafe { self.apply_rects(p) };
+        }
     }
 
     pub fn video_size(&self) -> (u32, u32) {
@@ -581,6 +584,21 @@ impl DxvaPlayer {
         Some(self.started + Duration::from_secs_f64(next as f64 / self.track.timescale as f64))
     }
 
+    /// Seconds played (counting loops) and the length of one loop.
+    pub fn position(&self) -> (f64, f64) {
+        (self.now() as f64 / self.track.timescale as f64, self.track.duration as f64 / self.track.timescale as f64)
+    }
+
+    /// Move the clock by `secs` (positive: the picture jumps ahead), to follow the sound.
+    pub fn shift_clock(&mut self, secs: f64) {
+        let d = Duration::from_secs_f64(secs.abs());
+        if secs > 0.0 {
+            self.started = self.started.checked_sub(d).unwrap_or(self.started);
+        } else {
+            self.started += d;
+        }
+    }
+
     /// Where playback is, in track time units (counting loops).
     fn now(&self) -> i64 {
         let elapsed = self.paused_at.unwrap_or_else(Instant::now).saturating_duration_since(self.started);
@@ -593,10 +611,18 @@ impl DxvaPlayer {
     /// # Safety
     /// `target` must be a live texture of the device this player was made on.
     pub unsafe fn tick(&mut self, target: &Target, force: bool) -> Result<bool, String> {
-        if (target.w, target.h) != self.out_size {
-            self.out_size = (target.w, target.h);
-            self.make_processor()?;
-        }
+        let size = (target.w, target.h);
+        let pi = match self.procs.iter().position(|p| p.size == size) {
+            Some(i) => i,
+            None => {
+                let p = self.make_processor(size)?;
+                if self.procs.len() >= 4 {
+                    self.procs.remove(0);
+                }
+                self.procs.push(p);
+                self.procs.len() - 1
+            }
+        };
         let now = self.now();
         // Decode ahead until a frame for the future exists (B-frames come out of order).
         let mut decoded = 0;
@@ -628,7 +654,7 @@ impl DxvaPlayer {
         };
         let mut out = Com::null();
         let out_desc: [u32; 4] = [1, 0, 0, 0]; // TEXTURE2D, mip 0
-        check(vcall!(self.video_device, 9, fn(*mut c_void, *mut c_void, *const [u32; 4], *mut *mut c_void) -> i32, target.tex, self.vp_enum.0, &out_desc, &mut out.0), "VideoProcessorOutputView")?;
+        check(vcall!(self.video_device, 9, fn(*mut c_void, *mut c_void, *const [u32; 4], *mut *mut c_void) -> i32, target.tex, self.procs[pi].en.0, &out_desc, &mut out.0), "VideoProcessorOutputView")?;
         let stream = VpStream {
             enable: 1,
             output_index: 0,
@@ -636,13 +662,13 @@ impl DxvaPlayer {
             past_frames: 0,
             future_frames: 0,
             past_surfaces: std::ptr::null_mut(),
-            input_surface: self.in_views[show].0,
+            input_surface: self.procs[pi].in_views[show].0,
             future_surfaces: std::ptr::null_mut(),
             past_surfaces_right: std::ptr::null_mut(),
             input_surface_right: std::ptr::null_mut(),
             future_surfaces_right: std::ptr::null_mut(),
         };
-        check(vcall!(self.video_context, 53, fn(*mut c_void, *mut c_void, u32, u32, *const VpStream) -> i32, self.vp.0, out.0, 0, 1, &stream), "VideoProcessorBlt")?;
+        check(vcall!(self.video_context, 53, fn(*mut c_void, *mut c_void, u32, u32, *const VpStream) -> i32, self.procs[pi].vp.0, out.0, 0, 1, &stream), "VideoProcessorBlt")?;
         self.frames += due.is_some() as u64;
         Ok(true)
     }

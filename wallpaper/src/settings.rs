@@ -190,6 +190,10 @@ pub fn dir() -> PathBuf {
 }
 
 pub fn path() -> PathBuf {
+    // Tests can use their own file and leave the real settings alone.
+    if let Some(p) = std::env::var_os("WINDMILL_INI") {
+        return PathBuf::from(p);
+    }
     dir().join("wallpaper.ini")
 }
 

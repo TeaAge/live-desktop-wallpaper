@@ -1059,6 +1059,11 @@ impl App {
     fn display_changed(&mut self) {
         let (scale, refresh) = desktop::display_info();
         let monitors: Vec<RECT> = desktop::monitors().iter().map(|m| m.rect).collect();
+        // Windows sends this also when nothing we care about changed (e.g. at start).
+        let current: Vec<RECT> = self.screens.iter().flat_map(|s| s.monitors.clone()).collect();
+        if monitors == current && scale == self.scale && refresh == self.refresh && self.screens.iter().all(|s| s.swap.is_some() || s.native) {
+            return;
+        }
         log(&format!("Anzeige geändert: {} Monitor(e), Skalierung {scale}, {refresh} Hz", monitors.len()));
         self.scale = scale;
         self.refresh = refresh;
@@ -1630,7 +1635,9 @@ impl App {
     // ---- loop ----------------------------------------------------------------------------
 
     fn drawing(&self, s: &Screen) -> bool {
-        s.swap.is_some() && s.scene.is_some() && !self.user_paused && self.resting.is_none() && (s.covered.is_none() || self.args.screenshot.is_some())
+        // WINDMILL_IMMER_ZEICHNEN: measurements while windows cover the desktop.
+        let always = std::env::var_os("WINDMILL_IMMER_ZEICHNEN").is_some();
+        s.swap.is_some() && s.scene.is_some() && !self.user_paused && (self.resting.is_none() || always) && (s.covered.is_none() || self.args.screenshot.is_some() || always)
     }
 
     /// Frames per second a scene gets (0 = every vertical blank).

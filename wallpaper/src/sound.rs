@@ -85,7 +85,13 @@ pub struct Stream {
     buf: Mutex<VecDeque<f32>>,
     pub playing: AtomicBool,
     gone: AtomicBool,
+    /// Frames the mixer has played (the audio clock).
+    played: std::sync::atomic::AtomicU64,
+    wake: HANDLE,
 }
+
+unsafe impl Send for Stream {}
+unsafe impl Sync for Stream {}
 
 impl Stream {
     pub fn buffered_seconds(&self) -> f32 {
@@ -139,6 +145,7 @@ impl Mixer {
                 for (o, x) in out.iter_mut().zip(b.drain(..n)) {
                     *o += x;
                 }
+                s.played.fetch_add((n / 2) as u64, Ordering::Relaxed);
             }
         }
     }
@@ -206,7 +213,13 @@ impl SoundOut {
     }
 
     pub fn add_stream(&self) -> Arc<Stream> {
-        let s = Arc::new(Stream { buf: Mutex::new(VecDeque::new()), playing: AtomicBool::new(true), gone: AtomicBool::new(false) });
+        let s = Arc::new(Stream {
+            buf: Mutex::new(VecDeque::new()),
+            playing: AtomicBool::new(true),
+            gone: AtomicBool::new(false),
+            played: std::sync::atomic::AtomicU64::new(0),
+            wake: self.shared.wake,
+        });
         if let Ok(mut m) = self.shared.mixer.lock() {
             m.streams.push(s.clone());
         }
@@ -315,11 +328,15 @@ unsafe fn render_thread(shared: &Shared) {
                 if busy && Instant::now() >= retry_at {
                     match Output::open() {
                         Ok(o) => {
+                            crate::app::log(&format!("Ton: Ausgabe geöffnet ({} Bilder Puffer)", o.frames));
                             gain = 0.0;
                             out = Some(o);
                             idle_since = None;
                         }
-                        Err(_) => retry_at = Instant::now() + Duration::from_secs(5),
+                        Err(e) => {
+                            crate::app::log(&format!("Ton: Ausgabe nicht verfügbar: {e}"));
+                            retry_at = Instant::now() + Duration::from_secs(5);
+                        }
                     }
                 } else {
                     WaitForSingleObject(shared.wake, 500);
@@ -337,6 +354,7 @@ unsafe fn render_thread(shared: &Shared) {
                 if busy {
                     idle_since = None;
                 } else if idle_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
+                    crate::app::log("Ton: Ausgabe geschlossen (nichts zu spielen)");
                     out = None; // let the audio engine rest
                 }
             }
@@ -371,6 +389,15 @@ impl AudioTrack {
 
     pub fn set_playing(&self, on: bool) {
         self.stream.playing.store(on, Ordering::Relaxed);
+        if on {
+            unsafe { SetEvent(self.stream.wake) };
+        }
+    }
+
+    /// Seconds of this track played so far (counting loops), once sound is coming out.
+    pub fn played_seconds(&self) -> Option<f64> {
+        let n = self.stream.played.load(Ordering::Relaxed);
+        (n > 0).then(|| n as f64 / RATE as f64)
     }
 }
 
@@ -386,7 +413,7 @@ impl Drop for AudioTrack {
 
 unsafe fn decode_thread(path: &Path, stream: &Stream, quit: &AtomicBool) {
     CoInitializeEx(std::ptr::null_mut(), 0);
-    let _ = (|| -> Result<(), String> {
+    let r = (|| -> Result<(), String> {
         let startup: MfStartup = dll_fn("mfplat.dll", b"MFStartup\0")?;
         startup(0x0002_0070, 0);
         let create: MfCreateSourceReaderFromUrl = dll_fn("mfreadwrite.dll", b"MFCreateSourceReaderFromURL\0")?;
@@ -402,6 +429,7 @@ unsafe fn decode_thread(path: &Path, stream: &Stream, quit: &AtomicBool) {
         vcall!(mt, 21, fn(*const GUID, u32) -> i32, &MF_MT_AUDIO_NUM_CHANNELS, 2);
         vcall!(mt, 21, fn(*const GUID, u32) -> i32, &MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE);
         check(vcall!(reader, 7, fn(u32, *const c_void, *mut c_void) -> i32, SOURCE_READER_FIRST_AUDIO, std::ptr::null(), mt.0), "Tonformat")?;
+        crate::app::log(&format!("Videoton: Tonspur von {} wird dekodiert", path.display()));
         let mut floats: Vec<f32> = Vec::new();
         while !quit.load(Ordering::Relaxed) {
             if stream.buffered_seconds() > 0.5 {
@@ -438,6 +466,9 @@ unsafe fn decode_thread(path: &Path, stream: &Stream, quit: &AtomicBool) {
         }
         Ok(())
     })();
+    if let Err(e) = r {
+        crate::app::log(&format!("Videoton: {e}"));
+    }
     CoUninitialize();
 }
 
@@ -570,6 +601,9 @@ unsafe fn capture_thread(out: &Mutex<Spectrum>, quit: &AtomicBool) {
             check(vcall!(client, 10, fn() -> i32), "Start")?;
             Ok((client, cap, channels, float))
         })();
+        if let Ok(o) = &opened {
+            crate::app::log(&format!("Audio-Eingang (Loopback) läuft, {} Kanäle", o.2));
+        }
         let Ok((client, cap, channels, float)) = opened else {
             std::thread::sleep(Duration::from_secs(2));
             continue;
@@ -704,11 +738,18 @@ mod tests {
     fn mixer_plays_delayed_voices_and_streams() {
         let mut m = Mixer::default();
         m.voices.push(Voice { samples: Arc::new(vec![1.0; 4]), pos: 0, delay: 2, gl: 1.0, gr: 0.5 });
-        let s = Arc::new(Stream { buf: Mutex::new(VecDeque::from(vec![0.25; 4])), playing: AtomicBool::new(true), gone: AtomicBool::new(false) });
+        let s = Arc::new(Stream {
+            buf: Mutex::new(VecDeque::from(vec![0.25; 4])),
+            playing: AtomicBool::new(true),
+            gone: AtomicBool::new(false),
+            played: std::sync::atomic::AtomicU64::new(0),
+            wake: 0,
+        });
         m.streams.push(s);
         let mut out = vec![0.0; 8];
         m.mix(&mut out);
         assert_eq!(out, vec![0.25, 0.25, 0.25, 0.25, 1.0, 0.5, 1.0, 0.5]);
         assert_eq!(m.voices[0].pos, 2);
+        assert_eq!(m.streams[0].played.load(Ordering::Relaxed), 2);
     }
 }

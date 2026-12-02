@@ -166,6 +166,8 @@ pub struct VideoPlayer {
     has_frame: bool,
     /// Frames shown so far.
     pub frames: u64,
+    /// Monitors that show this player and can be seen (it plays while there is one).
+    pub viewers: u32,
     pub description: String,
 }
 
@@ -193,6 +195,7 @@ impl VideoPlayer {
             playing: false,
             has_frame: false,
             frames: 0,
+            viewers: 0,
             description: String::new(),
         };
         // H.264/HEVC in MP4: our own decoder (no Windows codec extension, less CPU).
@@ -305,6 +308,23 @@ impl VideoPlayer {
     /// Draw the current video frame into `target` if there is a new one (or always with
     /// `force`). Returns whether it drew.
     pub fn render(&mut self, target: &Target, force: bool) -> bool {
+        // The sound is the clock: keep the picture within a frame of it.
+        if let (Some(h), Some(a)) = (self.own.as_mut(), self.audio.as_ref()) {
+            if let Some(sound) = a.played_seconds() {
+                let (pic, length) = h.position();
+                if length > 0.0 {
+                    let mut diff = sound.rem_euclid(length) - pic.rem_euclid(length);
+                    if diff > length / 2.0 {
+                        diff -= length;
+                    } else if diff < -length / 2.0 {
+                        diff += length;
+                    }
+                    if diff.abs() > 0.04 {
+                        h.shift_clock(diff);
+                    }
+                }
+            }
+        }
         if let Some(h) = self.own.as_mut() {
             return match unsafe { h.tick(target, force) } {
                 Ok(shown) => {
