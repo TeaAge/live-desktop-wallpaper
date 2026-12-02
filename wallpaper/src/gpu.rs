@@ -892,6 +892,20 @@ impl SwapChain {
         Target { tex: self.back.0, rtv: self.rtv.0, w: self.w, h: self.h }
     }
 
+    /// The handle to wait on when [`SwapChain::ready`] said no (0 if there is none).
+    pub fn waitable(&self) -> HANDLE {
+        if self.token {
+            0
+        } else {
+            self.waitable
+        }
+    }
+
+    /// The waitable was signaled while someone else waited on it.
+    pub fn grant(&mut self) {
+        self.token = true;
+    }
+
     /// Whether a frame can be queued now without blocking.
     pub fn ready(&mut self) -> bool {
         if self.waitable == 0 || self.token {

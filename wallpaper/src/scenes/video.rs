@@ -12,7 +12,7 @@ use crate::video::{Fit, VideoPlayer};
 
 thread_local! {
     /// Players by file: monitors showing the same video share one decoder.
-    static PLAYERS: RefCell<Vec<(PathBuf, Weak<RefCell<VideoPlayer>>)>> = const { RefCell::new(Vec::new()) };
+    static PLAYERS: RefCell<Vec<((PathBuf, usize), Weak<RefCell<VideoPlayer>>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct VideoScene {
@@ -28,10 +28,11 @@ pub struct VideoScene {
 
 impl VideoScene {
     pub fn new(gpu: &Rc<Gpu>, area: Area, path: &Path, settings: &Settings, sound: Option<&SoundOut>, title: &str) -> Result<Self, String> {
+        let key = (path.to_path_buf(), Rc::as_ptr(gpu) as usize);
         let shared = PLAYERS.with(|p| {
             let mut p = p.borrow_mut();
             p.retain(|(_, w)| w.strong_count() > 0);
-            p.iter().find(|(f, _)| f == path).and_then(|(_, w)| w.upgrade())
+            p.iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade())
         });
         let player = match shared {
             Some(p) => p,
@@ -41,7 +42,7 @@ impl VideoScene {
                 // Plays once a monitor that shows it can be seen.
                 player.set_playing(false);
                 let p = Rc::new(RefCell::new(player));
-                PLAYERS.with(|l| l.borrow_mut().push((path.to_path_buf(), Rc::downgrade(&p))));
+                PLAYERS.with(|l| l.borrow_mut().push((key.clone(), Rc::downgrade(&p))));
                 p
             }
         };

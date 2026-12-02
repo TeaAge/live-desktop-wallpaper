@@ -328,7 +328,9 @@ impl VideoPlayer {
         if let Some(h) = self.own.as_mut() {
             return match unsafe { h.tick(target, force) } {
                 Ok(shown) => {
-                    self.frames += shown as u64;
+                    // Only new frames count (a forced redraw of the same frame does not), else
+                    // two monitors sharing the player would wake each other forever.
+                    self.frames = h.frames;
                     shown
                 }
                 Err(e) => {

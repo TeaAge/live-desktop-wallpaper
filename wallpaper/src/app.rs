@@ -421,6 +421,10 @@ struct App {
     frames: u64,
     native: Option<NativeWallpaper>,
     update: std::sync::Arc<std::sync::Mutex<Option<UpdateInfo>>>,
+    /// Screens that wanted to draw but whose swap chain was still busy.
+    blocked: Vec<usize>,
+    /// WINDMILL_STATS: presents and busy swap chains per screen.
+    counts: [u32; 4],
     /// WINDMILL_STATS: frames, loop turns and time spent per 10 s in the log.
     stats: Option<(Instant, u32, u32, Duration, Duration)>,
     quit: bool,
@@ -596,6 +600,8 @@ impl App {
             frames: 0,
             native: None,
             update: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            blocked: Vec::new(),
+            counts: [0; 4],
             stats: std::env::var_os("WINDMILL_STATS").map(|_| (now, 0, 0, Duration::ZERO, Duration::ZERO)),
             quit: false,
         };
@@ -1655,12 +1661,17 @@ impl App {
                 if start.elapsed() >= Duration::from_secs(10) {
                     let secs = start.elapsed().as_secs_f64();
                     log(&format!(
-                        "Statistik: {:.1} Bilder/s, {:.1} Durchläufe/s, Zeichnen {:.2} ms/Bild, Pflege {:.3} ms/Durchlauf",
+                        "Statistik: {:.1} Bilder/s, {:.1} Durchläufe/s, Zeichnen {:.2} ms/Bild, Pflege {:.3} ms/Durchlauf, gezeigt M1 {:.1}/s M2 {:.1}/s, besetzt M1 {:.1}/s M2 {:.1}/s",
                         *frames as f64 / secs,
                         *turns as f64 / secs,
                         render.as_secs_f64() * 1000.0 / (*frames).max(1) as f64,
-                        maint.as_secs_f64() * 1000.0 / (*turns).max(1) as f64
+                        maint.as_secs_f64() * 1000.0 / (*turns).max(1) as f64,
+                        self.counts[0] as f64 / secs,
+                        self.counts[1] as f64 / secs,
+                        self.counts[2] as f64 / secs,
+                        self.counts[3] as f64 / secs
                     ));
+                    self.counts = [0; 4];
                     *start = Instant::now();
                     *frames = 0;
                     *turns = 0;
@@ -1680,6 +1691,26 @@ impl App {
             let now = Instant::now();
             if let Some(st) = self.stats.as_mut() {
                 st.4 += now - turn;
+            }
+            // A monitor's last frame is still queued: wait for it in the kernel, not in a loop.
+            if !self.blocked.is_empty() {
+                let screens: Vec<usize> = std::mem::take(&mut self.blocked);
+                let handles: Vec<HANDLE> = screens.iter().filter_map(|&i| self.screens.get(i)?.swap.as_ref()).map(|s| s.waitable()).filter(|&h| h != 0).collect();
+                if !handles.is_empty() {
+                    let r = unsafe { MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+                    if (r as usize) < handles.len() {
+                        let h = handles[r as usize];
+                        for &i in &screens {
+                            if let Some(sw) = self.screens.get_mut(i).and_then(|s| s.swap.as_mut()) {
+                                if sw.waitable() == h {
+                                    sw.grant();
+                                }
+                            }
+                        }
+                    }
+                    self.frame();
+                    continue;
+                }
             }
             // Which screens want frames, and how often.
             let mut vsync_fps = 0u32;
@@ -2082,7 +2113,8 @@ impl App {
                         let cap = self.fps_cap(pace).unwrap_or(60).max(1);
                         now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - 0.25 / self.refresh.max(1) as f64
                     }
-                    Pace::At(t) => now >= t,
+                    // Compared with the time now: scenes may answer "right now" with Instant::now().
+                    Pace::At(t) => t <= Instant::now(),
                     Pace::Idle => false,
                 };
             if !due {
@@ -2099,8 +2131,12 @@ impl App {
             let s = &mut self.screens[i];
             let own = s.scene.as_ref().is_some_and(|sc| sc.own_window());
             let Some(swap) = s.swap.as_mut() else { continue };
-            // The GPU has not shown the last frame yet: try again at the next wake-up.
+            // The GPU has not shown the last frame yet: wait for it (see run).
             if !own && !swap.ready() {
+                self.blocked.push(i);
+                if i < 2 {
+                    self.counts[2 + i] += 1;
+                }
                 continue;
             }
             let target = swap.target();
@@ -2138,6 +2174,9 @@ impl App {
             if (drew || fade_drawn) && !own {
                 if self.args.screenshot.is_some() && self.frames + 1 >= self.args.frames as u64 && i == 0 {
                     shot = gpu.read_bgra(&target).ok().map(|p| (p, target.w as i32, target.h as i32));
+                }
+                if i < 2 {
+                    self.counts[i] += 1;
                 }
                 if let Err(hr) = swap.present() {
                     if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
