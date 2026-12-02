@@ -836,3 +836,141 @@ extern "system" {
     pub fn GetLocalTime(t: *mut SYSTEMTIME);
     pub fn GetTimeZoneInformation(tz: *mut TIME_ZONE_INFORMATION) -> u32;
 }
+
+// ---- settings window: list view, tabs, edits, image lists, shell pictures ---------------------
+
+pub const WS_BORDER: u32 = 0x0080_0000;
+pub const WS_EX_CLIENTEDGE: u32 = 0x200;
+pub const ES_AUTOHSCROLL: u32 = 0x80;
+pub const LVS_ICON: u32 = 0x0;
+pub const LVS_SINGLESEL: u32 = 0x4;
+pub const LVS_SHOWSELALWAYS: u32 = 0x8;
+pub const LVS_AUTOARRANGE: u32 = 0x100;
+pub const LVS_EX_CHECKBOXES: u32 = 0x4;
+pub const LVS_EX_DOUBLEBUFFER: u32 = 0x10000;
+pub const LVM_SETIMAGELIST: u32 = 0x1003;
+pub const LVM_DELETEALLITEMS: u32 = 0x1009;
+pub const LVM_GETNEXTITEM: u32 = 0x100C;
+pub const LVM_ENSUREVISIBLE: u32 = 0x1013;
+pub const LVM_REDRAWITEMS: u32 = 0x1015;
+pub const LVM_SETITEMSTATE: u32 = 0x102B;
+pub const LVM_GETITEMSTATE: u32 = 0x102C;
+pub const LVM_SETICONSPACING: u32 = 0x1035;
+pub const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
+pub const LVM_INSERTITEMW: u32 = 0x104D;
+pub const LVIF_TEXT: u32 = 0x1;
+pub const LVIF_IMAGE: u32 = 0x2;
+pub const LVIF_PARAM: u32 = 0x4;
+pub const LVIS_SELECTED: u32 = 0x2;
+pub const LVIS_FOCUSED: u32 = 0x1;
+pub const LVIS_STATEIMAGEMASK: u32 = 0xF000;
+pub const LVNI_SELECTED: u32 = 0x2;
+pub const LVN_ITEMCHANGED: i32 = -101;
+pub const TCM_INSERTITEMW: u32 = 0x133E;
+pub const TCM_GETCURSEL: u32 = 0x130B;
+pub const TCN_SELCHANGE: i32 = -551;
+pub const TCIF_TEXT: u32 = 0x1;
+pub const ILC_COLOR32: u32 = 0x20;
+pub const ICC_LISTVIEW_CLASSES: u32 = 0x1;
+pub const ICC_TAB_CLASSES: u32 = 0x8;
+pub const DIB_RGB_COLORS: u32 = 0;
+pub const BIF_RETURNONLYFSDIRS: u32 = 0x1;
+pub const BIF_NEWDIALOGSTYLE: u32 = 0x40;
+
+#[repr(C)]
+pub struct LVITEMW {
+    pub mask: u32,
+    pub iItem: i32,
+    pub iSubItem: i32,
+    pub state: u32,
+    pub stateMask: u32,
+    pub pszText: *mut u16,
+    pub cchTextMax: i32,
+    pub iImage: i32,
+    pub lParam: isize,
+    pub iIndent: i32,
+    pub iGroupId: i32,
+    pub cColumns: u32,
+    pub puColumns: *mut u32,
+    pub piColFmt: *mut i32,
+    pub iGroup: i32,
+}
+
+#[repr(C)]
+pub struct NMHDR {
+    pub hwndFrom: HWND,
+    pub idFrom: usize,
+    pub code: i32,
+}
+
+#[repr(C)]
+pub struct NMLISTVIEW {
+    pub hdr: NMHDR,
+    pub iItem: i32,
+    pub iSubItem: i32,
+    pub uNewState: u32,
+    pub uOldState: u32,
+    pub uChanged: u32,
+    pub ptAction: POINT,
+    pub lParam: isize,
+}
+
+#[repr(C)]
+pub struct TCITEMW {
+    pub mask: u32,
+    pub dwState: u32,
+    pub dwStateMask: u32,
+    pub pszText: *mut u16,
+    pub cchTextMax: i32,
+    pub iImage: i32,
+    pub lParam: isize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BITMAPINFOHEADER {
+    pub biSize: u32,
+    pub biWidth: i32,
+    pub biHeight: i32,
+    pub biPlanes: u16,
+    pub biBitCount: u16,
+    pub biCompression: u32,
+    pub biSizeImage: u32,
+    pub biXPelsPerMeter: i32,
+    pub biYPelsPerMeter: i32,
+    pub biClrUsed: u32,
+    pub biClrImportant: u32,
+}
+
+#[repr(C)]
+pub struct BROWSEINFOW {
+    pub hwndOwner: HWND,
+    pub pidlRoot: *const c_void,
+    pub pszDisplayName: *mut u16,
+    pub lpszTitle: *const u16,
+    pub ulFlags: u32,
+    pub lpfn: *const c_void,
+    pub lParam: LPARAM,
+    pub iImage: i32,
+}
+
+#[link(name = "comctl32")]
+extern "system" {
+    pub fn ImageList_Create(cx: i32, cy: i32, flags: u32, initial: i32, grow: i32) -> isize;
+    pub fn ImageList_Add(himl: isize, image: HBITMAP, mask: HBITMAP) -> i32;
+    pub fn ImageList_Replace(himl: isize, i: i32, image: HBITMAP, mask: HBITMAP) -> BOOL;
+    pub fn ImageList_Destroy(himl: isize) -> BOOL;
+    pub fn ImageList_Remove(himl: isize, i: i32) -> BOOL;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn GetDIBits(hdc: HDC, hbm: HBITMAP, start: u32, lines: u32, bits: *mut c_void, info: *mut BITMAPINFOHEADER, usage: u32) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub fn SHCreateItemFromParsingName(path: *const u16, bc: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> i32;
+    pub fn SHBrowseForFolderW(bi: *const BROWSEINFOW) -> *mut c_void;
+    pub fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> BOOL;
+}

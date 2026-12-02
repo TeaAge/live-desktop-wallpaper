@@ -42,6 +42,8 @@ mod scenes;
 #[cfg(windows)]
 mod sound;
 #[cfg(windows)]
+mod thumbs;
+#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 mod vblank;
