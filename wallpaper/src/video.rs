@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use crate::com::{check, dll_fn, guid, Com, IID_IUNKNOWN};
+use crate::dxva::HevcPlayer;
 use crate::win32::*;
 
 /// How the picture covers the screen.
@@ -190,9 +191,13 @@ struct SwapChainDesc1 {
 }
 
 pub struct VideoPlayer {
+    /// HEVC files play on our own GPU decoder instead of the Media Engine.
+    hevc: Option<HevcPlayer>,
+    hevc_error: Option<String>,
     engine: Com,
     swap_chain: Com,
     _manager: Com,
+    _context: Com,
     _device: Com,
     notify: *mut Notify,
     width: u32,
@@ -215,9 +220,10 @@ impl VideoPlayer {
         let api = api()?;
         // D3D11 device with video support, protected for use from the engine's threads.
         let mut device = Com::null();
+        let mut context = Com::null();
         let flags = 0x20 | 0x800; // BGRA_SUPPORT | VIDEO_SUPPORT
         check(
-            (api.create_device)(std::ptr::null_mut(), 1, 0, flags, std::ptr::null(), 0, 7, &mut device.0, std::ptr::null_mut(), std::ptr::null_mut()),
+            (api.create_device)(std::ptr::null_mut(), 1, 0, flags, std::ptr::null(), 0, 7, &mut device.0, std::ptr::null_mut(), &mut context.0),
             "D3D11CreateDevice",
         )?;
         let multithread = device.query(&IID_ID3D10_MULTITHREAD)?;
@@ -264,6 +270,36 @@ impl VideoPlayer {
             check(create(factory.0, device.0, hwnd, &desc, std::ptr::null(), std::ptr::null_mut(), &mut swap_chain.0), "CreateSwapChainForHwnd")?;
         }
 
+        // HEVC: our own decoder (no Windows codec extension needed).
+        if crate::mp4::is_hevc(path) {
+            let hevc = HevcPlayer::new(&device, &context, &swap_chain, path, width, height, fit).map_err(|e| crate::dxva::describe_error(&e))?;
+            let description = format!("{} ({model}-Modell)", hevc.description);
+            let notify = Box::into_raw(Box::new(Notify {
+                vtbl: &NOTIFY_VTBL,
+                refs: AtomicU32::new(1),
+                error: AtomicI32::new(0),
+                error_code: AtomicU32::new(0),
+                metadata: AtomicU32::new(0),
+            }));
+            return Ok(VideoPlayer {
+                hevc: Some(hevc),
+                hevc_error: None,
+                engine: Com::null(),
+                swap_chain,
+                _manager: Com::null(),
+                _context: context,
+                _device: device,
+                notify,
+                width,
+                height,
+                video_size: (0, 0),
+                fit,
+                playing: true,
+                frames: 0,
+                description,
+            });
+        }
+
         // The engine.
         let notify = Box::into_raw(Box::new(Notify {
             vtbl: &NOTIFY_VTBL,
@@ -273,9 +309,12 @@ impl VideoPlayer {
             metadata: AtomicU32::new(0),
         }));
         let mut player = VideoPlayer {
+            hevc: None,
+            hevc_error: None,
             engine: Com::null(),
             swap_chain,
             _manager: Com::null(),
+            _context: Com::null(),
             _device: Com::null(),
             notify,
             width,
@@ -311,6 +350,7 @@ impl VideoPlayer {
             "MediaEngine",
         )?;
         player._manager = manager;
+        player._context = context;
         player._device = device;
 
         let e = &player.engine;
@@ -326,6 +366,11 @@ impl VideoPlayer {
 
     /// Play or pause (paused while the desktop is hidden).
     pub fn set_playing(&mut self, on: bool) {
+        if let Some(h) = self.hevc.as_mut() {
+            h.set_playing(on);
+            self.playing = on;
+            return;
+        }
         if on != self.playing {
             let slot = if on { 32 } else { 33 }; // Play / Pause
             unsafe { self.engine.slot::<unsafe extern "system" fn(*mut c_void) -> i32>(slot)(self.engine.0) };
@@ -335,10 +380,16 @@ impl VideoPlayer {
 
     pub fn set_fit(&mut self, fit: Fit) {
         self.fit = fit;
+        if let Some(h) = self.hevc.as_mut() {
+            h.set_fit(fit);
+        }
     }
 
     /// An error the engine reported (file unreadable, codec missing, ...), once.
-    pub fn take_error(&self) -> Option<String> {
+    pub fn take_error(&mut self) -> Option<String> {
+        if let Some(e) = self.hevc_error.take() {
+            return Some(crate::dxva::describe_error(&e));
+        }
         let n = unsafe { &*self.notify };
         let hr = n.error.swap(0, Ordering::AcqRel);
         (hr != 0).then(|| {
@@ -360,6 +411,18 @@ impl VideoPlayer {
 
     /// Present the next video frame if there is a new one. Returns whether it did.
     pub fn tick(&mut self) -> bool {
+        if let Some(h) = self.hevc.as_mut() {
+            return match unsafe { h.tick(&self.swap_chain) } {
+                Ok(shown) => {
+                    self.frames += shown as u64;
+                    shown
+                }
+                Err(e) => {
+                    self.hevc_error = Some(e);
+                    false
+                }
+            };
+        }
         unsafe {
             let e = &self.engine;
             let mut pts = 0i64;
@@ -392,7 +455,7 @@ impl VideoPlayer {
     }
 
     pub fn video_size(&self) -> (u32, u32) {
-        self.video_size
+        self.hevc.as_ref().map_or(self.video_size, |h| h.video_size())
     }
 
     /// The window changed size (window mode).
@@ -401,8 +464,16 @@ impl VideoPlayer {
             return;
         }
         unsafe {
+            if let Some(h) = self.hevc.as_mut() {
+                h.release_output();
+            }
             let sc = &self.swap_chain;
             sc.slot::<unsafe extern "system" fn(*mut c_void, u32, u32, u32, u32, u32) -> i32>(13)(sc.0, 0, width, height, 0, 0);
+            if let Some(h) = self.hevc.as_mut() {
+                if let Err(e) = h.resize(&self.swap_chain, width, height) {
+                    self.hevc_error = Some(e);
+                }
+            }
         }
         self.width = width;
         self.height = height;
@@ -411,6 +482,7 @@ impl VideoPlayer {
 
 impl Drop for VideoPlayer {
     fn drop(&mut self) {
+        self.hevc = None;
         unsafe {
             if !self.engine.is_null() {
                 self.engine.slot::<unsafe extern "system" fn(*mut c_void) -> i32>(42)(self.engine.0); // Shutdown

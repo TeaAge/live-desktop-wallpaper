@@ -8,6 +8,8 @@ mod library;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesh;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod mp4;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod progress;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
@@ -18,6 +20,8 @@ mod app;
 mod com;
 #[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod dxva;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]

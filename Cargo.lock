@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "cros-codecs"
+version = "0.0.5"
+source = "git+https://github.com/chromeos/cros-codecs?rev=a050c6cde530e563197ee9e3e72ab01f48a0c41f#a050c6cde530e563197ee9e3e72ab01f48a0c41f"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
 name = "windmill-core"
 version = "0.1.0"
 
@@ -10,5 +24,6 @@ version = "0.1.0"
 name = "windmill-wallpaper"
 version = "1.1.0"
 dependencies = [
+ "cros-codecs",
  "windmill-core",
 ]

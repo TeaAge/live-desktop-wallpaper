@@ -1,7 +1,8 @@
 # Windmühle – Wallpaper Engine für Windows
 
 Ein natives Live-Hintergrundbild für Windows, geschrieben in Rust: Es zeichnet hinter die
-Desktop-Symbole, ohne Ton, ohne Browser und ohne Fremdbibliotheken. Es zeigt Simulationen
+Desktop-Symbole, ohne Ton und ohne Browser. Einzige Fremdbibliothek ist der H.265-Parser aus
+cros-codecs. Es zeigt Simulationen
 (zuerst die Windmühle aus der IMO 2011, Aufgabe 2), Videos, Bilder und GIFs. Wallpapers
 aus Wallpaper Alive werden automatisch gefunden und abgespielt.
 
@@ -18,6 +19,8 @@ core/       windmill-core       reines Rust: Simulation, Stile (keine Abhängigk
 wallpaper/  windmill-wallpaper  das Programm: Hintergrund-Fenster, Szenen, Launcher, Installation
             app.rs        Hintergrund-Ebene, Bildtakt, Tray-Menü, Szenenwechsel
             video.rs      Videos: Media Foundation + D3D11 (Hardware-Dekodierung)
+            dxva.rs       eigener HEVC-Decoder auf der GPU (D3D11/DXVA)
+            mp4.rs        MP4-Leser für HEVC-Spuren
             picture.rs    Bilder und GIFs: WIC
             render.rs     OpenGL-Zeichnen (Windmühle, Bilder)
             library.rs    Hintergründe finden (Wallpaper Alive über Steam, eigene Dateien)
@@ -108,14 +111,24 @@ die Engine findet:
 | Art | Weg | Gemessen bei 2560×1440 (CPU eines Kerns) |
 |---|---|---|
 | Video (MP4/H.264, WebM/VP9, …) | Media Foundation, Hardware-Dekodierung über D3D11, Bild bleibt auf der GPU bis in die Swapchain | 1080p ~2 %, 4K60 ~9–14 % |
+| Video HEVC/H.265 (MP4) | eigener Decoder: der H.265-Hardware-Decoder der Grafikkarte direkt über D3D11/DXVA, ohne Windows-Erweiterung | 4K30 ~6 % |
 | GIF | WIC dekodiert einmal, jedes Einzelbild liegt als Textur auf der GPU, ein hochauflösender Timer weckt nur zum nächsten Bild | ~0,8 % |
 | Bild (PNG, JPEG, …) | WIC, einmal gezeichnet | ~0,2 % |
 | Windmühle | Rust-Kern, OpenGL | ~5 % |
 
 Videos laufen immer ohne Ton und pausieren, solange der Desktop verdeckt ist. „Füllen“
-schneidet Ränder ab, „Einpassen“ zeigt das ganze Bild mit schwarzen Balken. HEVC/H.265-Videos
-brauchen die HEVC-Erweiterung von Windows; ohne sie zeigt die Engine stattdessen die Windmühle
-und nennt den Grund im Tooltip.
+schneidet Ränder ab, „Einpassen“ zeigt das ganze Bild mit schwarzen Balken. Kann eine Datei
+nicht abgespielt werden, zeigt die Engine die Windmühle und nennt den Grund im Tooltip.
+
+**HEVC ohne Windows-Erweiterung:** Windows spielt H.265 nur mit der „HEVC Video Extension“ aus
+dem Store, die es kostenlos nicht überall gibt. Deshalb hat die Engine einen eigenen Weg wie
+Chrome: `mp4.rs` liest den Container, der H.265-Parser aus
+[cros-codecs](https://github.com/chromeos/cros-codecs) (ChromeOS, BSD-3-Clause, ohne seine
+Linux-Backends nur mit `log` als Abhängigkeit) liest Parameter-Sets und Slice-Header und
+rechnet die Bildreihenfolge, `dxva.rs` führt den Referenzbildpuffer (H.265 8.3.2) und gibt jedes
+Bild im DXVA-Kurzformat an den Hardware-Decoder. Der Video-Prozessor der GPU skaliert und
+wandelt direkt in die Swapchain; kein Bild geht über die CPU. Alle 40 Wallpaper-Alive-Wallpapers
+auf dem Testrechner laufen.
 
 ### Selbst bauen
 
