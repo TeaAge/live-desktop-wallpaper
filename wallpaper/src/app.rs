@@ -25,7 +25,7 @@ use crate::scenes::windmill::MANUAL_FADE;
 use crate::settings::{self, minutes, number, Settings, FPS_CHOICES, GLOW_CHOICES, POINT_CHOICES, RESEED_CHOICES, SPEED_CHOICES, STYLE_CYCLE_CHOICES, TRAIL_CHOICES};
 use crate::sound::{Loopback, SessionWatch, SoundOut, Spectrum};
 use crate::update::{self, UpdateInfo};
-use crate::vblank::VBlankPacer;
+use crate::vblank::{VBlankClock, VBlankPacer};
 use crate::win32::*;
 
 const SURFACE_CLASS: &str = "WindmillWallpaperSurface";
@@ -286,6 +286,11 @@ struct Screen {
     folder: Vec<String>,
     folder_pos: usize,
     folder_next: Option<Instant>,
+    /// The vertical blanks of this screen's monitor, for videos (see `lock_video`).
+    clock: Option<VBlankClock>,
+    clock_tried: bool,
+    /// Statistics: where between two blanks of the monitor video frames were sent (tenths).
+    phases: [u32; 10],
 }
 
 impl Screen {
@@ -310,6 +315,9 @@ impl Screen {
             folder: Vec::new(),
             folder_pos: 0,
             folder_next: None,
+            clock: None,
+            clock_tried: false,
+            phases: [0; 10],
         }
     }
 
@@ -1735,6 +1743,16 @@ impl App {
                         self.counts[2] as f64 / secs,
                         self.counts[3] as f64 / secs
                     ));
+                    let mut takt = String::new();
+                    for (i, sc) in self.screens.iter_mut().enumerate() {
+                        if sc.phases.iter().sum::<u32>() > 0 {
+                            takt.push_str(&format!(" | M{}: {:?}", i + 1, sc.phases));
+                        }
+                        sc.phases = [0; 10];
+                    }
+                    if !takt.is_empty() {
+                        log(&format!("Statistik: Videobilder nach Zehnteln zwischen zwei Bildaufbauten{takt}"));
+                    }
                     self.counts = [0; 4];
                     *start = Instant::now();
                     *frames = 0;
@@ -2178,6 +2196,7 @@ impl App {
             if !self.wallpaper {
                 self.track_window_size(i);
             }
+            self.lock_video(i);
             let pace = self.screens[i].scene.as_ref().map_or(Pace::Idle, |sc| sc.pace());
             let s = &self.screens[i];
             let force = s.redraw || s.fade.is_some();
@@ -2262,6 +2281,14 @@ impl App {
                         lost = true;
                     }
                 }
+                if self.stats.is_some() {
+                    // Where between two blanks of this monitor the frame went out.
+                    if let Some((blank, period)) = s.clock.as_ref().and_then(|c| c.sample()) {
+                        let since = Instant::now().saturating_duration_since(blank).as_secs_f64();
+                        let tenth = ((since / period.as_secs_f64()).rem_euclid(1.0) * 10.0) as usize;
+                        s.phases[tenth.min(9)] += 1;
+                    }
+                }
             }
             s.last_frame = now;
             s.redraw = false;
@@ -2276,6 +2303,29 @@ impl App {
                 Err(e) => log(&format!("Bildschirmfoto fehlgeschlagen: {e}")),
             }
             self.quit = true;
+        }
+    }
+
+    /// A video on one monitor whose refresh is a multiple of its frame rate (30 fps on 60 Hz)
+    /// follows that monitor's vertical blanks, so every frame stays equally long.
+    fn lock_video(&mut self, i: usize) {
+        let s = &mut self.screens[i];
+        let Some(fps) = s.scene.as_ref().and_then(|sc| sc.frame_rate()) else { return };
+        if s.monitors.len() != 1 {
+            return;
+        }
+        if s.clock.is_none() && !s.clock_tried {
+            s.clock_tried = true;
+            let device = desktop::monitors().into_iter().find(|m| m.rect == s.monitors[0]).map(|m| m.device);
+            s.clock = device.and_then(|d| VBlankClock::new(&d));
+        }
+        let Some((blank, period)) = s.clock.as_ref().and_then(|c| c.sample()) else { return };
+        let ratio = 1.0 / period.as_secs_f64() / fps;
+        if ratio < 0.97 || (ratio - ratio.round()).abs() > 0.03 || std::env::var_os("WINDMILL_KEIN_TAKTFANG").is_some() {
+            return;
+        }
+        if let Some(scene) = s.scene.as_mut() {
+            scene.lock_phase(blank, period, i);
         }
     }
 

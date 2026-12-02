@@ -67,6 +67,14 @@ pub trait Scene {
     fn own_window(&self) -> bool {
         false
     }
+    /// Frames per second of a video (whose frames come by its own clock), else None.
+    fn frame_rate(&self) -> Option<f64> {
+        None
+    }
+    /// Nudge the video clock so frames fall just after the vertical blanks of the monitor
+    /// (`vblank` the last one, `period` between two). `owner` names the monitor: a video on two
+    /// monitors follows only the first that asks.
+    fn lock_phase(&mut self, _vblank: std::time::Instant, _period: std::time::Duration, _owner: usize) {}
     /// The GPU device was replaced: recreate what lived on the old one. Err = make the scene
     /// anew from its value.
     fn gpu_changed(&mut self, _gpu: &Rc<Gpu>) -> Result<(), String> {

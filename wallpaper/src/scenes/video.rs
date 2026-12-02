@@ -72,6 +72,14 @@ impl Scene for VideoScene {
         p.pace()
     }
 
+    fn frame_rate(&self) -> Option<f64> {
+        self.player.borrow().frame_rate()
+    }
+
+    fn lock_phase(&mut self, vblank: std::time::Instant, period: std::time::Duration, owner: usize) {
+        self.player.borrow_mut().lock_phase(vblank, period, owner);
+    }
+
     fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String> {
         let mut p = self.player.borrow_mut();
         if let Some(e) = p.take_error() {

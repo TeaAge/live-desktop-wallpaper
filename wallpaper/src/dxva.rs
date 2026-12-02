@@ -311,6 +311,9 @@ pub struct DxvaPlayer {
     started: Instant,
     paused_at: Option<Instant>,
     loop_base: i64,
+    /// For each sample (decode order): the earliest presentation time from it to the end.
+    /// Frames come out of the decoder in another order than they are shown (B-frames).
+    earliest_from: Vec<i64>,
     pub frames: u64,
     pub description: String,
 }
@@ -481,9 +484,16 @@ impl DxvaPlayer {
             started: Instant::now(),
             paused_at: None,
             loop_base: 0,
+            earliest_from: Vec::new(),
             frames: 0,
             description: String::new(),
         };
+        let mut earliest = i64::MAX;
+        player.earliest_from = player.track.samples.iter().rev().map(|s| {
+            earliest = earliest.min(s.pts);
+            earliest
+        }).collect();
+        player.earliest_from.reverse();
         let secs = player.track.duration as f64 / player.track.timescale as f64;
         player.description = format!(
             "eigener Decoder auf der GPU ({label}, {}x{}, {:.1} fps, {:.1} s, {} Puffer)",
@@ -574,14 +584,21 @@ impl DxvaPlayer {
         }
     }
 
-    /// When the next decoded frame is due (None: nothing decoded ahead, look again soon).
+    /// When the next decoded frame is due (None: nothing decoded ahead, look again soon). A
+    /// frame that is due already counts too: waking right on time, the clock has just passed
+    /// it, and looking only ahead would skip every other frame.
     pub fn next_due(&self) -> Option<Instant> {
         if self.paused_at.is_some() {
             return None;
         }
-        let now = self.now();
-        let next = self.slots.iter().filter_map(|s| s.pending).filter(|&p| p > now).min()?;
+        let next = self.slots.iter().filter_map(|s| s.pending).min()?;
         Some(self.started + Duration::from_secs_f64(next as f64 / self.track.timescale as f64))
+    }
+
+    /// Frames per second (samples over the length).
+    pub fn frame_rate(&self) -> f64 {
+        let secs = self.track.duration as f64 / self.track.timescale as f64;
+        self.track.samples.len() as f64 / secs.max(0.001)
     }
 
     /// Seconds played (counting loops) and the length of one loop.
@@ -624,9 +641,11 @@ impl DxvaPlayer {
             }
         };
         let now = self.now();
-        // Decode ahead until a frame for the future exists (B-frames come out of order).
+        // Decode ahead until the next frame to show is there. That is not simply the first
+        // future frame out of the decoder: with B-frames a later picture (P) comes out before
+        // the ones shown in between, and stopping there would show only every third or fourth.
         let mut decoded = 0;
-        while decoded < 12 && !self.slots.iter().any(|s| s.pending.is_some_and(|p| p > now)) {
+        while decoded < 12 && !self.next_frame_ready(now) {
             if !self.slots.iter().any(Slot::free) {
                 break;
             }
@@ -671,6 +690,17 @@ impl DxvaPlayer {
         check(vcall!(self.video_context, 53, fn(*mut c_void, *mut c_void, u32, u32, *const VpStream) -> i32, self.procs[pi].vp.0, out.0, 0, 1, &stream), "VideoProcessorBlt")?;
         self.frames += due.is_some() as u64;
         Ok(true)
+    }
+
+    /// Whether the next frame to show after `now` is decoded: a future frame that comes before
+    /// everything not decoded yet.
+    fn next_frame_ready(&self, now: i64) -> bool {
+        let Some(next) = self.slots.iter().filter_map(|s| s.pending).filter(|&p| p > now).min() else { return false };
+        let undecoded = match self.earliest_from.get(self.next_sample) {
+            Some(&p) => self.loop_base + p,
+            None => self.loop_base + self.track.duration + self.earliest_from.first().copied().unwrap_or(0),
+        };
+        next <= undecoded
     }
 
     /// Decode the next sample (one picture). At the end, start over for the next loop.

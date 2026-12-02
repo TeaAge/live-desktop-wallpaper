@@ -168,6 +168,8 @@ pub struct VideoPlayer {
     pub frames: u64,
     /// Monitors that show this player and can be seen (it plays while there is one).
     pub viewers: u32,
+    /// The monitor whose vertical blanks the clock follows (see `lock_phase`).
+    phase_owner: Option<usize>,
     pub description: String,
 }
 
@@ -186,6 +188,7 @@ impl VideoPlayer {
         }));
         let mut player = VideoPlayer {
             own: None,
+            phase_owner: None,
             own_error: None,
             audio: None,
             engine: Com::null(),
@@ -303,6 +306,35 @@ impl VideoPlayer {
             }
             format!("{what} (0x{:08X})", hr as u32)
         })
+    }
+
+    /// Frames per second, for our own decoder (the Media Engine keeps its own time).
+    pub fn frame_rate(&self) -> Option<f64> {
+        self.own.as_ref().map(|h| h.frame_rate()).filter(|&f| f > 1.0)
+    }
+
+    /// Keep the next frame due a fifth of a blank after a vertical blank of the monitor: it is
+    /// sent at once and shown at the following blank, every time, far from the edge where
+    /// small delays would decide between one blank and the next. Moves the clock by at most
+    /// a millisecond at a time, so nobody sees it; it also follows a display that runs a
+    /// little slow (59.94 Hz) or fast.
+    pub fn lock_phase(&mut self, vblank: std::time::Instant, period: std::time::Duration, owner: usize) {
+        if *self.phase_owner.get_or_insert(owner) != owner {
+            return;
+        }
+        let Some(h) = self.own.as_mut() else { return };
+        let Some(due) = h.next_due() else { return };
+        let p = period.as_secs_f64();
+        if p <= 0.0 {
+            return;
+        }
+        let since = if due >= vblank { due.duration_since(vblank).as_secs_f64() } else { -vblank.duration_since(due).as_secs_f64() };
+        let mut error = (since / p).rem_euclid(1.0) - 0.2;
+        if error > 0.5 {
+            error -= 1.0;
+        }
+        // Positive: due too late after the blank, so the picture moves ahead a little.
+        h.shift_clock((error * p * 0.25).clamp(-0.001, 0.001));
     }
 
     /// Draw the current video frame into `target` if there is a new one (or always with
