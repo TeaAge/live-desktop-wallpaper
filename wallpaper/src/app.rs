@@ -778,7 +778,8 @@ impl App {
             return if hwnd == 0 { Err("Fenster konnte nicht erstellt werden".into()) } else { Ok((hwnd, 0)) };
         }
         let host = desktop::find_host().ok_or("Der Desktop (Progman) wurde nicht gefunden")?;
-        let hwnd = CreateWindowExW(0, wide(SURFACE_CLASS).as_ptr(), wide("Windmühle").as_ptr(), WS_POPUP, rect.left, rect.top, rect.width(), rect.height(), 0, 0, self.hinst, std::ptr::null_mut());
+        // Never activated: starting or restarting must not take the focus (e.g. from a game).
+        let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, wide(SURFACE_CLASS).as_ptr(), wide("Windmühle").as_ptr(), WS_POPUP, rect.left, rect.top, rect.width(), rect.height(), 0, 0, self.hinst, std::ptr::null_mut());
         if hwnd == 0 {
             return Err("Fenster konnte nicht erstellt werden".into());
         }

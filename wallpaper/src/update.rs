@@ -45,13 +45,16 @@ pub fn check_in_background(hwnd: HWND, slot: Arc<Mutex<Option<UpdateInfo>>>) {
 
 /// The latest release if it is newer than this version.
 pub fn check() -> Result<Option<UpdateInfo>, String> {
+    let info = latest()?;
+    Ok(newer(&info.version, install::VERSION).then_some(info))
+}
+
+/// The latest release on GitHub.
+fn latest() -> Result<UpdateInfo, String> {
     let body = http_get(API_HOST, API_PATH)?;
     let text = String::from_utf8_lossy(&body);
     let tag = json_top_string(&text, "tag_name").ok_or("keine Version in der Antwort")?;
     let version = tag.trim_start_matches(['v', 'V']).to_string();
-    if !newer(&version, install::VERSION) {
-        return Ok(None);
-    }
     // The asset's download URL (inside the "assets" array).
     let url = text
         .match_indices("\"browser_download_url\"")
@@ -62,7 +65,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
         .find(|u| u.ends_with(ASSET))
         .ok_or("keine Windmuehle.exe im Release")?;
     let notes = json_top_string(&text, "body").unwrap_or_default();
-    Ok(Some(UpdateInfo { version, url, sha256: find_sha256(&notes) }))
+    Ok(UpdateInfo { version, url, sha256: find_sha256(&notes) })
 }
 
 /// `1.10.0` > `1.9.3`.
@@ -236,6 +239,26 @@ mod tests {
         assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         let long = vec![b'a'; 1000];
         assert_eq!(hex(&sha256(&long)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+    }
+
+    /// Asks the real GitHub API (run with `--ignored`).
+    #[test]
+    #[ignore]
+    fn live_latest_release() {
+        let info = latest().expect("GitHub");
+        assert!(info.url.ends_with("/Windmuehle.exe"), "{}", info.url);
+        assert!(info.sha256.as_ref().is_some_and(|h| h.len() == 64), "{:?}", info.sha256);
+        println!("{info:?}");
+    }
+
+    /// Downloads the latest exe (redirect to GitHub's file host) and checks its SHA-256.
+    #[test]
+    #[ignore]
+    fn live_download_matches_checksum() {
+        let info = latest().expect("GitHub");
+        let (host, path) = split_url(&info.url).unwrap();
+        let data = http_get(&host, &path).expect("download");
+        assert_eq!(Some(hex(&sha256(&data))), info.sha256);
     }
 
     #[test]

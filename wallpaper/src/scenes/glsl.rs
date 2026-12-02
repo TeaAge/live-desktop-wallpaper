@@ -158,7 +158,7 @@ impl GlslScene {
                 hIconSm: 0,
             };
             RegisterClassExW(&wc);
-            let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, area.w as i32, area.h as i32, area.hwnd, 0, hinst, std::ptr::null_mut());
+            let hwnd = CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, area.w as i32, area.h as i32, area.hwnd, 0, hinst, std::ptr::null_mut());
             if hwnd == 0 {
                 return Err("Fenster für den Shader fehlt".into());
             }
@@ -336,6 +336,31 @@ impl Drop for GlslScene {
             wglDeleteContext(self.glrc);
             ReleaseDC(self.hwnd, self.hdc);
             DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The example GLSL shader compiles and links (hidden window, never shown or activated).
+    #[test]
+    #[ignore]
+    fn example_glsl_compiles() {
+        unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let parent = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 64, 64, 0, 0, hinst, std::ptr::null_mut());
+            assert!(parent != 0);
+            let dir = std::env::temp_dir().join(format!("windmill-glsl-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("wellen.glsl");
+            std::fs::write(&file, crate::library::EXAMPLE_GLSL).unwrap();
+            let r = GlslScene::new(Area { w: 64, h: 64, scale: 1.0, hwnd: parent }, &file, "Wellen");
+            let _ = std::fs::remove_dir_all(&dir);
+            let scene = r.expect("GLSL");
+            drop(scene);
+            DestroyWindow(parent);
         }
     }
 }

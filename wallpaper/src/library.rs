@@ -92,10 +92,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn windmill() -> Self {
-        Self::builtin(&BUILTINS[0])
-    }
-
     fn builtin(b: &(&str, &str, &str)) -> Self {
         Entry { title: tr(b.1, b.2).to_string(), kind: Kind::Simulation, source: "eingebaut", value: b.0.to_string(), preview: None }
     }
@@ -347,7 +343,7 @@ fn ensure_examples(dir: &Path) {
     let _ = std::fs::write(dir.join("Beispiel Ringe.hlsl"), EXAMPLE_HLSL);
 }
 
-const EXAMPLE_GLSL: &str = "// Shadertoy-kompatibel: mainImage, iTime, iResolution, iMouse, iChannel0 (Ton).\n\
+pub const EXAMPLE_GLSL: &str = "// Shadertoy-kompatibel: mainImage, iTime, iResolution, iMouse, iChannel0 (Ton).\n\
 // Shadertoy compatible: mainImage, iTime, iResolution, iMouse, iChannel0 (audio).\n\
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n\
     vec2 uv = fragCoord / iResolution.xy;\n\
@@ -358,7 +354,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n\
     fragColor = vec4(col, 1.0);\n\
 }\n";
 
-const EXAMPLE_HLSL: &str = "// float4 mainImage(float2 fragCoord) mit iTime, iResolution, iMouse, iAudio[8] (32 Bänder).\n\
+pub const EXAMPLE_HLSL: &str = "// float4 mainImage(float2 fragCoord) mit iTime, iResolution, iMouse, iAudio[8] (32 Bänder).\n\
 // float4 mainImage(float2 fragCoord) with iTime, iResolution, iMouse, iAudio[8] (32 bands).\n\
 float4 mainImage(float2 fragCoord) {\n\
     float2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;\n\

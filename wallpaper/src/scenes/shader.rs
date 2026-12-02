@@ -367,3 +367,34 @@ mod tests {
         assert!(el.to_degrees() < -10.0);
     }
 }
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+    use crate::scene::Ctx;
+
+    /// The example HLSL shader compiles and draws something (off-screen, needs a GPU).
+    #[test]
+    #[ignore]
+    fn example_hlsl_renders() {
+        unsafe { crate::win32::CoInitializeEx(std::ptr::null_mut(), 0) };
+        let gpu = Rc::new(unsafe { Gpu::new() }.expect("gpu"));
+        let dir = std::env::temp_dir().join(format!("windmill-hlsl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ringe.hlsl");
+        std::fs::write(&file, crate::library::EXAMPLE_HLSL).unwrap();
+        let mut s = ShaderScene::from_file(&gpu, &file, "Ringe").expect("compile");
+        let target = gpu.texture(320, 180, crate::gpu::FMT_BGRA8, None, true).unwrap();
+        for _ in 0..3 {
+            let mut ctx = Ctx { gpu: &gpu, target: target.target(), now: Instant::now(), scale: 1.0, mouse: None, audio: None, sound: None, force: true };
+            s.render(&mut ctx).unwrap();
+        }
+        let px = gpu.read_bgra(&target.target()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(px.chunks_exact(4).any(|p| p[0] > 20 || p[1] > 20 || p[2] > 20), "all black");
+        // Every built-in shader compiles too.
+        for name in ["mandelbrot", "himmel", "polarlicht", "plasma"] {
+            ShaderScene::builtin(&gpu, name, &crate::settings::Settings::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}

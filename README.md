@@ -1,10 +1,21 @@
-# Windmühle – Wallpaper Engine für Windows
+# Windmühle – Wallpaper-Engine für Windows
 
-Ein natives Live-Hintergrundbild für Windows, geschrieben in Rust: Es zeichnet hinter die
-Desktop-Symbole, ohne Ton und ohne Browser. Einzige Fremdbibliothek ist der H.265-Parser aus
-cros-codecs. Es zeigt Simulationen
-(zuerst die Windmühle aus der IMO 2011, Aufgabe 2), Videos, Bilder und GIFs. Wallpapers
-aus Wallpaper Alive werden automatisch gefunden und abgespielt.
+Eine kleine, sehr sparsame Wallpaper-Engine für Windows, geschrieben in Rust. Sie zeichnet
+hinter die Desktop-Symbole, auf jedem Monitor:
+
+- **Simulationen**: die Windmühle aus der IMO 2011 (Aufgabe 2), Spiel des Lebens,
+  Vogelschwarm, Reaktion und Diffusion, Doppelpendel, Lorenz-Attraktor, Fourier-Epizykel,
+  Sonnensystem in Echtzeit, Mandelbrot-Zoom, Himmel nach Tageszeit, Polarlicht, Plasma und ein
+  Klangspektrum, das auf den Ton des PCs reagiert.
+- **Shader**: eigene HLSL-Dateien und Shadertoy-GLSL (`mainImage`, `iTime`, `iMouse`, Ton
+  als `iChannel0`).
+- **Videos**: eigener Decoder für H.264 und HEVC direkt auf der Grafikkarte (ohne
+  Windows-Erweiterung), alles andere über Media Foundation, auf Wunsch mit Ton.
+- **Bilder und GIFs**.
+
+Gefunden werden die Wallpapers aus **Wallpaper Alive**, die Video-Wallpapers aus **Wallpaper
+Engine**, die Bibliothek von **Lively Wallpaper** und eigene Ordner. Fremdbibliothek ist nur
+der Video-Parser aus [cros-codecs](https://github.com/chromeos/cros-codecs) (BSD-3-Clause).
 
 Dieser Branch enthält nur die Wallpaper-Engine (`core/` und `wallpaper/`). Die
 Browser-Debug-Ansicht, die C-Schnittstelle und die alte Maschinencode-Version liegen auf
@@ -15,18 +26,24 @@ Browser-Debug-Ansicht, die C-Schnittstelle und die alte Maschinencode-Version li
 „Starten“.
 
 ```
-core/       windmill-core       reines Rust: Simulation, Stile (keine Abhängigkeiten, kein unsafe)
-wallpaper/  windmill-wallpaper  das Programm: Hintergrund-Fenster, Szenen, Launcher, Installation
-            app.rs        Hintergrund-Ebene, Bildtakt, Tray-Menü, Szenenwechsel
-            video.rs      Videos: Media Foundation + D3D11 (Hardware-Dekodierung)
-            dxva.rs       eigener HEVC-Decoder auf der GPU (D3D11/DXVA)
-            mp4.rs        MP4-Leser für HEVC-Spuren
-            picture.rs    Bilder und GIFs: WIC
-            render.rs     OpenGL-Zeichnen (Windmühle, Bilder)
-            library.rs    Hintergründe finden (Wallpaper Alive über Steam, eigene Dateien)
-            launcher.rs   Einstellungsfenster
+core/       windmill-core       reines Rust: Windmühlen-Simulation, Stile, Klänge (kein unsafe)
+wallpaper/  windmill-wallpaper  das Programm
+            app.rs        Monitore, Bildtakt, Pausenregeln, Ton-Bedingungen, Playlist, Tray-Menü
+            gpu.rs        ein D3D11-Gerät für alles: Dreiecke, Shader, Swapchains
+            scene.rs      Szenen-Schnittstelle, Bibliothekswert → Szene
+            scenes/       windmill, sims (Leben, Schwarm, Pendel, …), reaction, shader (HLSL),
+                          glsl (Shadertoy, OpenGL), picture, video
+            dxva.rs       eigener H.264- und HEVC-Decoder auf der GPU (D3D11/DXVA)
+            video.rs      Videos: eigener Decoder oder Media Foundation
+            mp4.rs        MP4-Leser (avcC/hvcC, Sample-Tabellen)
+            sound.rs      Mischer (WASAPI), Videoton, „anderes Programm spielt Ton“, Loopback-Spektrum
+            desktop.rs    Hintergrund-Ebene (auch Windows 11 24H2), Monitore, Verdeckt-Erkennung
+            library.rs    Hintergründe finden (Wallpaper Alive, Wallpaper Engine, Lively, Ordner)
+            launcher.rs   Einstellungsfenster mit Vorschaubildern, thumbs.rs macht sie
+            update.rs     Update-Prüfung (abschaltbar, SHA-256-geprüft)
             install.rs    Einrichten, Autostart, Deinstallieren
-            progress.rs   Fortschrittsanzeige der Windmühle
+packaging/  winget-Manifeste, Anleitung zum Signieren
+docs/       Bilder, ZUKUNFT-KATZE.md (Plan für eine interaktive Desktop-Katze)
 ```
 
 ## Die Windmühle
@@ -73,62 +90,131 @@ Startlinien:
 2. Doppelklicken. Windows zeigt bei neuen, unsignierten Programmen vielleicht „Der Computer
    wurde durch Windows geschützt“: auf „Weitere Informationen“ und dann „Trotzdem ausführen“
    klicken.
-3. Im Fenster „Windmühle – Einstellungen“ auf **Starten** klicken. Fertig.
+3. Links einen Hintergrund wählen und auf **Starten** klicken. Fertig.
 
-Voraussetzung: Windows 10 (64 Bit) und eine Grafikkarte mit OpenGL-Treiber. Getestet ist es
-auf Windows 10 mit einer NVIDIA-Karte; Windows 11 ist noch ungetestet.
+Voraussetzung: Windows 10 oder 11 (64 Bit) mit Direct3D 11. Getestet ist es auf Windows 10 mit
+einer NVIDIA-Karte und zwei Monitoren. Windows 11 (auch 24H2) und andere Grafikkarten sind
+noch ungetestet.
 
 „Starten“ kopiert das Programm nach `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen Eintrag im
-Startmenü an, startet die Windmühle mit Windows (abschaltbar) und startet sie sofort. Die
-heruntergeladene Datei kann danach gelöscht werden.
+Startmenü an, startet die Windmühle mit Windows (abschaltbar) und startet sie sofort. Eine
+Datei, die man auf die exe zieht, wird sofort zum Hintergrund.
 
 ![Einstellungsfenster](docs/launcher.png)
 
-Das Einstellungsfenster öffnet sich über das Startmenü („Windmühle“), über „Einstellungen …“
-im Menü des Windmühlen-Symbols unten rechts in der Taskleiste oder durch einen Doppelklick auf
-die exe. „Übernehmen“ ändert das laufende Hintergrundbild sofort, ohne Neustart; der
-Fortschritt bleibt erhalten. Die Standardwerte: Stil Klassik, 24 Punkte, 10 °/s im
-Uhrzeigersinn, ausgewogene Startlinie, Spur 1,5 s, Leuchtkraft 100 %, 60 Bilder/s, alle 15
-Minuten neue Punkte, Fortschritt an, Ruhen bei Vollbild-Fenstern, mit Windows starten.
+Das Einstellungsfenster zeigt links jeden Hintergrund als Vorschaubild. Simulationen werden
+dafür kurz echt gerendert, Videos zeigen das Vorschaubild ihrer Quelle oder Windows'
+Miniaturbild. Ein **Haken** nimmt einen Hintergrund in die Playlist auf. Dateien und Ordner
+kann man ins Fenster ziehen. Rechts liegen vier Reiter:
 
-Das Menü am Symbol in der Taskleiste hat dieselben Einstellungen, dazu Pause, „Neue Punkte
-jetzt“ und Beenden.
+- **Windmühle**: Stil, Punkte, Tempo, Richtung, Startlinie, Spur, Leuchtkraft, Bildrate,
+  automatische Wechsel, Fortschritt.
+- **Ton**: an/aus, Lautstärke, Klang der Windmühle und wann Ton erlaubt ist (siehe unten).
+- **Wechsel**: Playlist-Intervall, Zufall, Überblenden, Zeitplan (z. B. ab 7 Uhr die
+  Windmühle, ab 20 Uhr ein Nachtvideo), eigene Ordner.
+- **System**: Monitore (überall dasselbe, jeder sein eigenes, über alle gespannt),
+  Anpassung, Akkubetrieb, Ruhen bei verdecktem Desktop, Fernzugriff und bestimmten
+  Programmen, Standbilder an Windows übergeben, Maus, Tastenkürzel, Sprache (Deutsch/
+  Englisch), Update-Prüfung, Autostart.
+
+„Übernehmen“ ändert das laufende Hintergrundbild sofort, ohne Neustart. Das Menü am Symbol in
+der Taskleiste hat die wichtigsten Einstellungen, dazu Pause, nächster Hintergrund, Ton und
+Beenden.
+
+**Tastenkürzel** (abschaltbar): Strg+Alt+P Pause, Strg+Alt+N nächster Hintergrund,
+Strg+Alt+M Ton an/aus. Ist ein Kürzel schon vergeben, steht das im Protokoll.
 
 **Entfernen:** In den Windows-Einstellungen unter „Apps & Features“ → „Windmühle“ →
-Deinstallieren, oder im Einstellungsfenster „Deinstallieren …“. Das beendet das
-Hintergrundbild und löscht Programm, Autostart, Startmenü-Eintrag und Einstellungen.
+Deinstallieren, oder im Einstellungsfenster „Deinstallieren …“.
 
-### Hintergründe: Simulation, Videos, Bilder, GIFs
+### Was es zeigen kann
 
-Unter „Hintergrund“ (Einstellungsfenster und Tray-Menü) steht neben der Windmühle alles, was
-die Engine findet:
+| Art | Weg |
+|---|---|
+| Windmühle und andere Simulationen | Rust, gezeichnet als Dreiecke mit einem Upload pro Bild |
+| Reaktion und Diffusion | Gray-Scott auf der GPU (zwei Float-Texturen im Wechsel) |
+| Mandelbrot, Himmel, Polarlicht, Plasma, eigene `.hlsl` | Pixel-Shader auf D3D11; weiche Shader in halber Auflösung |
+| Shadertoy-GLSL (`.glsl`, `.frag`) | OpenGL 3.3, nur solange so ein Shader läuft |
+| Video H.264 und HEVC (MP4) | eigener Decoder: Hardware-Decoder der GPU direkt über D3D11/DXVA, Bild bleibt auf der GPU |
+| Video WebM/VP9, AV1, MKV, … | Media Foundation (VP9/AV1 brauchen die kostenlosen Windows-Erweiterungen) |
+| GIF | jedes Einzelbild einmal als Textur, ein Zeitgeber weckt nur zum nächsten Bild |
+| Bild | einmal gezeichnet, danach läuft nichts; auf Wunsch übernimmt Windows selbst |
 
-- **Wallpaper Alive**: Die Wallpapers aus dem Steam Workshop werden automatisch gefunden
-  (Steam-Bibliotheken aus `libraryfolders.vdf`, Ordner `workshop/content/2003310`, Titel aus
-  `info.json`). Sie werden dort abgespielt, wo sie liegen, nichts wird kopiert.
-- **Andere Datei …**: jedes Video, Bild oder GIF auf dem Rechner.
+Eigene Shader liegen in `%APPDATA%\Windmill\shader` (beim ersten Start mit zwei Beispielen)
+oder irgendwo, über „Andere Datei …“. HLSL-Shader schreiben
+`float4 mainImage(float2 fragCoord)` und haben `iTime`, `iResolution`, `iMouse`, `iDate`,
+`iFrame`, `iAudio[8]` (32 Frequenzbänder) und `iChannel0`. GLSL-Shader sind Shadertoy-Code,
+wie er ist.
 
-| Art | Weg | Gemessen bei 2560×1440 (CPU eines Kerns) |
+**Mehrere Monitore**: Jeder Monitor hat sein eigenes Fenster. Zeigen zwei Monitore dasselbe
+Video oder GIF, teilen sie sich Decoder und Texturen. Nur die Skalierung läuft pro Monitor.
+Verdeckt ein Vollbildspiel einen Monitor, ruht nur dieser.
+
+**Wechsel**: Playlist, Zeitplan und Ordner-Diashows blenden weich über (einstellbar).
+
+### Ton
+
+Aus als Standard. Eingeschaltet spielen Videos mit Tonspur ihren Ton, und die Windmühle
+spielt bei jedem Treffer eine Note (Zupfen, Glocke, Marimba oder Klick, pentatonisch). Ton ist
+nur zu hören, wenn alle gewählten Bedingungen passen:
+
+- kein Fenster offen (freier Desktop),
+- der Desktop ist im Vordergrund,
+- kein anderes Programm spielt gerade Ton (über die Audio-Sitzungen von Windows).
+
+Bei Vollbild, Sperre, Pause und verdecktem Desktop ist es ohnehin still. Der Ton blendet in
+einer Viertelsekunde ein und aus. Beim eigenen Decoder ist der Ton die Uhr, und das Bild folgt
+ihm. Ohne etwas zu spielen, ist das Audiogerät geschlossen.
+
+### Sparsam
+
+Gemessen auf einer GTX 1080 Ti mit 200-Hz-Monitor, CPU-Anteil eines Kerns. „Zwei Monitore“
+heißt 2560×1440 und 1920×1080 gleichzeitig:
+
+| Hintergrund | 1.1 | 1.2 |
 |---|---|---|
-| Video (MP4/H.264, WebM/VP9, …) | Media Foundation, Hardware-Dekodierung über D3D11, Bild bleibt auf der GPU bis in die Swapchain | 1080p ~2 %, 4K60 ~9–14 % |
-| Video HEVC/H.265 (MP4) | eigener Decoder: der H.265-Hardware-Decoder der Grafikkarte direkt über D3D11/DXVA, ohne Windows-Erweiterung | 4K30 ~6 % |
-| GIF | WIC dekodiert einmal, jedes Einzelbild liegt als Textur auf der GPU, ein hochauflösender Timer weckt nur zum nächsten Bild | ~0,8 % |
-| Bild (PNG, JPEG, …) | WIC, einmal gezeichnet | ~0,2 % |
-| Windmühle | Rust-Kern, OpenGL | ~5 % |
+| Windmühle (60 Bilder/s) | ~5 %, ein Monitor, 150 MB RAM | 4,9 %, **zwei** Monitore, 62 MB RAM |
+| Video 4K60 H.264 (Fenster 1920×1080) | 33 % (Media Foundation) | **11 %** (eigener Decoder) |
+| Video 4K30 H.264 (Fenster 1920×1080) | 16 % | **11 %** |
+| Video 4K30 HEVC (Fenster 1920×1080) | 17 % | **9 %** |
+| Bild | 0,2 % | **0,0 %** |
+| Spiel des Lebens / Schwarm / Himmel / Mandelbrot (zwei Monitore) | – | 6 % / 6 % / 2 % / 2 % |
+| Verdeckt, gesperrt, Bildschirm aus | 0 % | 0 % |
 
-Videos laufen immer ohne Ton und pausieren, solange der Desktop verdeckt ist. „Füllen“
-schneidet Ränder ab, „Einpassen“ zeigt das ganze Bild mit schwarzen Balken. Kann eine Datei
-nicht abgespielt werden, zeigt die Engine die Windmühle und nennt den Grund im Tooltip.
+Was dafür sorgt:
+- **Ein Grafikgerät**: Alles zeichnet mit D3D11. OpenGL wird nur für GLSL-Shader geladen.
+- **Ein Upload pro Bild**: Alle Dreiecke eines Bildes gehen in einem Stück auf die GPU.
+- **Wartbare Swapchain**: Das Programm rendert erst, wenn das letzte Bild gezeigt ist, und
+  wartet dabei im Kernel, nicht in einer Schleife.
+- **Takt**: Simulationen warten auf jeden n-ten Bildaufbau
+  (`D3DKMTWaitForVerticalBlankEvent`). Videos mit eigenem Decoder wachen genau dann auf, wenn
+  das nächste Bild fällig ist, statt bei jedem Bildaufbau eines 200-Hz-Monitors.
+- **Ruhen**:
+  - wenn ein Fenster den Monitor verdeckt, auch wenn mehrere Fenster ihn zusammen ganz
+    verdecken,
+  - bei Sperrbildschirm und ausgeschaltetem Bildschirm,
+  - bei Remotedesktop (abschaltbar),
+  - wenn ein gewähltes Programm läuft (z. B. `game.exe`),
+  - im Akkubetrieb mit halber Bildrate oder ganz pausiert.
+- **Standbilder an Windows**: Auf Wunsch zeigt Windows selbst das Bild. Beim Wechsel oder
+  Beenden kommt das vorige Windows-Hintergrundbild zurück.
 
-**HEVC ohne Windows-Erweiterung:** Windows spielt H.265 nur mit der „HEVC Video Extension“ aus
-dem Store, die es kostenlos nicht überall gibt. Deshalb hat die Engine einen eigenen Weg wie
-Chrome: `mp4.rs` liest den Container, der H.265-Parser aus
-[cros-codecs](https://github.com/chromeos/cros-codecs) (ChromeOS, BSD-3-Clause, ohne seine
-Linux-Backends nur mit `log` als Abhängigkeit) liest Parameter-Sets und Slice-Header und
-rechnet die Bildreihenfolge, `dxva.rs` führt den Referenzbildpuffer (H.265 8.3.2) und gibt jedes
-Bild im DXVA-Kurzformat an den Hardware-Decoder. Der Video-Prozessor der GPU skaliert und
-wandelt direkt in die Swapchain; kein Bild geht über die CPU. Alle 40 Wallpaper-Alive-Wallpapers
-auf dem Testrechner laufen.
+### Robust
+
+- **Windows 11 24H2**: Dort liegen Symbole und Hintergrund-Ebene beide in `Progman`. Die
+  Engine erkennt das und setzt ihr Fenster dazwischen. Das ist ungetestet, weil hier kein
+  Windows 11 läuft.
+- **Treiber-Reset**: Geht das D3D11-Gerät verloren (Treiber-Update, Standby), baut die Engine
+  Gerät und Swapchains neu auf. Die Windmühle behält ihren Stand.
+- **Explorer-Neustart, Monitore ändern sich**: Die Fenster werden neu angebunden.
+
+### Updates
+
+Im Reiter System lässt sich einschalten, dass die Engine einmal am Tag auf GitHub nach einer
+neuen Version sieht. Dabei wird nur `api.github.com` mit einem allgemeinen User-Agent gefragt.
+Gibt es eine, zeigt das Tray-Symbol einen Hinweis. „Update installieren“ lädt die exe,
+vergleicht ihre SHA-256 mit den Release-Notizen und ersetzt die installierte Version. Die
+Einstellungen bleiben.
 
 ### Selbst bauen
 
@@ -139,21 +225,31 @@ powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1 -Start
 Das baut `dist\windmill-wallpaper.exe` (und dieselbe Datei als `dist\Windmuehle.exe` für
 Releases) und startet sie als Hintergrundbild. Ohne Visual-C++-Build-Tools installiert das
 Skript beim ersten Mal die GNU-Variante von Rust, die ihren eigenen Linker mitbringt (ohne
-Admin-Rechte). Icon, Manifest und Versionsinfo schreibt `wallpaper/build.rs` direkt in die exe,
-ein Resource-Compiler ist nicht nötig. Die Einstellungen liegen in
-`%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll in `wallpaper.log`.
+Admin-Rechte). Die Einstellungen liegen in `%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll
+in `wallpaper.log`.
+
+GitHub Actions baut und testet jeden Push (`.github/workflows/ci.yml`). Ein Tag `v*` baut die
+Release-exe, signiert sie auf Wunsch über SignPath (`packaging/SIGNING.md`) und legt einen
+Release-Entwurf mit Prüfsumme an. Für winget liegen Manifeste in `packaging/winget`.
 
 | Option | Wirkung |
 |---|---|
 | *(keine)* | Einstellungsfenster öffnen |
+| `DATEI` | diese Datei (oder diesen Ordner) als Hintergrund setzen und zeigen |
 | `--hintergrund` | als Hintergrundbild starten (so startet sie der Autostart) |
 | `--deinstallieren` | Windmühle entfernen (nach Rückfrage) |
-| `--szene X` | X zeigen statt des eingestellten Hintergrunds: `windmuehle` oder eine Video-, Bild- oder GIF-Datei (mit `--fenster` zum Testen) |
-| `--fenster` | in einem normalen Fenster statt als Hintergrund (Tasten `1`–`9`, `←` `→`, Leertaste, `R`, `Esc`, Rechtsklick = Menü) |
-| `--beenden` | laufendes Hintergrundbild beenden, das normale Hintergrundbild kommt zurück |
+| `--szene X` | X zeigen: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum` oder eine Datei |
+| `--fenster` | in einem normalen Fenster statt als Hintergrund (Tasten `1`–`9`, `←` `→`, Leertaste, `N`, `R`, `Esc`, Rechtsklick = Menü) |
+| `--beenden` | laufendes Hintergrundbild beenden |
 | `--stil N` | mit Stil N starten |
 | `--screenshot DATEI --frames N --vorlauf S` | S Sekunden vorsimulieren, nach N Bildern als BMP speichern und beenden |
-| `--diagnose` | ins Protokoll schreiben, welche Fenster den Desktop verdecken würden |
+| `--stunden H` | die Windmühle so starten, als liefe sie schon H Stunden |
+| `--diagnose` | Monitore, Hintergrund-Ebene, Grafik und verdeckende Fenster ins Protokoll schreiben |
+
+Für Messungen und Tests: `WINDMILL_STATS=1` schreibt alle 10 s Bildrate und Zeiten ins
+Protokoll, `WINDMILL_INI=datei` nimmt eine andere Einstellungsdatei,
+`WINDMILL_IMMER_ZEICHNEN=1` zeichnet auch hinter Fenstern, `WINDMILL_MEDIA_ENGINE=1` spielt
+Videos über Media Foundation statt über den eigenen Decoder.
 
 ### Fortschritt der Windmühle
 
@@ -207,23 +303,6 @@ Windows-Start (dann wird beim Start die ganze Betriebszeit nachgerechnet), von v
 `--stunden H` startet so, als liefe sie schon H Stunden.
 Hinweis: Mit dem Windows-Schnellstart zählt „ab Windows-Start“ ab dem letzten echten
 Neustart, nicht ab dem letzten Herunterfahren.
-
-So funktioniert es:
-- **Ebene hinter den Symbolen**: Die Nachricht `0x052C` an `Progman` teilt den Desktop in eine
-  `WorkerW`-Ebene für das Hintergrundbild und eine für die Symbole. Das Fenster wird ein Kind
-  der ersten. Nach einem Neustart des Explorers bindet es sich selbst wieder an.
-- **Zeichnen**: `wallpaper/src/mesh.rs` macht aus Simulation und Stil Dreiecke (reines Rust,
-  für andere Grafik-APIs wiederverwendbar), `render.rs` zeichnet sie mit OpenGL 1.1 und 4x
-  MSAA. Alle 9 Stile kommen unverändert aus dem Kern.
-- **Sparsam**: Der Takt wartet in einem Hilfsthread im Kernel auf jeden n-ten Bildaufbau des
-  Monitors (`D3DKMTWaitForVerticalBlankEvent`) statt im Treiber-V-Sync, der bei NVIDIA die CPU
-  belastet. Gemessen auf einer GTX 1080 Ti bei 2560×1440 und 200 Hz (66,7 fps): rund 4 % eines
-  CPU-Kerns statt 9,5 %.
-- **Ruhen**: Verdeckt ein maximiertes oder Vollbild-Fenster den Monitor oder ist der PC
-  gesperrt, zeichnet es nichts (0 % CPU) und läuft danach an derselben Stelle weiter.
-
-Nicht getestet: Neustart des Explorers, Sperrbildschirm, der Autostart-Eintrag und andere
-Grafikkarten als NVIDIA.
 
 ## Tests
 
