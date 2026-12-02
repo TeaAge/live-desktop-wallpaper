@@ -4,6 +4,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg_attr(not(windows), allow(dead_code))]
+mod library;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod mesh;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod progress;
@@ -13,6 +15,8 @@ mod settings;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod com;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod icon;
@@ -21,9 +25,13 @@ mod install;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
+mod picture;
+#[cfg(windows)]
 mod render;
 #[cfg(windows)]
 mod vblank;
+#[cfg(windows)]
+mod video;
 #[cfg(windows)]
 mod win32;
 

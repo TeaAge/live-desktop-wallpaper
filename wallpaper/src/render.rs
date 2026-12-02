@@ -14,6 +14,10 @@ pub struct GlRenderer {
     /// Texture size of `snap` and the part of it the last snapshot covers (uv).
     snap_size: (i32, i32),
     snap_uv: (f32, f32),
+    /// Image wallpaper: one texture per frame (GIFs), their allocated size, the picture size.
+    frames: Vec<u32>,
+    image_tex_size: (i32, i32),
+    image_size: (i32, i32),
     npot: bool,
     pub description: String,
 }
@@ -52,6 +56,9 @@ impl GlRenderer {
             snap: 0,
             snap_size: (0, 0),
             snap_uv: (1.0, 1.0),
+            frames: Vec::new(),
+            image_tex_size: (0, 0),
+            image_size: (0, 0),
             npot: major >= 2,
             description,
         };
@@ -150,6 +157,60 @@ impl GlRenderer {
         }
     }
 
+    /// Upload a picture's frames (premultiplied BGRA, rows top to bottom), each into its own
+    /// texture: animating a GIF then only switches textures, nothing is uploaded per frame.
+    ///
+    /// # Safety
+    /// The context this renderer was created with must be current.
+    pub unsafe fn set_frames(&mut self, w: i32, h: i32, frames: &[Vec<u8>]) {
+        if !self.frames.is_empty() {
+            glDeleteTextures(self.frames.len() as i32, self.frames.as_ptr());
+        }
+        self.frames = vec![0; frames.len()];
+        glGenTextures(frames.len() as i32, self.frames.as_mut_ptr());
+        let pot = |v: i32| (v.max(1) as u32).next_power_of_two() as i32;
+        let (tw, th) = if self.npot { (w, h) } else { (pot(w), pot(h)) };
+        for (id, pixels) in self.frames.iter().zip(frames) {
+            glBindTexture(GL_TEXTURE_2D, *id);
+            Self::params();
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as i32, tw, th, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, std::ptr::null());
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, pixels.as_ptr() as *const c_void);
+        }
+        self.image_tex_size = (tw, th);
+        self.image_size = (w, h);
+    }
+
+    /// Draw the image on black, filling or fitting the `pw`×`ph` window.
+    ///
+    /// # Safety
+    /// The context this renderer was created with must be current.
+    pub unsafe fn render_image(&self, pw: i32, ph: i32, fit: crate::video::Fit, frame: usize) {
+        glViewport(0, 0, pw, ph);
+        glClearColor(0.0, 0.0, 0.0, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        let Some(&texture) = self.frames.get(frame) else { return };
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(0.0, pw as f64, ph as f64, 0.0, -1.0, 1.0);
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        let (iw, ih) = (self.image_size.0 as f32, self.image_size.1 as f32);
+        let (src, dst) = fit.layout(iw, ih, pw as f32, ph as f32);
+        let (su, sv) = (iw / self.image_tex_size.0 as f32, ih / self.image_tex_size.1 as f32);
+        let (u0, v0, u1, v1) = (src[0] * su, src[1] * sv, src[2] * su, src[3] * sv);
+        let c = [255u8; 4];
+        let q = |x: f32, y: f32, u: f32, v: f32| Vertex { x, y, u, v, rgba: c };
+        let quad = [
+            q(dst[0], dst[1], u0, v0),
+            q(dst[2], dst[1], u1, v0),
+            q(dst[2], dst[3], u1, v1),
+            q(dst[0], dst[1], u0, v0),
+            q(dst[2], dst[3], u1, v1),
+            q(dst[0], dst[3], u0, v1),
+        ];
+        self.draw_verts(&quad, texture, Composite::Normal);
+    }
+
     /// Copy the back buffer into the snapshot texture (for crossfades).
     ///
     /// # Safety
@@ -185,6 +246,9 @@ impl Drop for GlRenderer {
         unsafe {
             let ids = [self.white, self.flash, self.snap];
             glDeleteTextures(ids.len() as i32, ids.as_ptr());
+            if !self.frames.is_empty() {
+                glDeleteTextures(self.frames.len() as i32, self.frames.as_ptr());
+            }
         }
     }
 }

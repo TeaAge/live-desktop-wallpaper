@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -14,6 +14,9 @@ use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
 
 use crate::desktop::{self, Cover, CoverCheck};
 use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
+use crate::library::{self, Entry, Kind};
+use crate::picture::{self, Picture};
+use crate::video::{Fit, VideoPlayer};
 use crate::mesh::Painter;
 use crate::render::{write_bmp, GlRenderer};
 use crate::progress::{self, Progress};
@@ -164,6 +167,8 @@ struct Args {
     /// Debug: start as if the wallpaper had already run this many hours (exact fast-forward).
     hours: Option<f64>,
     size: Option<(i32, i32)>,
+    /// Show this instead of the configured wallpaper (`windmuehle` or a media file).
+    scene: Option<String>,
 }
 
 impl Args {
@@ -184,6 +189,7 @@ impl Args {
                     let n: usize = value("--stil")?.parse().map_err(|_| "--stil: Zahl erwartet")?;
                     a.style = Some(n.clamp(1, STYLES.len()) - 1);
                 }
+                "--szene" | "--scene" => a.scene = Some(value("--szene")?),
                 "--stunden" => a.hours = Some(value("--stunden")?.replace(',', ".").parse().map_err(|_| "--stunden: Zahl erwartet")?),
                 "--vorlauf" => a.preroll = value("--vorlauf")?.parse().map_err(|_| "--vorlauf: Sekunden erwartet")?,
                 "--groesse" | "--size" => {
@@ -216,6 +222,8 @@ struct Surface {
     ph: i32,
     swap_interval: Option<SwapInterval>,
     samples: i32,
+    /// Video wallpapers draw with D3D11 instead of OpenGL.
+    video: Option<VideoPlayer>,
 }
 
 fn basic_pfd() -> PIXELFORMATDESCRIPTOR {
@@ -298,10 +306,11 @@ unsafe fn multisample_format(hinst: HINSTANCE, target: HDC) -> Option<(i32, i32)
 }
 
 impl Surface {
-    unsafe fn init_gl(hinst: HINSTANCE, hwnd: HWND, parent: HWND, pw: i32, ph: i32) -> Result<Self, String> {
+    /// `msaa`: smooth edges (the windmill); pictures do not need it.
+    unsafe fn init_gl(hinst: HINSTANCE, hwnd: HWND, parent: HWND, pw: i32, ph: i32, msaa: bool) -> Result<Self, String> {
         let hdc = GetDC(hwnd);
         let pfd = basic_pfd();
-        let (format, samples) = match multisample_format(hinst, hdc) {
+        let (format, samples) = match msaa.then(|| multisample_format(hinst, hdc)).flatten() {
             Some(f) => f,
             None => (ChoosePixelFormat(hdc, &pfd), 0),
         };
@@ -315,15 +324,25 @@ impl Surface {
         let swap_interval =
             wgl_proc(b"wglSwapIntervalEXT\0").map(|f| std::mem::transmute::<*const std::ffi::c_void, SwapInterval>(f));
         let gl = GlRenderer::new();
-        Ok(Self { hwnd, hdc, glrc, gl: Some(gl), parent, pw, ph, swap_interval, samples })
+        Ok(Self { hwnd, hdc, glrc, gl: Some(gl), parent, pw, ph, swap_interval, samples, video: None })
+    }
+
+    unsafe fn init_video(hwnd: HWND, parent: HWND, pw: i32, ph: i32, path: &Path, fit: Fit) -> Result<Self, String> {
+        let video = VideoPlayer::new(hwnd, pw as u32, ph as u32, path, fit)?;
+        Ok(Self { hwnd, hdc: 0, glrc: 0, gl: None, parent, pw, ph, swap_interval: None, samples: 0, video: Some(video) })
     }
 
     unsafe fn destroy(mut self) {
+        drop(self.video.take());
         drop(self.gl.take());
-        wglMakeCurrent(0, 0);
-        wglDeleteContext(self.glrc);
+        if self.glrc != 0 {
+            wglMakeCurrent(0, 0);
+            wglDeleteContext(self.glrc);
+        }
         if IsWindow(self.hwnd) != 0 {
-            ReleaseDC(self.hwnd, self.hdc);
+            if self.hdc != 0 {
+                ReleaseDC(self.hwnd, self.hdc);
+            }
             DestroyWindow(self.hwnd);
         }
     }
@@ -351,6 +370,8 @@ const ID_PROGRESS_RESET: u32 = 521;
 const ID_PROGRESS_FROM_START: u32 = 540;
 const ID_PROGRESS_FROM_BOOT: u32 = 541;
 const ID_SETTINGS: u32 = 604;
+const ID_FIT: u32 = 610;
+const ID_SCENE: u32 = 1000;
 const ID_QUIT: u32 = 699;
 
 struct Menu(HMENU);
@@ -402,6 +423,15 @@ enum Change {
     Reset,
 }
 
+/// What the wallpaper shows.
+#[derive(Clone, Debug, PartialEq)]
+enum Scene {
+    Windmill,
+    Video(PathBuf),
+    /// Image or GIF.
+    Picture(PathBuf),
+}
+
 struct App {
     args: Args,
     wallpaper: bool,
@@ -417,6 +447,17 @@ struct App {
     reattach_at: Option<Instant>,
     sim: Windmill,
     painter: Painter,
+    scene: Scene,
+    scene_title: String,
+    scene_error: Option<String>,
+    picture: Option<Picture>,
+    picture_frame: usize,
+    picture_due: Instant,
+    /// Scenes offered in the tray menu (setting values), by menu position.
+    menu_scenes: Vec<String>,
+    next_catch_up: Instant,
+    /// High-resolution waitable timer for picture frames (0 = not made yet, -1 = unavailable).
+    timer: HANDLE,
     monitor: RECT,
     scale: f32,
     refresh: u32,
@@ -474,7 +515,7 @@ pub fn run() {
         Err(e) => {
             message_box(
                 &format!(
-                    "{e}\n\nOhne Optionen öffnen sich die Einstellungen.\n\nOptionen:\n  --hintergrund        als Hintergrundbild starten\n  --deinstallieren     Windmühle entfernen\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
+                    "{e}\n\nOhne Optionen öffnen sich die Einstellungen.\n\nOptionen:\n  --hintergrund        als Hintergrundbild starten\n  --deinstallieren     Windmühle entfernen\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --szene X            X zeigen: windmuehle oder eine Video-, Bild- oder GIF-Datei\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
                     STYLES.len()
                 ),
                 true,
@@ -613,6 +654,15 @@ impl App {
             reattach_at: None,
             sim,
             painter,
+            scene: Scene::Windmill,
+            scene_title: "Windmühle".into(),
+            scene_error: None,
+            picture: None,
+            picture_frame: 0,
+            picture_due: now,
+            menu_scenes: Vec::new(),
+            next_catch_up: now,
+            timer: 0,
             monitor,
             scale,
             refresh,
@@ -651,6 +701,8 @@ impl App {
             scale,
             refresh
         ));
+        unsafe { CoInitializeEx(std::ptr::null_mut(), 0) }; // COINIT_MULTITHREADED, for media
+        app.load_scene();
         if let Err(e) = app.attach() {
             if !wallpaper {
                 return Err(e);
@@ -683,8 +735,22 @@ impl App {
     // ---- surface lifecycle ---------------------------------------------------------------
 
     fn attach(&mut self) -> Result<(), String> {
-        let surface = unsafe { if self.wallpaper { self.create_wallpaper_surface()? } else { self.create_window_surface()? } };
-        let gl = surface.gl.as_ref().map(|g| g.description.clone()).unwrap_or_default();
+        // Picture pixels are dropped once on the GPU; a new window needs them again.
+        if let (Scene::Picture(path), Some(p)) = (&self.scene, &self.picture) {
+            if p.frames.is_empty() {
+                self.picture = Some(unsafe { picture::load(path) }?);
+            }
+        }
+        let mut surface = unsafe { if self.wallpaper { self.create_wallpaper_surface()? } else { self.create_window_surface()? } };
+        if let (Some(gl), Some(p)) = (surface.gl.as_mut(), self.picture.as_mut()) {
+            unsafe { gl.set_frames(p.width as i32, p.height as i32, &p.frames) };
+            p.frames = Vec::new();
+        }
+        let gl = match (&surface.gl, &surface.video) {
+            (Some(g), _) => g.description.clone(),
+            (_, Some(v)) => v.description.clone(),
+            _ => String::new(),
+        };
         log(&format!(
             "Zeichenfläche {}x{}, Eltern {:#x}, {}x MSAA, {gl}",
             surface.pw, surface.ph, surface.parent, surface.samples
@@ -734,7 +800,7 @@ impl App {
         MapWindowPoints(0, host.parent, pts.as_mut_ptr(), 2);
         let (after, z) = if host.inside_progman { (HWND_BOTTOM, 0) } else { (0, SWP_NOZORDER) };
         SetWindowPos(hwnd, after, pts[0].x, pts[0].y, m.width(), m.height(), z | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-        match Surface::init_gl(self.hinst, hwnd, host.parent, m.width(), m.height()) {
+        match self.init_surface(hwnd, host.parent, m.width(), m.height()) {
             Ok(s) => Ok(s),
             Err(e) => {
                 DestroyWindow(hwnd);
@@ -764,7 +830,20 @@ impl App {
         }
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
-        Surface::init_gl(self.hinst, hwnd, 0, r.width().max(1), r.height().max(1))
+        let s = self.init_surface(hwnd, 0, r.width().max(1), r.height().max(1));
+        if s.is_err() {
+            DestroyWindow(hwnd);
+        }
+        s
+    }
+
+    /// Set up drawing on a new window for the current scene: D3D11 for videos, else OpenGL.
+    unsafe fn init_surface(&self, hwnd: HWND, parent: HWND, pw: i32, ph: i32) -> Result<Surface, String> {
+        match &self.scene {
+            Scene::Video(path) => Surface::init_video(hwnd, parent, pw, ph, path, Fit::from_u32(self.settings.fit)),
+            Scene::Picture(_) => Surface::init_gl(self.hinst, hwnd, parent, pw, ph, false),
+            Scene::Windmill => Surface::init_gl(self.hinst, hwnd, parent, pw, ph, true),
+        }
     }
 
     fn detach(&mut self) {
@@ -804,7 +883,8 @@ impl App {
 
     fn configure_pacing(&mut self) {
         let hz = self.refresh as f64;
-        let target = if self.settings.fps == 0 { hz } else { (self.settings.fps as f64).min(hz) };
+        // Videos bring their own frame rate: look for a new frame at every vertical blank.
+        let target = if matches!(self.scene, Scene::Video(_)) || self.settings.fps == 0 { hz } else { (self.settings.fps as f64).min(hz) };
         // Present without driver V-Sync (some drivers spin the CPU while waiting) ...
         if let Some(f) = self.surface.as_ref().and_then(|s| s.swap_interval) {
             unsafe { f(0) };
@@ -834,7 +914,10 @@ impl App {
         d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = self.icon;
-        let tip = format!("Windmühle · {}{}\n{}", self.painter.style().name, self.status_suffix(), self.progress_text());
+        let tip = match self.scene {
+            Scene::Windmill => format!("Windmühle · {}{}\n{}", self.painter.style().name, self.status_suffix(), self.progress_text()),
+            _ => format!("Windmühle · {}{}", self.scene_title, self.status_suffix()),
+        };
         for (dst, src) in d.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
             *dst = src;
         }
@@ -910,7 +993,9 @@ impl App {
     }
 
     fn status_suffix(&self) -> String {
-        if self.user_paused {
+        if let Some(e) = &self.scene_error {
+            format!(" · Fehler: {e}")
+        } else if self.user_paused {
             " · pausiert".into()
         } else if let Some(c) = &self.covered {
             format!(" · ruht ({})", c.reason)
@@ -945,9 +1030,50 @@ impl App {
     fn show_menu(&mut self) {
         let s = &self.settings;
         let root = Menu::new();
-        root.label(&format!("Windmühle · {}{}", self.painter.style().name, self.status_suffix()));
-        root.label(&self.progress_text());
+        match self.scene {
+            Scene::Windmill => {
+                root.label(&format!("Windmühle · {}{}", self.painter.style().name, self.status_suffix()));
+                root.label(&self.progress_text());
+            }
+            _ => root.label(&format!("{}{}", self.scene_title, self.status_suffix())),
+        }
         root.separator();
+
+        // Background: the library, grouped by kind.
+        let entries = library::scan();
+        let mut current = library::find(&entries, &s.wallpaper);
+        let scenes = Menu::new();
+        let mut menu_scenes: Vec<String> = Vec::new();
+        let mut last_kind = None;
+        let mut listed = entries.clone();
+        if let Some(c) = current.take() {
+            if !listed.iter().any(|e| e.value.eq_ignore_ascii_case(&c.value)) {
+                listed.push(c);
+            }
+        }
+        for e in &listed {
+            if last_kind.is_some() && last_kind != Some(e.kind) && menu_scenes.len() < 400 {
+                scenes.separator();
+            }
+            if menu_scenes.len() >= 400 {
+                break;
+            }
+            last_kind = Some(e.kind);
+            let id = ID_SCENE + menu_scenes.len() as u32;
+            let text = match e.kind {
+                Kind::Simulation => e.title.clone(),
+                k => format!("{}  ({})", e.title.replace('&', "&&"), k.label()),
+            };
+            scenes.item(id, &text, e.value.eq_ignore_ascii_case(&s.wallpaper), true);
+            menu_scenes.push(e.value.clone());
+        }
+        root.submenu("Hintergrund", scenes);
+        let fit = Menu::new();
+        fit.item(ID_FIT, "Füllen (Ränder abschneiden)", s.fit == 0, true);
+        fit.item(ID_FIT + 1, "Einpassen (ganzes Bild)", s.fit == 1, true);
+        root.submenu("Anpassung", fit);
+        root.separator();
+        let wm = Menu::new();
 
         let progress = Menu::new();
         progress.item(ID_PROGRESS, "Anzeigen", s.progress, false);
@@ -956,7 +1082,7 @@ impl App {
         progress.item(ID_PROGRESS_FROM_BOOT, "Zählt ab Windows-Start", s.progress_from_boot, true);
         progress.separator();
         progress.item(ID_PROGRESS_RESET, "Von vorn beginnen", false, false);
-        root.submenu("Fortschritt", progress);
+        wm.submenu("Fortschritt", progress);
 
         let styles = Menu::new();
         let mut experimental = false;
@@ -968,65 +1094,66 @@ impl App {
             }
             styles.item(ID_STYLE + i as u32, &format!("{}  {}", i + 1, st.name), i == s.style, true);
         }
-        root.submenu("Stil", styles);
+        wm.submenu("Stil", styles);
 
         let points = Menu::new();
         for (k, &n) in POINT_CHOICES.iter().enumerate() {
             points.item(ID_POINTS + k as u32, &format!("{n} Punkte"), n == s.points, true);
         }
-        root.submenu("Punkte", points);
+        wm.submenu("Punkte", points);
 
         let speed = Menu::new();
         for (k, &v) in SPEED_CHOICES.iter().enumerate() {
             speed.item(ID_SPEED + k as u32, &format!("{} °/s", number(v)), (v - s.speed).abs() < 1e-9, true);
         }
-        root.submenu("Tempo", speed);
+        wm.submenu("Tempo", speed);
 
         let dir = Menu::new();
         dir.item(ID_CLOCKWISE, "Im Uhrzeigersinn", s.clockwise, true);
         dir.item(ID_COUNTER, "Gegen den Uhrzeigersinn", !s.clockwise, true);
-        root.submenu("Richtung", dir);
+        wm.submenu("Richtung", dir);
 
         let start = Menu::new();
         for (k, name) in ["Ausgewogen (Beweis)", "Zufällig", "Hüllenkante"].iter().enumerate() {
             start.item(ID_START + k as u32, name, s.start == k as u32, true);
         }
-        root.submenu("Startlinie", start);
+        wm.submenu("Startlinie", start);
 
         let trail = Menu::new();
         for (k, &v) in TRAIL_CHOICES.iter().enumerate() {
             let text = if v == 0.0 { "Aus".into() } else { format!("{} s", number(v)) };
             trail.item(ID_TRAIL + k as u32, &text, (v - s.trail).abs() < 1e-9, true);
         }
-        root.submenu("Spur", trail);
+        wm.submenu("Spur", trail);
 
         let glow = Menu::new();
         for (k, &v) in GLOW_CHOICES.iter().enumerate() {
             glow.item(ID_GLOW + k as u32, &format!("{:.0} %", v * 100.0), (v - s.glow).abs() < 1e-4, true);
         }
-        root.submenu("Leuchtkraft", glow);
+        wm.submenu("Leuchtkraft", glow);
 
         let fps = Menu::new();
         for (k, &v) in FPS_CHOICES.iter().enumerate() {
             let text = if v == 0 { format!("Monitor ({} Hz)", self.refresh) } else { format!("{v} Bilder/s") };
             fps.item(ID_FPS + k as u32, &text, v == s.fps, true);
         }
-        root.submenu("Bildrate", fps);
+        wm.submenu("Bildrate", fps);
 
         let reseed = Menu::new();
         for (k, &m) in RESEED_CHOICES.iter().enumerate() {
             reseed.item(ID_RESEED + k as u32, &minutes(m), m == s.reseed_minutes, true);
         }
-        root.submenu("Neue Punkte automatisch", reseed);
+        wm.submenu("Neue Punkte automatisch", reseed);
 
         let cycle = Menu::new();
         for (k, &m) in STYLE_CYCLE_CHOICES.iter().enumerate() {
             cycle.item(ID_STYLE_CYCLE + k as u32, &minutes(m), m == s.style_minutes, true);
         }
-        root.submenu("Stil automatisch wechseln", cycle);
-
+        wm.submenu("Stil automatisch wechseln", cycle);
+        wm.separator();
+        wm.item(ID_NEW_POINTS, "Neue Punkte jetzt", false, false);
+        root.submenu("Windmühle", wm);
         root.separator();
-        root.item(ID_NEW_POINTS, "Neue Punkte jetzt", false, false);
         root.item(ID_PAUSE, "Pause", self.user_paused, false);
         if self.wallpaper {
             root.item(ID_PAUSE_COVERED, "Ruhen, wenn verdeckt", s.pause_when_covered, false);
@@ -1036,6 +1163,7 @@ impl App {
         root.item(ID_SETTINGS, "Einstellungen …", false, false);
         root.item(ID_QUIT, "Beenden", false, false);
 
+        self.menu_scenes = menu_scenes;
         let cmd = unsafe {
             let mut pt = POINT::default();
             GetCursorPos(&mut pt);
@@ -1055,7 +1183,13 @@ impl App {
 
     fn command(&mut self, id: u32) {
         let index = |base: u32, len: usize| (id >= base && id < base + len as u32).then(|| (id - base) as usize);
-        if let Some(i) = index(ID_STYLE, STYLES.len()) {
+        if let Some(i) = index(ID_SCENE, self.menu_scenes.len()) {
+            self.settings.wallpaper = self.menu_scenes[i].clone();
+            self.switch_scene();
+        } else if let Some(k) = index(ID_FIT, 2) {
+            self.settings.fit = k as u32;
+            self.apply_fit();
+        } else if let Some(i) = index(ID_STYLE, STYLES.len()) {
             self.set_style(i, MANUAL_FADE);
         } else if let Some(k) = index(ID_POINTS, POINT_CHOICES.len()) {
             self.settings.points = POINT_CHOICES[k];
@@ -1171,6 +1305,11 @@ impl App {
             self.next_cover_check = Instant::now();
         }
         self.set_progress_from_boot(new.progress_from_boot);
+        if new.wallpaper != old.wallpaper {
+            self.switch_scene();
+        } else if new.fit != old.fit {
+            self.apply_fit();
+        }
         self.save();
         self.update_tray();
         self.redraw = true;
@@ -1193,6 +1332,10 @@ impl App {
     }
 
     fn save(&self) {
+        // Test runs in a window (maybe with --szene) must not change the real settings.
+        if !self.wallpaper {
+            return;
+        }
         if let Err(e) = self.settings.save(&self.ini) {
             log(&format!("Einstellungen nicht gespeichert: {e}"));
         }
@@ -1213,7 +1356,7 @@ impl App {
 
     /// Crossfade into the change if we are drawing, else apply it at once.
     fn request(&mut self, change: Change, fade: f32) {
-        if self.drawing() && self.frames > 0 {
+        if self.drawing() && self.frames > 0 && self.scene == Scene::Windmill {
             self.pending = Some((change, fade));
         } else {
             self.apply(change);
@@ -1242,7 +1385,12 @@ impl App {
     }
 
     fn needs_frame(&self) -> bool {
-        self.drawing() && (!self.user_paused || self.redraw || self.fade > 0.0 || self.pending.is_some())
+        self.drawing()
+            && match self.scene {
+                Scene::Windmill => !self.user_paused || self.redraw || self.fade > 0.0 || self.pending.is_some(),
+                Scene::Video(_) => !self.user_paused || self.redraw,
+                Scene::Picture(_) => self.redraw || (!self.user_paused && self.picture.as_ref().is_some_and(|p| p.animated())),
+            }
     }
 
     fn run(&mut self) {
@@ -1266,6 +1414,20 @@ impl App {
                 self.set_hires_timer(false);
                 self.last_frame = now;
                 wait(250);
+                continue;
+            }
+            if let Scene::Picture(_) = self.scene {
+                // Pictures change rarely: sleep exactly until the next GIF frame is due.
+                if let Some(p) = &self.pacer {
+                    p.set_active(false);
+                }
+                if !self.redraw && now < self.picture_due {
+                    self.sleep_until(self.picture_due);
+                    if Instant::now() < self.picture_due && !self.redraw {
+                        continue; // woken by a message
+                    }
+                }
+                self.frame();
                 continue;
             }
             if let Some(p) = &self.pacer {
@@ -1357,6 +1519,19 @@ impl App {
                 }
             }
         }
+        // Videos only play while they can be seen.
+        let play = self.drawing() && !self.user_paused;
+        if let Some(v) = self.surface.as_mut().and_then(|s| s.video.as_mut()) {
+            v.set_playing(play);
+        }
+        // The windmill's clock keeps running behind other wallpapers; catch up now and then so
+        // switching back never has to simulate days at once.
+        if self.scene != Scene::Windmill && now >= self.next_catch_up {
+            if !self.user_paused {
+                self.catch_up();
+            }
+            self.next_catch_up = now + Duration::from_secs(10);
+        }
         if self.wallpaper && !self.tray_added && self.frames % 600 == 599 {
             self.add_tray();
         }
@@ -1430,6 +1605,10 @@ impl App {
     }
 
     fn frame(&mut self) {
+        if self.scene != Scene::Windmill {
+            self.frame_media();
+            return;
+        }
         let start = Instant::now();
         let real_dt = (start - self.last_frame).as_secs_f64().min(0.25);
         self.last_frame = start;
@@ -1509,6 +1688,137 @@ impl App {
         self.next_frame = start + Duration::from_secs_f64(self.frame_dt);
     }
 
+    /// Read the scene from the settings (or --szene) and decode pictures. Falls back to the
+    /// windmill when the file is missing or unreadable.
+    fn load_scene(&mut self) {
+        let value = self.args.scene.clone().unwrap_or_else(|| self.settings.wallpaper.clone());
+        self.picture = None;
+        self.picture_frame = 0;
+        self.scene_error = None;
+        let entry = library::find(&library::scan(), &value).unwrap_or_else(Entry::windmill);
+        self.scene_title = entry.title.clone();
+        self.scene = match (entry.kind, entry.path()) {
+            (Kind::Simulation, _) | (_, None) => Scene::Windmill,
+            (_, Some(p)) if !p.is_file() => {
+                self.fail_scene(format!("Datei fehlt: {}", p.display()));
+                Scene::Windmill
+            }
+            (Kind::Video, Some(p)) => Scene::Video(p),
+            (_, Some(p)) => match unsafe { picture::load(&p) } {
+                Ok(pic) => {
+                    log(&format!("Bild {}×{}, {} Einzelbild(er)", pic.width, pic.height, pic.frames.len()));
+                    self.picture = Some(pic);
+                    self.picture_due = Instant::now();
+                    Scene::Picture(p)
+                }
+                Err(e) => {
+                    self.fail_scene(e);
+                    Scene::Windmill
+                }
+            },
+        };
+        log(&format!("Hintergrund: {} ({:?})", self.scene_title, self.scene));
+    }
+
+    fn fail_scene(&mut self, e: String) {
+        log(&format!("Hintergrund \"{}\" geht nicht: {e}. Zeige die Windmühle.", self.scene_title));
+        self.scene_error = Some(e);
+        self.scene_title = "Windmühle".into();
+    }
+
+    /// Show the wallpaper the settings now name: rebuild the window for it.
+    fn switch_scene(&mut self) {
+        self.args.scene = None;
+        let old = self.scene.clone();
+        self.load_scene();
+        if self.scene == old && !matches!(old, Scene::Picture(_)) {
+            return;
+        }
+        self.pending = None;
+        self.fade = 0.0;
+        self.detach();
+        if let Err(e) = self.attach() {
+            self.fail_scene(e);
+            self.scene = Scene::Windmill;
+            self.picture = None;
+            if let Err(e) = self.attach() {
+                log(&format!("Anbinden fehlgeschlagen: {e}"));
+                self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+        self.update_tray();
+    }
+
+    fn apply_fit(&mut self) {
+        let fit = Fit::from_u32(self.settings.fit);
+        if let Some(v) = self.surface.as_mut().and_then(|s| s.video.as_mut()) {
+            v.set_fit(fit);
+        }
+        self.redraw = true;
+    }
+
+    /// One frame of a video or picture wallpaper.
+    fn frame_media(&mut self) {
+        let start = Instant::now();
+        self.last_frame = start;
+        self.next_frame = start + Duration::from_secs_f64(self.frame_dt);
+        if !self.wallpaper {
+            self.track_window_size();
+        }
+        let fit = Fit::from_u32(self.settings.fit);
+        let mut failed = None;
+        let mut shot = None;
+        let Some(surface) = self.surface.as_mut() else { return };
+        let (pw, ph, hdc) = (surface.pw, surface.ph, surface.hdc);
+        if let Some(v) = surface.video.as_mut() {
+            failed = v.take_error();
+            if v.tick() && v.frames == 1 {
+                let (w, h) = v.video_size();
+                log(&format!("Video läuft: {w}×{h}"));
+            }
+        } else if let (Some(gl), Some(p)) = (surface.gl.as_mut(), self.picture.as_ref()) {
+            let mut changed = self.redraw;
+            if p.animated() && !self.user_paused && start >= self.picture_due {
+                if self.frames > 0 {
+                    self.picture_frame = (self.picture_frame + 1) % p.frame_count();
+                }
+                let delay = Duration::from_millis(p.delays[self.picture_frame] as u64);
+                // After a pause, continue from now instead of racing through the missed frames.
+                let due = self.picture_due + delay;
+                self.picture_due = if due < start { start + delay } else { due };
+                changed = true;
+            }
+            if changed {
+                unsafe {
+                    gl.render_image(pw, ph, fit, self.picture_frame);
+                    if self.args.screenshot.is_some() && self.frames + 1 >= self.args.frames as u64 {
+                        shot = Some(gl.read_bgra(pw, ph));
+                    }
+                    SwapBuffers(hdc);
+                }
+            }
+        }
+        self.frames += 1;
+        self.redraw = false;
+        if let Some(e) = failed {
+            self.fail_scene(e);
+            self.scene = Scene::Windmill;
+            self.detach();
+            if let Err(e) = self.attach() {
+                log(&format!("Anbinden fehlgeschlagen: {e}"));
+                self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+            self.update_tray();
+        }
+        if let (Some(pixels), Some(path)) = (shot, self.args.screenshot.clone()) {
+            match write_bmp(&path, pw, ph, &pixels) {
+                Ok(()) => log(&format!("Bildschirmfoto gespeichert: {}", path.display())),
+                Err(e) => log(&format!("Bildschirmfoto fehlgeschlagen: {e}")),
+            }
+            self.quit = true;
+        }
+    }
+
     fn track_window_size(&mut self) {
         let Some(s) = self.surface.as_mut() else { return };
         let mut r = RECT::default();
@@ -1517,6 +1827,10 @@ impl App {
         if (w, h) != (s.pw, s.ph) {
             s.pw = w;
             s.ph = h;
+            if let Some(v) = s.video.as_mut() {
+                v.resize(w as u32, h as u32);
+            }
+            self.redraw = true;
             self.resize_world(w, h);
         }
     }
@@ -1538,6 +1852,33 @@ impl App {
         unsafe {
             DestroyIcon(self.icon);
             DestroyWindow(self.ctrl);
+        }
+    }
+}
+
+impl App {
+    /// Sleep until `when` or until a message arrives. A high-resolution waitable timer is
+    /// precise without raising the system-wide timer resolution.
+    fn sleep_until(&mut self, when: Instant) {
+        let left = when.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if self.timer == 0 {
+            // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+), TIMER_ALL_ACCESS
+            self.timer = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003) };
+            if self.timer == 0 {
+                self.timer = -1;
+            }
+        }
+        if self.timer > 0 {
+            let due = -((left.as_nanos() / 100) as i64).max(1); // relative, in 100 ns
+            unsafe {
+                SetWaitableTimer(self.timer, &due, 0, std::ptr::null(), std::ptr::null(), 0);
+                MsgWaitForMultipleObjectsEx(1, &self.timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+        } else {
+            wait(left.as_millis().max(1) as u32);
         }
     }
 }

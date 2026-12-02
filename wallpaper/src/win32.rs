@@ -127,7 +127,7 @@ pub struct PIXELFORMATDESCRIPTOR {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct GUID {
     pub data1: u32,
     pub data2: u16,
@@ -152,6 +152,33 @@ pub struct NOTIFYICONDATAW {
     pub dwInfoFlags: u32,
     pub guidItem: GUID,
     pub hBalloonIcon: HICON,
+}
+
+#[repr(C)]
+pub struct OPENFILENAMEW {
+    pub lStructSize: u32,
+    pub hwndOwner: HWND,
+    pub hInstance: HINSTANCE,
+    pub lpstrFilter: *const u16,
+    pub lpstrCustomFilter: *mut u16,
+    pub nMaxCustFilter: u32,
+    pub nFilterIndex: u32,
+    pub lpstrFile: *mut u16,
+    pub nMaxFile: u32,
+    pub lpstrFileTitle: *mut u16,
+    pub nMaxFileTitle: u32,
+    pub lpstrInitialDir: *const u16,
+    pub lpstrTitle: *const u16,
+    pub Flags: u32,
+    pub nFileOffset: u16,
+    pub nFileExtension: u16,
+    pub lpstrDefExt: *const u16,
+    pub lCustData: LPARAM,
+    pub lpfnHook: *const c_void,
+    pub lpTemplateName: *const u16,
+    pub pvReserved: *mut c_void,
+    pub dwReserved: u32,
+    pub FlagsEx: u32,
 }
 
 #[repr(C)]
@@ -200,6 +227,11 @@ pub const CB_SETMINVISIBLE: u32 = 0x1701;
 pub const BM_GETCHECK: u32 = 0x00F0;
 pub const BM_SETCHECK: u32 = 0x00F1;
 pub const BST_CHECKED: usize = 1;
+pub const CBN_SELCHANGE: usize = 1;
+pub const OFN_EXPLORER: u32 = 0x0008_0000;
+pub const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+pub const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+pub const OFN_HIDEREADONLY: u32 = 0x0000_0004;
 
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
@@ -261,6 +293,7 @@ pub const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
 pub const QS_ALLINPUT: u32 = 0x04FF;
 pub const WAIT_OBJECT_0: u32 = 0;
 pub const WAIT_TIMEOUT: u32 = 258;
+pub const INFINITE: u32 = 0xFFFF_FFFF;
 pub const MWMO_INPUTAVAILABLE: u32 = 0x0004;
 
 pub const MF_STRING: u32 = 0x0000;
@@ -446,6 +479,8 @@ extern "system" {
     pub fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
     pub fn TerminateProcess(process: HANDLE, code: u32) -> BOOL;
     pub fn WaitForSingleObject(h: HANDLE, ms: u32) -> u32;
+    pub fn CreateWaitableTimerExW(attrs: *const c_void, name: *const u16, flags: u32, access: u32) -> HANDLE;
+    pub fn SetWaitableTimer(timer: HANDLE, due: *const i64, period: i32, f: *const c_void, arg: *const c_void, resume: BOOL) -> BOOL;
     pub fn QueryFullProcessImageNameW(process: HANDLE, flags: u32, buf: *mut u16, size: *mut u32) -> BOOL;
 }
 
@@ -523,6 +558,17 @@ extern "system" {
     pub fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
     pub fn CoUninitialize();
     pub fn CoCreateInstance(clsid: *const GUID, outer: *mut c_void, ctx: u32, iid: *const GUID, out: *mut *mut c_void) -> i32;
+}
+
+#[link(name = "oleaut32")]
+extern "system" {
+    pub fn SysAllocString(s: *const u16) -> *mut u16;
+    pub fn SysFreeString(s: *mut u16);
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    pub fn GetOpenFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL;
 }
 
 #[link(name = "winmm")]
@@ -610,6 +656,17 @@ extern "system" {
     pub fn glCopyTexSubImage2D(target: u32, level: i32, xo: i32, yo: i32, x: i32, y: i32, w: i32, h: i32);
     pub fn glReadPixels(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, out: *mut c_void);
     pub fn glPixelStorei(name: u32, value: i32);
+    pub fn glTexSubImage2D(
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        format: u32,
+        kind: u32,
+        data: *const c_void,
+    );
     pub fn glFinish();
 }
 

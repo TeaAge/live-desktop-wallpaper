@@ -33,6 +33,10 @@ pub fn minutes(m: u32) -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// What is shown: [`crate::library::WINDMILL`] or the path of a video, image or GIF.
+    pub wallpaper: String,
+    /// How media cover the screen: 0 fill (crop), 1 fit (black bars).
+    pub fit: u32,
     /// Index into `STYLES`.
     pub style: usize,
     pub points: usize,
@@ -63,6 +67,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            wallpaper: crate::library::WINDMILL.to_string(),
+            fit: 0,
             style: 0,
             points: 24,
             speed: 10.0,
@@ -110,6 +116,8 @@ impl Settings {
     fn set(&mut self, key: &str, v: &str) {
         let flag = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "1" | "ja" | "true" | "an" | "yes" | "on");
         match key {
+            "hintergrund" => self.wallpaper = v.to_string(),
+            "anpassung" => self.fit = if v.eq_ignore_ascii_case("einpassen") { 1 } else { 0 },
             "stil" => {
                 if let Ok(n) = v.parse::<usize>() {
                     self.style = n.saturating_sub(1);
@@ -133,6 +141,10 @@ impl Settings {
     }
 
     pub fn clamp(&mut self) {
+        if self.wallpaper.trim().is_empty() {
+            self.wallpaper = crate::library::WINDMILL.to_string();
+        }
+        self.fit = self.fit.min(1);
         self.style = self.style.min(STYLES.len() - 1);
         self.points = self.points.clamp(MIN_POINTS, MAX_POINTS.min(200));
         self.speed = if self.speed.is_finite() { self.speed.clamp(0.5, 180.0) } else { 20.0 };
@@ -152,6 +164,12 @@ impl Settings {
         let _ = writeln!(t, "# Windmühle als Hintergrundbild. Wird beim Beenden und bei jeder Änderung");
         let _ = writeln!(t, "# im Menü neu geschrieben. Änderungen von Hand gelten nach einem Neustart.");
         let _ = writeln!(t, "#");
+        let _ = writeln!(t, "# windmuehle oder der Pfad eines Videos, Bilds oder GIFs");
+        let _ = writeln!(t, "hintergrund = {}", self.wallpaper);
+        let _ = writeln!(t, "# fuellen (ganzer Bildschirm, Ränder abgeschnitten) oder einpassen (ganzes Bild)");
+        let _ = writeln!(t, "anpassung = {}", if self.fit == 1 { "einpassen" } else { "fuellen" });
+        let _ = writeln!(t, "#");
+        let _ = writeln!(t, "# Windmühle:");
         let _ = writeln!(t, "# stil 1-{}: {}", STYLES.len(), STYLES.iter().map(|s| s.name).collect::<Vec<_>>().join(", "));
         let _ = writeln!(t, "stil = {}", self.style + 1);
         let _ = writeln!(t, "punkte = {}", self.points);
@@ -193,6 +211,8 @@ mod tests {
     #[test]
     fn round_trip() {
         let s = Settings {
+            wallpaper: r"Q:\Videos\Wald im Schnee.mp4".into(),
+            fit: 1,
             style: 6,
             points: 48,
             speed: 12.5,

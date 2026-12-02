@@ -11,6 +11,7 @@ use windmill_core::STYLES;
 
 use crate::desktop;
 use crate::install;
+use crate::library::{self, Entry, Kind};
 use crate::settings::{self, *};
 use crate::win32::*;
 
@@ -26,11 +27,14 @@ const ID_FIELD: u32 = 100;
 const ID_SHOW_PROGRESS: u32 = 200;
 const ID_PAUSE_COVERED: u32 = 201;
 const ID_AUTOSTART: u32 = 202;
+const ID_SCENE: u32 = 300;
+const ID_FIT: u32 = 301;
 
 // Layout in 96-dpi pixels (scaled to the system DPI).
 const WIDTH: i32 = 660;
-const HEIGHT: i32 = 454;
-const GROUP_Y: i32 = 84;
+const HEIGHT: i32 = 498;
+const SCENE_Y: i32 = 86;
+const GROUP_Y: i32 = 128;
 const GROUP_W: i32 = 305;
 const GROUP_H: i32 = 260;
 const ROW_Y: i32 = GROUP_Y + 26;
@@ -144,6 +148,7 @@ impl Field {
 
 enum Msg {
     Command(u32),
+    SceneChanged,
     Timer,
 }
 
@@ -163,8 +168,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     match msg {
         WM_COMMAND => {
             // Buttons (and Enter/Esc via IsDialogMessage) send notification code 0.
-            if (wp >> 16) & 0xFFFF == 0 {
-                push(Msg::Command((wp & 0xFFFF) as u32));
+            let (id, code) = ((wp & 0xFFFF) as u32, (wp >> 16) & 0xFFFF);
+            if code == 0 {
+                push(Msg::Command(id));
+            } else if code == CBN_SELCHANGE && id == ID_SCENE {
+                push(Msg::SceneChanged);
             }
             0
         }
@@ -205,6 +213,11 @@ struct Launcher {
     /// Settings as last loaded or saved; the fields not shown (seed) come from here.
     settings: Settings,
     combos: Vec<(Field, HWND, Vec<f64>)>,
+    /// Background choice: the library entries in the list, then "Andere Datei …".
+    scene: HWND,
+    scenes: Vec<Entry>,
+    scene_sel: usize,
+    fit: HWND,
     show_progress: HWND,
     pause_covered: HWND,
     autostart: HWND,
@@ -322,6 +335,10 @@ impl Launcher {
             refresh: desktop::display_info().1,
             settings: Settings::load(&settings::path()),
             combos: Vec::new(),
+            scene: 0,
+            scenes: library::scan(),
+            scene_sel: 0,
+            fit: 0,
             show_progress: 0,
             pause_covered: 0,
             autostart: 0,
@@ -376,9 +393,18 @@ impl Launcher {
         self.status = self.control("STATIC", "", SS_LEFT, 20, 50, WIDTH - 40, 22, 0);
         STATUS.store(self.status, Ordering::Relaxed);
 
+        self.control("STATIC", "Hintergrund", SS_LEFT, 34, SCENE_Y + 4, 84, 20, 0);
+        self.scene = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 118, SCENE_Y, 360, 400, ID_SCENE);
+        SendMessageW(self.scene, CB_SETMINVISIBLE, 16, 0);
+        self.control("STATIC", "Anpassung", SS_LEFT, 494, SCENE_Y + 4, 70, 20, 0);
+        self.fit = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP, 564, SCENE_Y, WIDTH - 20 - 564, 200, ID_FIT);
+        for text in ["Füllen", "Einpassen"] {
+            SendMessageW(self.fit, CB_ADDSTRING, 0, wide(text).as_ptr() as LPARAM);
+        }
+
         let left = 20;
         let right = WIDTH - 20 - GROUP_W;
-        self.control("BUTTON", "Aussehen", BS_GROUPBOX, left, GROUP_Y, GROUP_W, GROUP_H, 0);
+        self.control("BUTTON", "Windmühle", BS_GROUPBOX, left, GROUP_Y, GROUP_W, GROUP_H, 0);
         self.control("BUTTON", "Verhalten", BS_GROUPBOX, right, GROUP_Y, GROUP_W, GROUP_H, 0);
         let mut n = 0;
         for (row, f) in LEFT.iter().enumerate() {
@@ -430,14 +456,70 @@ impl Launcher {
             let sel = values.iter().position(|v| (v - current).abs() < 1e-6).unwrap_or(0);
             SendMessageW(*c, CB_SETCURSEL, sel, 0);
         }
+        if library::find(&self.scenes, &s.wallpaper).is_some_and(|e| !self.scenes.iter().any(|x| x.value.eq_ignore_ascii_case(&e.value))) {
+            self.scenes.push(library::find(&self.scenes, &s.wallpaper).unwrap());
+        }
+        self.fill_scenes(&s.wallpaper);
+        SendMessageW(self.fit, CB_SETCURSEL, s.fit.min(1) as usize, 0);
         let set = |h: HWND, on: bool| SendMessageW(h, BM_SETCHECK, on as usize, 0);
         set(self.show_progress, s.progress);
         set(self.pause_covered, s.pause_when_covered);
         set(self.autostart, autostart);
     }
 
+    /// Fill the background list and select `value`.
+    unsafe fn fill_scenes(&mut self, value: &str) {
+        SendMessageW(self.scene, CB_RESETCONTENT, 0, 0);
+        for e in &self.scenes {
+            let text = match e.kind {
+                Kind::Simulation => format!("{}  (Simulation)", e.title),
+                k => format!("{}  ({}, {})", e.title, k.label(), e.source),
+            };
+            SendMessageW(self.scene, CB_ADDSTRING, 0, wide(&text).as_ptr() as LPARAM);
+        }
+        SendMessageW(self.scene, CB_ADDSTRING, 0, wide("Andere Datei …").as_ptr() as LPARAM);
+        self.scene_sel = self.scenes.iter().position(|e| e.value.eq_ignore_ascii_case(value)).unwrap_or(0);
+        SendMessageW(self.scene, CB_SETCURSEL, self.scene_sel, 0);
+        self.enable_windmill();
+    }
+
+    /// The windmill's own options only matter while the windmill is chosen.
+    unsafe fn enable_windmill(&self) {
+        let on = self.scenes.get(self.scene_sel).is_some_and(|e| e.kind == Kind::Simulation) as BOOL;
+        for (_, c, _) in &self.combos {
+            EnableWindow(*c, on);
+        }
+        EnableWindow(self.show_progress, on);
+    }
+
+    /// The background list changed; "Andere Datei …" opens a file dialog.
+    unsafe fn scene_changed(&mut self) {
+        let sel = SendMessageW(self.scene, CB_GETCURSEL, 0, 0) as usize;
+        if sel < self.scenes.len() {
+            self.scene_sel = sel;
+            self.enable_windmill();
+            return;
+        }
+        match pick_file(self.hwnd).and_then(|p| Entry::file(&p)) {
+            Some(e) => {
+                let value = e.value.clone();
+                if !self.scenes.iter().any(|x| x.value.eq_ignore_ascii_case(&value)) {
+                    self.scenes.push(e);
+                }
+                self.fill_scenes(&value);
+            }
+            None => {
+                SendMessageW(self.scene, CB_SETCURSEL, self.scene_sel, 0);
+            }
+        }
+    }
+
     unsafe fn read(&self) -> Settings {
         let mut s = self.settings.clone();
+        if let Some(e) = self.scenes.get(self.scene_sel) {
+            s.wallpaper = e.value.clone();
+        }
+        s.fit = SendMessageW(self.fit, CB_GETCURSEL, 0, 0).clamp(0, 1) as u32;
         for (f, c, values) in &self.combos {
             let sel = SendMessageW(*c, CB_GETCURSEL, 0, 0);
             if let Some(v) = usize::try_from(sel).ok().and_then(|i| values.get(i)) {
@@ -484,6 +566,7 @@ impl Launcher {
                     self.refresh_status();
                 }
             }
+            Msg::SceneChanged => self.scene_changed(),
             Msg::Command(ID_START) => self.apply(),
             Msg::Command(ID_STOP) => {
                 install::stop_wallpaper();
@@ -491,7 +574,7 @@ impl Launcher {
                 self.refresh_status();
             }
             Msg::Command(ID_DEFAULTS) => {
-                let d = Settings { seed: self.settings.seed, ..Settings::default() };
+                let d = Settings { seed: self.settings.seed, wallpaper: self.read().wallpaper, ..Settings::default() };
                 self.show(&d, true);
             }
             Msg::Command(ID_UNINSTALL) => {
@@ -554,4 +637,23 @@ impl Launcher {
         }
         self.refresh_status();
     }
+}
+
+/// Ask for a video, image or GIF.
+unsafe fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
+    let filter: Vec<u16> = "Videos, Bilder und GIFs\0*.mp4;*.m4v;*.webm;*.mkv;*.mov;*.wmv;*.avi;*.gif;*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp\0Alle Dateien\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let mut file = vec![0u16; 1024];
+    let title = wide("Hintergrund auswählen");
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    (GetOpenFileNameW(&mut ofn) != 0).then(|| std::path::PathBuf::from(from_wide(&file)))
 }
