@@ -168,17 +168,20 @@ ihm. Ohne etwas zu spielen, ist das Audiogerät geschlossen.
 
 ### Sparsam
 
-Gemessen auf einer GTX 1080 Ti mit 200-Hz-Monitor, CPU-Anteil eines Kerns. „Zwei Monitore“
-heißt 2560×1440 und 1920×1080 gleichzeitig:
+Gemessen auf einer GTX 1080 Ti (i7-7700) mit 200-Hz-Monitor, CPU-Anteil eines Kerns. 1.1 und
+1.2 liefen direkt nacheinander unter denselben Bedingungen. Der PC war dabei zeitweise in einem
+starken Energiesparmodus; die absoluten Prozentwerte können deshalb höher sein als bei vollem
+Takt. Die Verhältnisse zwischen 1.1 und 1.2 gelten trotzdem.
 
 | Hintergrund | 1.1 | 1.2 |
 |---|---|---|
-| Windmühle (60 Bilder/s) | ~5 %, ein Monitor, 150 MB RAM | 4,9 %, **zwei** Monitore, 62 MB RAM |
-| Video 4K60 H.264 (Fenster 1920×1080) | 33 % (Media Foundation) | **11 %** (eigener Decoder) |
-| Video 4K30 H.264 (Fenster 1920×1080) | 16 % | **11 %** |
-| Video 4K30 HEVC (Fenster 1920×1080) | 17 % | **9 %** |
-| Bild | 0,2 % | **0,0 %** |
-| Spiel des Lebens / Schwarm / Himmel / Mandelbrot (zwei Monitore) | – | 6 % / 6 % / 2 % / 2 % |
+| Windmühle, Fenster 1920×1080, 60 Bilder/s | 9,0 %, 147 MB RAM | **7,5 %, 63 MB RAM** |
+| Windmühle als Hintergrund auf zwei Monitoren (2560×1440 + 1920×1080) | – (nur ein Monitor) | 4,9 % |
+| Video 4K60 H.264, Fenster 1920×1080 | 33 % (Media Foundation) | **11 %** (eigener Decoder) |
+| Video 4K30 H.264, Fenster 1920×1080 | 16 % | **11 %** |
+| Video 4K30 HEVC, Fenster 1920×1080 | 17 % | **9 %** |
+| Bild als Hintergrund | – | **0,0 %** |
+| Spiel des Lebens / Schwarm / Himmel / Mandelbrot, zwei Monitore | – | 6 % / 6 % / 2 % / 2 % |
 | Verdeckt, gesperrt, Bildschirm aus | 0 % | 0 % |
 
 Was dafür sorgt:
