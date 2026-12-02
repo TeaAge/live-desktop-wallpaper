@@ -250,6 +250,9 @@ pub const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
 pub const BS_PUSHBUTTON: u32 = 0x0000;
 pub const BS_DEFPUSHBUTTON: u32 = 0x0001;
 pub const BS_AUTOCHECKBOX: u32 = 0x0003;
+pub const BS_RADIOBUTTON: u32 = 0x0004;
+pub const BS_PUSHLIKE: u32 = 0x1000;
+pub const EN_CHANGE: usize = 0x0300;
 pub const BS_GROUPBOX: u32 = 0x0007;
 pub const CBS_DROPDOWNLIST: u32 = 0x0003;
 pub const SS_LEFT: u32 = 0x0000;
@@ -461,6 +464,9 @@ extern "system" {
     pub fn GetSysColor(index: i32) -> u32;
     pub fn GetSysColorBrush(index: i32) -> HBRUSH;
     pub fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+    pub fn GetMessagePos() -> u32;
+    pub fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> BOOL;
+    pub fn GetKeyState(key: i32) -> i16;
     pub fn SetFocus(hwnd: HWND) -> HWND;
     pub fn GetDlgItem(hwnd: HWND, id: i32) -> HWND;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
@@ -867,6 +873,12 @@ pub const LVIS_SELECTED: u32 = 0x2;
 pub const LVIS_FOCUSED: u32 = 0x1;
 pub const LVIS_STATEIMAGEMASK: u32 = 0xF000;
 pub const NM_CUSTOMDRAW: i32 = -12;
+pub const NM_DBLCLK: i32 = -3;
+pub const NM_CLICK: i32 = -2;
+pub const LVN_ITEMCHANGING: i32 = -100;
+pub const LVM_HITTEST: u32 = 0x1012;
+pub const LVHT_ONITEMSTATEICON: u32 = 0x8;
+pub const VK_SPACE: i32 = 0x20;
 pub const CDDS_PREPAINT: u32 = 0x1;
 pub const CDDS_ITEMPREPAINT: u32 = 0x10001;
 pub const CDDS_ITEMPOSTPAINT: u32 = 0x10002;
@@ -909,6 +921,15 @@ pub struct NMHDR {
     pub hwndFrom: HWND,
     pub idFrom: usize,
     pub code: i32,
+}
+
+#[repr(C)]
+pub struct LVHITTESTINFO {
+    pub pt: POINT,
+    pub flags: u32,
+    pub iItem: i32,
+    pub iSubItem: i32,
+    pub iGroup: i32,
 }
 
 #[repr(C)]

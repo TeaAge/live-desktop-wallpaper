@@ -1,11 +1,13 @@
 //! The settings window ("launcher"). It opens when the exe is started without arguments
 //! (double-click, Start menu, "Einstellungen …" in the tray menu).
 //!
-//! Left: every wallpaper as a preview picture (a tick puts it into the playlist), files and
-//! folders can be dropped onto the window. Right: tabs for the windmill, sound, changing
-//! wallpapers and the system. "Starten" sets the wallpaper up for the current user (see
-//! [`crate::install`]), saves the settings and starts it; while it runs the same button
-//! applies changes live.
+//! Left: what should run, one wallpaper or a playlist, and every wallpaper as a preview
+//! picture; one click picks it (or, for a playlist, adds or removes it). Above the pictures the
+//! monitors: all the same, one of them, or spanned. Files and folders can be dropped onto the
+//! window. Right: tabs for the look (the windmill's options appear when it is chosen), sound,
+//! changing wallpapers and the system. "Starten" sets the wallpaper up for the current user
+//! (see [`crate::install`]), saves the settings and starts it; while it runs every change is
+//! saved and shown at once.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -24,6 +26,7 @@ use crate::win32::*;
 
 const CLASS: &str = "WindmillLauncher";
 const TIMER_REFRESH: usize = 1;
+const TIMER_APPLY: usize = 2;
 
 const ID_START: u32 = IDOK;
 const ID_CLOSE: u32 = IDCANCEL;
@@ -32,12 +35,15 @@ const ID_DEFAULTS: u32 = 11;
 const ID_UNINSTALL: u32 = 12;
 const ID_FIELD: u32 = 100;
 const ID_LIST: u32 = 300;
-const ID_FOR_MONITOR: u32 = 301;
+const ID_MODE_ONE: u32 = 305;
+const ID_MODE_PLAYLIST: u32 = 306;
+const ID_TARGET: u32 = 330; // 330 all, 331.. monitors, then spanned
+const ID_AUTOSTART: u32 = 313;
+const ID_LANGUAGE: u32 = 314;
 const ID_TAB: u32 = 302;
 const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
 const ID_SOUND: u32 = 310;
-const ID_MONITOR_MODE: u32 = 311;
 const ID_SCHEDULE: u32 = 312;
 const ID_OTHER: u32 = 320;
 
@@ -45,16 +51,16 @@ const ID_OTHER: u32 = 320;
 const WIDTH: i32 = 920;
 const HEIGHT: i32 = 640;
 const LIST_X: i32 = 20;
-const LIST_Y: i32 = 112;
+const LIST_Y: i32 = 176;
 const LIST_W: i32 = 470;
-const LIST_H: i32 = 430;
+const LIST_H: i32 = 366;
 const TAB_X: i32 = 508;
 const TAB_Y: i32 = 84;
 const TAB_W: i32 = WIDTH - 20 - TAB_X;
 const TAB_H: i32 = 462;
 const PAGE_X: i32 = TAB_X + 14;
 const PAGE_Y: i32 = TAB_Y + 38;
-const ROW_H: i32 = 31;
+const ROW_H: i32 = 30;
 const LABEL_W: i32 = 130;
 
 // ---- the windmill's fields ----------------------------------------------------------------------
@@ -178,7 +184,7 @@ impl Field {
 }
 
 const VOLUMES: [u32; 10] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
-const PLAYLIST_MINUTES: [u32; 8] = [0, 1, 5, 10, 15, 30, 60, 180];
+const PLAYLIST_MINUTES: [u32; 7] = [1, 5, 10, 15, 30, 60, 180];
 const FADES: [f32; 5] = [0.0, 0.5, 1.0, 2.0, 3.0];
 
 // ---- window procedure: only queues commands --------------------------------------------------
@@ -187,10 +193,13 @@ enum Msg {
     Command(u32),
     ComboChanged(u32),
     ListChanged { item: i32, new: u32, old: u32 },
+    /// A click on a picture (item index).
+    Clicked(i32),
+    Edited,
     Tab,
     Thumb(usize),
     Dropped(Vec<PathBuf>),
-    Timer,
+    Timer(usize),
 }
 
 thread_local! {
@@ -204,6 +213,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// The list is being filled or selected by code: its change notifications are not clicks.
     static FILLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The list shows tick boxes: a playlist is being put together.
+    static PLAYLIST_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn gray(h: HWND) {
@@ -225,13 +236,33 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 push(Msg::Command(id));
             } else if code == CBN_SELCHANGE {
                 push(Msg::ComboChanged(id));
+            } else if code == EN_CHANGE {
+                push(Msg::Edited);
             }
             0
         }
         WM_NOTIFY => {
             let hdr = &*(lp as *const NMHDR);
-            if hdr.code == NM_CUSTOMDRAW && hdr.idFrom == ID_LIST as usize {
-                return draw_list_item(&*(lp as *const NMCUSTOMDRAW));
+            if hdr.idFrom == ID_LIST as usize {
+                match hdr.code {
+                    NM_CUSTOMDRAW => return draw_list_item(&*(lp as *const NMCUSTOMDRAW)),
+                    // The list would toggle a tick on its own on a click on the box and on any
+                    // double-click. A click anywhere on a picture does it instead (Msg::Clicked),
+                    // so only the space bar is left to the list.
+                    LVN_ITEMCHANGING if !FILLING.get() => {
+                        let nm = &*(lp as *const NMLISTVIEW);
+                        if nm.uChanged & 0x8 != 0 && (nm.uNewState ^ nm.uOldState) & LVIS_STATEIMAGEMASK != 0 && GetKeyState(VK_SPACE) >= 0 {
+                            return 1;
+                        }
+                    }
+                    NM_CLICK => {
+                        let nm = &*(lp as *const NMLISTVIEW);
+                        if nm.iItem >= 0 {
+                            push(Msg::Clicked(nm.iItem));
+                        }
+                    }
+                    _ => {}
+                }
             }
             // Changes made by code (FILLING) are not the user's: queued, they would only be seen
             // after the code is done, and select_current would answer them forever.
@@ -263,7 +294,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             0
         }
         WM_TIMER => {
-            push(Msg::Timer);
+            push(Msg::Timer(wp));
             0
         }
         WM_CTLCOLORSTATIC => {
@@ -277,7 +308,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             GetSysColorBrush(COLOR_WINDOW)
         }
         WM_CLOSE => {
-            DestroyWindow(hwnd);
+            // Through the queue: a change still waiting to be applied is saved first.
+            push(Msg::Command(ID_CLOSE));
             0
         }
         WM_DESTROY => {
@@ -302,17 +334,18 @@ struct Controls {
     only_free: HWND,
     only_focus: HWND,
     sound_yield: HWND,
-    // Changing tab.
+    // Playlist row (left, above the pictures).
     playlist_minutes: HWND,
     shuffle: HWND,
+    // Changing tab.
     fade: HWND,
     schedule: HWND,
     sched_time: [HWND; 2],
     sched_entry: [HWND; 2],
     folders: HWND,
-    // System tab.
-    monitor_mode: HWND,
+    // Look tab.
     fit: HWND,
+    // System tab.
     battery: HWND,
     pause_covered: HWND,
     pause_remote: HWND,
@@ -325,15 +358,16 @@ struct Controls {
     autostart: HWND,
 }
 
-/// The list draws its items itself; afterwards the picked one gets a frame in the system's
-/// highlight colour, so it stays plain to see while the focus is elsewhere in the window.
+/// The list draws its items itself; afterwards the picked one (or, for a playlist, every ticked
+/// one) gets a frame in the system's highlight colour, plain to see wherever the focus is.
 unsafe fn draw_list_item(cd: &NMCUSTOMDRAW) -> LRESULT {
     match cd.dwDrawStage {
         CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
         CDDS_ITEMPREPAINT => CDRF_NOTIFYPOSTPAINT,
         CDDS_ITEMPOSTPAINT => {
-            let state = SendMessageW(cd.hdr.hwndFrom, LVM_GETITEMSTATE, cd.dwItemSpec, LVIS_SELECTED as LPARAM) as u32;
-            if state & LVIS_SELECTED != 0 {
+            let state = SendMessageW(cd.hdr.hwndFrom, LVM_GETITEMSTATE, cd.dwItemSpec, (LVIS_SELECTED | LVIS_STATEIMAGEMASK) as LPARAM) as u32;
+            let marked = if PLAYLIST_MODE.get() { (state & LVIS_STATEIMAGEMASK) >> 12 == 2 } else { state & LVIS_SELECTED != 0 };
+            if marked {
                 let r = cd.rc;
                 let t = 4;
                 let brush = GetSysColorBrush(COLOR_HIGHLIGHT);
@@ -364,13 +398,30 @@ struct Launcher {
     list: HWND,
     images: isize,
     thumbs: thumbs::Shared,
-    for_monitor: HWND,
     monitors: usize,
+    /// Monitors: 0 the same everywhere, 1 each its own, 2 spanned.
+    mode: u32,
+    /// The monitor a click picks for while each has its own.
+    target: usize,
+    /// "One wallpaper" / "Playlist" and the monitor buttons (all, each monitor, spanned).
+    mode_buttons: [HWND; 2],
+    target_buttons: Vec<HWND>,
+    /// Interval and shuffle, shown instead of the monitor buttons for a playlist.
+    playlist_row: Vec<HWND>,
+    /// What a click on a picture does.
+    list_hint: HWND,
     /// The chosen wallpaper of each monitor (one entry unless "each its own").
     picks: Vec<String>,
     /// Ticked entries: the playlist.
     playlist: Vec<String>,
+    playlist_mode: bool,
+    /// The windmill's rows on the look tab, and the note shown instead when it is not chosen.
+    windmill_rows: Vec<HWND>,
+    windmill_note: HWND,
     tab: HWND,
+    tab_index: usize,
+    /// The running wallpaper is another (older) program than this one: "Übernehmen" updates it.
+    outdated: bool,
     pages: [Vec<HWND>; 4],
     c: Controls,
     status: HWND,
@@ -383,7 +434,8 @@ struct Launcher {
 
 pub fn run() {
     unsafe {
-        let existing = FindWindowW(wide(CLASS).as_ptr(), std::ptr::null());
+        // One window per settings file (a test with WINDMILL_INI gets its own).
+        let existing = if std::env::var_os("WINDMILL_INI").is_some() { 0 } else { FindWindowW(wide(CLASS).as_ptr(), std::ptr::null()) };
         if existing != 0 {
             ShowWindow(existing, SW_RESTORE);
             SetForegroundWindow(existing);
@@ -486,11 +538,21 @@ impl Launcher {
             list: 0,
             images: 0,
             thumbs: Arc::new(Mutex::new(Vec::new())),
-            for_monitor: 0,
-            monitors: desktop::monitors().len(),
+            monitors: desktop::monitors().len().max(1),
+            mode: 0,
+            target: 0,
+            mode_buttons: [0; 2],
+            target_buttons: Vec::new(),
+            playlist_row: Vec::new(),
+            list_hint: 0,
             picks: Vec::new(),
             playlist: Vec::new(),
+            playlist_mode: false,
+            windmill_rows: Vec::new(),
+            windmill_note: 0,
             tab: 0,
+            tab_index: 0,
+            outdated: outdated(),
             pages: Default::default(),
             c: Controls::default(),
             status: 0,
@@ -508,6 +570,7 @@ impl Launcher {
         // For screenshots of the other tabs: WINDMILL_TAB=1..3.
         let tab = std::env::var("WINDMILL_TAB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(3);
         SendMessageW(l.tab, 0x130C, tab, 0); // TCM_SETCURSEL
+        l.tab_index = tab;
         l.select_tab(tab);
         SetTimer(hwnd, TIMER_REFRESH, 1000, std::ptr::null());
         ShowWindow(hwnd, SW_SHOW);
@@ -581,11 +644,39 @@ impl Launcher {
         self.status = self.control("STATIC", "", SS_LEFT, 20, 50, WIDTH - 40, 22, 0);
         STATUS.store(self.status, Ordering::Relaxed);
 
-        // Left: the wallpapers.
-        self.control("STATIC", tr("Hintergrund", "Wallpaper"), SS_LEFT, LIST_X, TAB_Y + 6, 100, 20, 0);
-        self.for_monitor = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP, LIST_X + LIST_W - 180, TAB_Y + 2, 180, 200, ID_FOR_MONITOR);
-        self.list = self.control_ex(WS_EX_CLIENTEDGE, "SysListView32", "", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE | WS_TABSTOP, LIST_X, LIST_Y, LIST_W, LIST_H, ID_LIST);
-        SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, (LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER) as usize, (LVS_EX_CHECKBOXES | LVS_EX_DOUBLEBUFFER) as isize);
+        // Left, first row: what should run.
+        let toggle = BS_RADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP;
+        self.mode_buttons[0] = self.control("BUTTON", tr("Ein Hintergrund", "One wallpaper"), toggle | WS_GROUP, LIST_X, TAB_Y, 160, 28, ID_MODE_ONE);
+        self.mode_buttons[1] = self.control("BUTTON", tr("Playlist (wechselt ab)", "Playlist (takes turns)"), toggle, LIST_X + 164, TAB_Y, 160, 28, ID_MODE_PLAYLIST);
+
+        // Second row: the monitors (one wallpaper) or interval and order (playlist).
+        let row = TAB_Y + 34;
+        if self.monitors > 1 {
+            let mut labels = vec![tr("Alle Monitore", "All monitors").to_string()];
+            labels.extend((1..=self.monitors).map(|i| format!("{} {i}", tr("Nur Monitor", "Only monitor"))));
+            labels.push(tr("Über alle gespannt", "Spanned over all").into());
+            let n = labels.len() as i32;
+            let w = (LIST_W - 4 * (n - 1)) / n;
+            for (k, label) in labels.iter().enumerate() {
+                let style = if k == 0 { toggle | WS_GROUP } else { toggle };
+                let b = self.control("BUTTON", label, style, LIST_X + k as i32 * (w + 4), row, w, 26, ID_TARGET + k as u32);
+                self.target_buttons.push(b);
+            }
+        }
+        let lab = self.control("STATIC", tr("Wechsel", "Change"), SS_LEFT, LIST_X, row + 4, 60, 20, 0);
+        let mins: Vec<String> = PLAYLIST_MINUTES.iter().map(|&m| minutes_short(m)).collect();
+        self.c.playlist_minutes = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, LIST_X + 62, row, 150, 300, ID_OTHER);
+        for t in &mins {
+            SendMessageW(self.c.playlist_minutes, CB_ADDSTRING, 0, wide(t).as_ptr() as LPARAM);
+        }
+        self.c.shuffle = self.control("BUTTON", tr("Zufällige Reihenfolge", "Random order"), BS_AUTOCHECKBOX | WS_TABSTOP, LIST_X + 230, row + 2, 220, 22, ID_OTHER);
+        self.playlist_row = vec![lab, self.c.playlist_minutes, self.c.shuffle];
+
+        // Third row: what a click does. Then the pictures.
+        self.list_hint = self.control("STATIC", "", SS_LEFT, LIST_X, row + 34, LIST_W, 20, 0);
+        gray(self.list_hint);
+        self.list = self.control_ex(WS_EX_CLIENTEDGE, "SysListView32", "", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE | WS_TABSTOP | WS_GROUP, LIST_X, LIST_Y, LIST_W, LIST_H, ID_LIST);
+        SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER as usize, LVS_EX_DOUBLEBUFFER as isize);
         self.images = ImageList_Create(thumbs::W as i32, thumbs::H as i32, ILC_COLOR32, 64, 32);
         SendMessageW(self.list, LVM_SETIMAGELIST, 0, self.images);
         let spacing = ((thumbs::W as i32 + self.px(48)) & 0xFFFF) | ((thumbs::H as i32 + self.px(40)) << 16);
@@ -593,31 +684,37 @@ impl Launcher {
         let by = LIST_Y + LIST_H + 8;
         self.control("BUTTON", tr("Andere Datei …", "Other file …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X, by, 130, 28, ID_ADD_FILE);
         self.control("BUTTON", tr("Ordner hinzufügen …", "Add folder …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 138, by, 150, 28, ID_ADD_FOLDER);
-        let tip = self.control("STATIC", tr("Haken = Playlist
-Dateien hierher ziehen", "Tick = playlist
-Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
+        let tip = self.control("STATIC", tr("Videos, Bilder und Ordner\nkannst du hierher ziehen", "You can drop videos,\npictures and folders here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         gray(tip);
 
         // Right: tabs.
-        self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
-        for (i, name) in [tr("Windmühle", "Windmill"), tr("Ton", "Sound"), tr("Wechsel", "Changing"), "System"].iter().enumerate() {
+        self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS | WS_GROUP, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
+        for (i, name) in [tr("Darstellung", "Look"), tr("Ton", "Sound"), tr("Wechsel", "Changing"), "System"].iter().enumerate() {
             let mut text = wide(name);
             let item = TCITEMW { mask: TCIF_TEXT, dwState: 0, dwStateMask: 0, pszText: text.as_mut_ptr(), cchTextMax: 0, iImage: -1, lParam: 0 };
             SendMessageW(self.tab, TCM_INSERTITEMW, i, &item as *const TCITEMW as LPARAM);
         }
 
-        // Tab 0: windmill.
+        // Tab 0: the look. Videos and pictures, then the windmill (only while it is chosen).
+        let fits: Vec<String> = [tr("Füllen (Ränder abschneiden)", "Fill (crop the edges)"), tr("Einpassen (ganzes Bild)", "Fit (whole picture)")].iter().map(|s| s.to_string()).collect();
+        self.c.fit = self.row_combo(0, 0, tr("Videos und Bilder", "Videos and pictures"), &fits, ID_OTHER);
+        let before = self.pages[0].len();
         for (row, f) in FIELDS.iter().enumerate() {
-            let c = self.row_combo(0, row as i32, f.label(), &[], ID_FIELD + row as u32);
+            let c = self.row_combo(0, row as i32 + 1, f.label(), &[], ID_FIELD + row as u32);
             self.c.combos.push((*f, c, Vec::new()));
         }
-        self.c.show_progress = self.row_check(0, FIELDS.len() as i32, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER);
+        self.c.show_progress = self.row_check(0, FIELDS.len() as i32 + 1, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER);
+        self.windmill_rows = self.pages[0][before..].to_vec();
         self.note_text(
             0,
-            FIELDS.len() as i32 + 1,
-            tr("Gilt, wenn die Windmühle gezeigt wird – auch in Playlist und Zeitplan.", "Applies whenever the windmill is shown, also in the playlist and schedule."),
+            1,
+            tr(
+                "Die Windmühle hat hier viele eigene Einstellungen. Sie erscheinen, sobald du sie links wählst.",
+                "The windmill has many settings of its own here. They appear as soon as you choose it on the left.",
+            ),
             2,
         );
+        self.windmill_note = *self.pages[0].last().unwrap_or(&0);
 
         // Tab 1: sound.
         self.c.sound = self.row_check(1, 0, tr("Ton an (Videos mit Tonspur, Töne der Windmühle)", "Sound on (videos with sound, the windmill's notes)"), ID_SOUND);
@@ -640,15 +737,11 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         );
 
         // Tab 2: changing wallpapers.
-        let mins: Vec<String> = PLAYLIST_MINUTES.iter().map(|&m| if m == 0 { tr("Nie", "Never").into() } else { minutes_short(m) }).collect();
-        self.c.playlist_minutes = self.row_combo(2, 0, tr("Playlist wechseln", "Change playlist"), &mins, ID_OTHER);
-        self.c.shuffle = self.row_check(2, 1, tr("Zufällige Reihenfolge (auch in Diashows)", "Random order (also in slide shows)"), ID_OTHER);
         let fades: Vec<String> = FADES.iter().map(|&f| if f == 0.0 { tr("Hart (kein Überblenden)", "Cut (no crossfade)").into() } else { format!("{} s", number(f as f64)) }).collect();
-        self.c.fade = self.row_combo(2, 2, tr("Überblenden", "Crossfade"), &fades, ID_OTHER);
-        self.note_text(2, 3, tr("Die Playlist sind die Hintergründe mit Haken in der Liste links.", "The playlist are the wallpapers ticked on the left."), 1);
-        self.c.schedule = self.row_check(2, 4, tr("Zeitplan (statt Playlist): ab Uhrzeit dieser Hintergrund", "Schedule (instead of playlist): from this time this wallpaper"), ID_SCHEDULE);
+        self.c.fade = self.row_combo(2, 0, tr("Überblenden", "Crossfade"), &fades, ID_OTHER);
+        self.c.schedule = self.row_check(2, 2, tr("Zeitplan: ab dieser Uhrzeit diesen Hintergrund zeigen", "Schedule: from this time show this wallpaper"), ID_SCHEDULE);
         for k in 0..2 {
-            let y = PAGE_Y + (5 + k as i32) * ROW_H;
+            let y = PAGE_Y + (3 + k as i32) * ROW_H;
             let e = self.control_ex(WS_EX_CLIENTEDGE, "EDIT", if k == 0 { "07:00" } else { "20:00" }, ES_AUTOHSCROLL | WS_TABSTOP, PAGE_X + 20, y, 60, 24, 0);
             let c = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, PAGE_X + 90, y, TAB_W - 28 - 90, 300, ID_OTHER);
             SendMessageW(c, CB_SETMINVISIBLE, 12, 0);
@@ -656,44 +749,128 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
             self.c.sched_entry[k] = c;
             self.pages[2].extend([e, c]);
         }
-        self.c.folders = self.row_edit(2, 8, tr("Eigene Ordner", "Own folders"), 0);
-        self.note_text(2, 9, tr("Mehrere mit | trennen. Jeder Ordner erscheint auch als Diashow.", "Separate several with |. Every folder also appears as a slide show."), 1);
+        self.note_text(2, 5, tr("Ein Zeitplan geht vor Playlist und Auswahl.", "A schedule comes before the playlist and the choice."), 1);
+        self.c.folders = self.row_edit(2, 7, tr("Eigene Ordner", "Own folders"), 0);
+        self.note_text(2, 8, tr("Mehrere mit | trennen. Jeder Ordner erscheint auch als Diashow.", "Separate several with |. Every folder also appears as a slide show."), 1);
 
         // Tab 3: system.
-        let modes: Vec<String> = [tr("Überall dasselbe", "The same everywhere"), tr("Jeder Monitor eigenes", "Each monitor its own"), tr("Über alle gespannt", "Spanned over all")].iter().map(|s| s.to_string()).collect();
-        self.c.monitor_mode = self.row_combo(3, 0, tr("Monitore", "Monitors"), &modes, ID_MONITOR_MODE);
-        let fits: Vec<String> = [tr("Füllen (Ränder abschneiden)", "Fill (crop the edges)"), tr("Einpassen (ganzes Bild)", "Fit (whole picture)")].iter().map(|s| s.to_string()).collect();
-        self.c.fit = self.row_combo(3, 1, tr("Anpassung", "Fit"), &fits, ID_OTHER);
         let battery: Vec<String> = [tr("Wie am Netz", "As on mains"), tr("Halbe Bildrate", "Half frame rate"), tr("Pausieren", "Pause")].iter().map(|s| s.to_string()).collect();
-        self.c.battery = self.row_combo(3, 2, tr("Im Akkubetrieb", "On battery"), &battery, ID_OTHER);
-        self.c.pause_covered = self.row_check(3, 3, tr("Ruhen, solange der Desktop verdeckt ist", "Rest while the desktop is covered"), ID_OTHER);
-        self.c.pause_remote = self.row_check(3, 4, tr("Ruhen bei Fernzugriff (Remotedesktop)", "Rest in remote desktop sessions"), ID_OTHER);
-        self.c.programs = self.row_edit(3, 5, tr("Ruhen bei Programmen", "Rest with programs"), 0);
-        self.c.static_native = self.row_check(3, 6, tr("Standbilder an Windows übergeben (0 % CPU)", "Hand still images to Windows (0 % CPU)"), ID_OTHER);
-        self.c.mouse = self.row_check(3, 7, tr("Simulationen reagieren auf die Maus", "Simulations react to the mouse"), ID_OTHER);
-        self.c.hotkeys = self.row_check(3, 8, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER);
+        self.c.battery = self.row_combo(3, 0, tr("Im Akkubetrieb", "On battery"), &battery, ID_OTHER);
+        self.c.pause_covered = self.row_check(3, 1, tr("Ruhen, solange der Desktop verdeckt ist", "Rest while the desktop is covered"), ID_OTHER);
+        self.c.pause_remote = self.row_check(3, 2, tr("Ruhen bei Fernzugriff (Remotedesktop)", "Rest in remote desktop sessions"), ID_OTHER);
+        self.c.programs = self.row_edit(3, 3, tr("Ruhen bei Programmen", "Rest with programs"), 0);
+        self.c.static_native = self.row_check(3, 4, tr("Standbilder an Windows übergeben (0 % CPU)", "Hand still images to Windows (0 % CPU)"), ID_OTHER);
+        self.c.mouse = self.row_check(3, 5, tr("Simulationen reagieren auf die Maus", "Simulations react to the mouse"), ID_OTHER);
+        self.c.hotkeys = self.row_check(3, 6, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER);
         let langs: Vec<String> = [tr("Wie Windows", "Like Windows"), "Deutsch", "English"].iter().map(|s| s.to_string()).collect();
-        self.c.language = self.row_combo(3, 9, tr("Sprache", "Language"), &langs, ID_OTHER);
-        self.c.updates = self.row_check(3, 10, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
-        self.c.autostart = self.row_check(3, 11, tr("Mit Windows starten", "Start with Windows"), ID_OTHER);
+        self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
+        self.c.updates = self.row_check(3, 8, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
+        self.c.autostart = self.row_check(3, 9, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
 
         // The tab control goes below its pages (the first child is on top otherwise).
         SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         self.hint = self.control("STATIC", "", SS_LEFT, TAB_X, TAB_Y + TAB_H + 6, TAB_W, 36, 0);
         gray(self.hint);
         let y = HEIGHT - 20 - 30;
-        self.control("BUTTON", tr("Standardwerte", "Defaults"), BS_PUSHBUTTON | WS_TABSTOP, 20, y, 120, 30, ID_DEFAULTS);
+        self.control("BUTTON", tr("Standardwerte …", "Defaults …"), BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 20, y, 120, 30, ID_DEFAULTS);
         self.uninstall = self.control("BUTTON", tr("Deinstallieren …", "Uninstall …"), BS_PUSHBUTTON | WS_TABSTOP, 148, y, 130, 30, ID_UNINSTALL);
         self.stop = self.control("BUTTON", tr("Hintergrund beenden", "Stop wallpaper"), BS_PUSHBUTTON | WS_TABSTOP, WIDTH - 20 - 130 - 8 - 160, y, 160, 30, ID_STOP);
         self.start = self.control("BUTTON", tr("Starten", "Start"), BS_DEFPUSHBUTTON | WS_TABSTOP, WIDTH - 20 - 130, y, 130, 30, ID_START);
     }
 
     unsafe fn select_tab(&mut self, i: usize) {
+        self.tab_index = i;
         for (k, page) in self.pages.iter().enumerate() {
             for &h in page {
                 ShowWindow(h, if k == i { SW_SHOW } else { 0 });
             }
         }
+        self.show_windmill_rows();
+    }
+
+    /// The windmill's rows are shown while it is chosen somewhere, else a note says where they are.
+    unsafe fn show_windmill_rows(&self) {
+        if self.tab_index != 0 {
+            return;
+        }
+        let is = |v: &String| v.eq_ignore_ascii_case(library::WINDMILL);
+        let chosen = if self.playlist_mode { self.playlist.iter().any(is) } else { self.picks.iter().take(if self.mode == 1 { self.monitors } else { 1 }).any(is) };
+        for &h in &self.windmill_rows {
+            ShowWindow(h, if chosen { SW_SHOW } else { 0 });
+        }
+        ShowWindow(self.windmill_note, if chosen { 0 } else { SW_SHOW });
+    }
+
+    // ---- what runs: one wallpaper or a playlist, and the monitors --------------------------
+
+    /// Show the state of the mode and monitor buttons, the row under them and the hint.
+    unsafe fn update_mode(&mut self) {
+        PLAYLIST_MODE.set(self.playlist_mode);
+        SendMessageW(self.mode_buttons[0], BM_SETCHECK, (!self.playlist_mode) as usize, 0);
+        SendMessageW(self.mode_buttons[1], BM_SETCHECK, self.playlist_mode as usize, 0);
+        let active = match self.mode {
+            1 => 1 + self.target.min(self.monitors - 1),
+            2 => self.monitors + 1,
+            _ => 0,
+        };
+        for (k, &b) in self.target_buttons.iter().enumerate() {
+            SendMessageW(b, BM_SETCHECK, (k == active) as usize, 0);
+            ShowWindow(b, if self.playlist_mode { 0 } else { SW_SHOW });
+        }
+        for &h in &self.playlist_row {
+            ShowWindow(h, if self.playlist_mode { SW_SHOW } else { 0 });
+        }
+        let boxes = if self.playlist_mode { LVS_EX_CHECKBOXES } else { 0 };
+        SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_CHECKBOXES as usize, boxes as isize);
+        self.update_hint();
+        self.fill_list();
+        self.show_windmill_rows();
+    }
+
+    unsafe fn update_hint(&self) {
+        let text = if self.playlist_mode {
+            match self.playlist.len() {
+                0 => tr("Klicke die Bilder an, die abwechselnd laufen sollen.", "Click the pictures that should take turns.").to_string(),
+                1 => tr("1 Bild gewählt – klicke noch mindestens eins an.", "1 picture chosen – click at least one more.").to_string(),
+                n => format!("{n} {}", tr("Bilder wechseln sich ab. Klick nimmt eins dazu oder heraus.", "pictures take turns. A click adds or removes one.")),
+            }
+        } else if self.monitors < 2 {
+            tr("Klicke auf ein Bild, um es als Hintergrund zu nehmen.", "Click a picture to make it the wallpaper.").to_string()
+        } else {
+            match self.mode {
+                1 => format!("{} {}.", tr("Klicke auf das Bild für Monitor", "Click the picture for monitor"), self.target + 1),
+                2 => tr("Klicke auf ein Bild – es wird über alle Monitore gespannt.", "Click a picture – it is spanned over all monitors.").to_string(),
+                _ => tr("Klicke auf ein Bild – es läuft auf allen Monitoren.", "Click a picture – it runs on all monitors.").to_string(),
+            }
+        };
+        SetWindowTextW(self.list_hint, wide(&text).as_ptr());
+    }
+
+    /// A monitor button: 0 all, 1..=n one monitor, n + 1 spanned.
+    unsafe fn choose_target(&mut self, k: usize) {
+        let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
+        if k == 0 {
+            // Back to one for all: the one shown on the monitor picked last.
+            if self.mode == 1 {
+                let shown = self.picks.get(self.target).cloned().unwrap_or(first);
+                self.picks = vec![shown];
+            }
+            self.mode = 0;
+        } else if k <= self.monitors {
+            if self.mode != 1 {
+                self.picks = vec![first; self.monitors];
+            }
+            self.picks.resize(self.monitors, self.picks[0].clone());
+            self.mode = 1;
+            self.target = k - 1;
+        } else {
+            if self.mode == 1 {
+                self.picks.truncate(1);
+            }
+            self.mode = 2;
+        }
+        self.update_mode();
+        self.changed();
     }
 
     // ---- the list ------------------------------------------------------------------------
@@ -733,8 +910,10 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                 iGroup: 0,
             };
             SendMessageW(self.list, LVM_INSERTITEMW, 0, &item as *const LVITEMW as LPARAM);
-            let checked = self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&e.value));
-            self.set_state(i as i32, if checked { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
+            if self.playlist_mode {
+                let checked = self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&e.value));
+                self.set_state(i as i32, if checked { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
+            }
         }
         FILLING.set(false);
         self.select_current();
@@ -747,45 +926,39 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         SendMessageW(self.list, LVM_SETITEMSTATE, item as usize, &it as *const LVITEMW as LPARAM);
     }
 
-    /// Select the chosen wallpaper of the monitor shown in the "for" box.
+    /// Select the chosen wallpaper of the monitor the buttons point at (none for a playlist:
+    /// there the frames mark the ticked pictures).
     unsafe fn select_current(&mut self) {
-        let m = self.monitor_index();
-        let value = self.picks.get(m).cloned().unwrap_or_default();
-        let Some(i) = self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(&value)) else { return };
         FILLING.set(true);
         self.set_state(-1, 0, LVIS_SELECTED);
-        self.set_state(i as i32, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        SendMessageW(self.list, LVM_ENSUREVISIBLE, i, 0);
+        if !self.playlist_mode {
+            let m = if self.mode == 1 { self.target } else { 0 };
+            let value = self.picks.get(m).cloned().unwrap_or_default();
+            if let Some(i) = self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(&value)) {
+                self.set_state(i as i32, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                SendMessageW(self.list, LVM_ENSUREVISIBLE, i, 0);
+            }
+        }
         FILLING.set(false);
     }
 
-    fn monitor_index(&self) -> usize {
-        if self.mode() == 1 {
-            unsafe { SendMessageW(self.for_monitor, CB_GETCURSEL, 0, 0).max(0) as usize }
+    /// Add or remove a picture from the playlist.
+    unsafe fn toggle(&mut self, i: usize) {
+        let Some(v) = self.entries.get(i).map(|e| e.value.clone()) else { return };
+        let on = !self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&v));
+        if on {
+            self.playlist.push(v);
         } else {
-            0
+            self.playlist.retain(|p| !p.eq_ignore_ascii_case(&v));
         }
-    }
-
-    fn mode(&self) -> u32 {
-        unsafe { SendMessageW(self.c.monitor_mode, CB_GETCURSEL, 0, 0).clamp(0, 2) as u32 }
-    }
-
-    /// The "for" box: "all monitors", or one entry per monitor in "each its own".
-    unsafe fn fill_for_monitor(&mut self) {
-        SendMessageW(self.for_monitor, CB_RESETCONTENT, 0, 0);
-        if self.mode() == 1 && self.monitors > 1 {
-            for i in 0..self.monitors {
-                SendMessageW(self.for_monitor, CB_ADDSTRING, 0, wide(&format!("{} Monitor {}", tr("für", "for"), i + 1)).as_ptr() as LPARAM);
-            }
-            EnableWindow(self.for_monitor, 1);
-            let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
-            self.picks.resize(self.monitors, first);
-        } else {
-            SendMessageW(self.for_monitor, CB_ADDSTRING, 0, wide(tr("für alle Monitore", "for all monitors")).as_ptr() as LPARAM);
-            EnableWindow(self.for_monitor, 0);
-        }
-        SendMessageW(self.for_monitor, CB_SETCURSEL, 0, 0);
+        FILLING.set(true);
+        self.set_state(i as i32, if on { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
+        self.set_state(-1, 0, LVIS_SELECTED);
+        FILLING.set(false);
+        SendMessageW(self.list, LVM_REDRAWITEMS, i, i as isize);
+        self.update_hint();
+        self.show_windmill_rows();
+        self.changed();
     }
 
     /// Add entries (dropped or picked) unless they are there; returns the index of the first.
@@ -812,27 +985,22 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
     }
 
     unsafe fn pick(&mut self, index: usize) {
-        if let Some(e) = self.entries.get(index) {
-            let m = self.monitor_index();
-            if self.picks.len() <= m {
-                self.picks.resize(m + 1, e.value.clone());
+        let Some(v) = self.entries.get(index).map(|e| e.value.clone()) else { return };
+        if self.playlist_mode {
+            // Dropped or added files join the playlist.
+            if !self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&v)) {
+                self.toggle(index);
             }
-            self.picks[m] = e.value.clone();
-            self.select_current();
+            return;
         }
-    }
-
-    unsafe fn enable_dependent(&self) {
-        let sound = self.checked(self.c.sound) as BOOL;
-        for h in [self.c.volume, self.c.instrument, self.c.only_free, self.c.only_focus, self.c.sound_yield] {
-            EnableWindow(h, sound);
+        let m = if self.mode == 1 { self.target } else { 0 };
+        if self.picks.len() <= m {
+            self.picks.resize(m + 1, v.clone());
         }
-        let sched = self.checked(self.c.schedule) as BOOL;
-        for k in 0..2 {
-            EnableWindow(self.c.sched_time[k], sched);
-            EnableWindow(self.c.sched_entry[k], sched);
-        }
-        EnableWindow(self.c.playlist_minutes, (sched == 0) as BOOL);
+        self.picks[m] = v;
+        self.select_current();
+        self.show_windmill_rows();
+        self.changed();
     }
 
     unsafe fn fill_schedule_entries(&mut self) {
@@ -877,14 +1045,22 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                 }
             }
         }
+        self.mode = if self.monitors > 1 { s.monitor_mode.min(2) } else { 0 };
+        self.target = 0;
         self.picks = vec![s.wallpaper.clone()];
-        self.picks.extend(s.monitor_wallpapers.iter().cloned());
+        if self.mode == 1 {
+            self.picks.extend((1..self.monitors).map(|i| s.wallpaper_for(i).to_string()));
+        }
         self.playlist = s.playlist.clone();
+        // A "playlist" of one never changes: that is one wallpaper.
+        self.playlist_mode = s.playlist.len() > 1 && s.playlist_minutes > 0;
         let set_sel = |h: HWND, i: usize| SendMessageW(h, CB_SETCURSEL, i, 0);
         let check = |h: HWND, on: bool| SendMessageW(h, BM_SETCHECK, on as usize, 0);
-        set_sel(self.c.monitor_mode, s.monitor_mode as usize);
-        self.fill_for_monitor();
-        self.fill_list();
+        set_sel(self.c.playlist_minutes, PLAYLIST_MINUTES.iter().position(|&m| m >= s.playlist_minutes.max(1)).unwrap_or(3));
+        if s.playlist_minutes == 0 {
+            set_sel(self.c.playlist_minutes, PLAYLIST_MINUTES.iter().position(|&m| m == 15).unwrap_or(0));
+        }
+        check(self.c.shuffle, s.shuffle);
         check(self.c.show_progress, s.progress);
         check(self.c.sound, s.sound);
         set_sel(self.c.volume, VOLUMES.iter().position(|&v| v >= s.volume).unwrap_or(VOLUMES.len() - 1));
@@ -892,8 +1068,6 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         check(self.c.only_free, s.sound_only_free);
         check(self.c.only_focus, s.sound_only_focus);
         check(self.c.sound_yield, s.sound_yield);
-        set_sel(self.c.playlist_minutes, PLAYLIST_MINUTES.iter().position(|&m| m >= s.playlist_minutes).unwrap_or(0));
-        check(self.c.shuffle, s.shuffle);
         set_sel(self.c.fade, FADES.iter().position(|&f| f >= s.fade - 1e-3).unwrap_or(2));
         check(self.c.schedule, !s.schedule.is_empty());
         self.fill_schedule_entries();
@@ -918,15 +1092,13 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         set_sel(self.c.language, s.language as usize);
         check(self.c.updates, s.update_check);
         check(self.c.autostart, autostart);
-        self.enable_dependent();
+        self.update_mode();
     }
 
     unsafe fn read(&self) -> Settings {
         let mut s = self.settings.clone();
-        let mode = self.mode();
-        s.monitor_mode = mode;
-        s.wallpaper = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
-        s.monitor_wallpapers = if mode == 1 { self.picks.iter().skip(1).cloned().collect() } else { Vec::new() };
+        s.monitor_mode = self.mode;
+        s.monitor_wallpapers = if self.mode == 1 { self.picks.iter().skip(1).cloned().collect() } else { Vec::new() };
         for (f, c, values) in &self.c.combos {
             let sel = SendMessageW(*c, CB_GETCURSEL, 0, 0);
             if let Some(v) = usize::try_from(sel).ok().and_then(|i| values.get(i)) {
@@ -941,11 +1113,16 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         s.sound_only_free = self.checked(self.c.only_free);
         s.sound_only_focus = self.checked(self.c.only_focus);
         s.sound_yield = self.checked(self.c.sound_yield);
+        // The playlist is kept when "one wallpaper" is chosen, it only stops changing.
         s.playlist = self.entries.iter().filter(|e| self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&e.value))).map(|e| e.value.clone()).collect();
-        s.playlist_minutes = PLAYLIST_MINUTES[sel(self.c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
-        if !s.playlist.is_empty() && s.playlist_minutes == 0 {
-            // Ticked something but no interval: a sensible default.
-            s.playlist_minutes = 15;
+        let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
+        if self.playlist_mode && !s.playlist.is_empty() {
+            s.playlist_minutes = PLAYLIST_MINUTES[sel(self.c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
+            // It starts with the picked wallpaper if that is in it, else with its first.
+            s.wallpaper = if s.playlist.iter().any(|p| p.eq_ignore_ascii_case(&first)) { first } else { s.playlist[0].clone() };
+        } else {
+            s.playlist_minutes = 0;
+            s.wallpaper = first;
         }
         s.shuffle = self.checked(self.c.shuffle);
         s.fade = FADES[sel(self.c.fade).min(FADES.len() - 1)];
@@ -977,15 +1154,53 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         SendMessageW(h, BM_GETCHECK, 0, 0) as usize == BST_CHECKED
     }
 
+    /// Something was changed: while the wallpaper runs it is saved and shown shortly after
+    /// (a moment later, so typing or quick clicks are taken together).
+    unsafe fn changed(&mut self) {
+        if RUNNING.load(Ordering::Relaxed) && !self.outdated {
+            SetTimer(self.hwnd, TIMER_APPLY, 300, std::ptr::null());
+        }
+    }
+
+    /// Save and show the changes in the running wallpaper.
+    unsafe fn apply_live(&mut self) {
+        KillTimer(self.hwnd, TIMER_APPLY);
+        let s = self.read();
+        if s == self.settings || install::running() == 0 {
+            return;
+        }
+        if let Err(e) = s.save(&settings::path()) {
+            message_box(self.hwnd, &format!("{}\n{e}", tr("Die Einstellungen konnten nicht gespeichert werden:", "The settings could not be saved:")), MB_OK | MB_ICONERROR);
+            return;
+        }
+        self.settings = s;
+        install::reload_settings();
+        self.note = Some(tr("Gespeichert.", "Saved."));
+        self.refresh_status();
+    }
+
     unsafe fn refresh_status(&mut self) {
         let running = install::running() != 0;
         RUNNING.store(running, Ordering::Relaxed);
-        let mut text = if running { tr("●  Läuft als Hintergrundbild.", "●  Running as the wallpaper.") } else { tr("○  Läuft gerade nicht.", "○  Not running.") }.to_string();
+        let mut text = if !running {
+            tr("○  Läuft gerade nicht. „Starten“ zeigt deine Auswahl als Hintergrund.", "○  Not running. \"Start\" shows your choice as the wallpaper.").to_string()
+        } else if self.outdated {
+            tr("●  Eine ältere Version läuft. „Übernehmen“ ersetzt sie durch diese.", "●  An older version is running. \"Apply\" replaces it with this one.").to_string()
+        } else {
+            tr("●  Läuft. Jede Änderung wird sofort übernommen.", "●  Running. Every change is applied at once.").to_string()
+        };
         if let Some(note) = self.note {
             text = format!("{text}  {note}");
         }
         SetWindowTextW(self.status, wide(&text).as_ptr());
-        SetWindowTextW(self.start, wide(if running { tr("Übernehmen", "Apply") } else { tr("Starten", "Start") }).as_ptr());
+        let button = if !running {
+            tr("Starten", "Start")
+        } else if self.outdated {
+            tr("Übernehmen", "Apply")
+        } else {
+            tr("Fertig", "Done")
+        };
+        SetWindowTextW(self.start, wide(button).as_ptr());
         EnableWindow(self.stop, running as BOOL);
         EnableWindow(self.uninstall, install::is_installed() as BOOL);
         let hint = if install::is_installed() {
@@ -998,7 +1213,8 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
 
     unsafe fn handle(&mut self, m: Msg) {
         match m {
-            Msg::Timer => {
+            Msg::Timer(TIMER_APPLY) => self.apply_live(),
+            Msg::Timer(_) => {
                 let running = install::running() != 0;
                 if running != RUNNING.load(Ordering::Relaxed) {
                     self.note = None;
@@ -1025,34 +1241,63 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                     return;
                 }
                 let i = item as usize;
-                if new & LVIS_SELECTED != 0 && old & LVIS_SELECTED == 0 {
-                    self.pick(i);
-                }
-                let (now_checked, was) = ((new & LVIS_STATEIMAGEMASK) >> 12, (old & LVIS_STATEIMAGEMASK) >> 12);
-                if now_checked != was && now_checked != 0 && was != 0 {
-                    if let Some(e) = self.entries.get(i) {
-                        let v = e.value.clone();
-                        if now_checked == 2 {
+                if self.playlist_mode {
+                    // The space bar ticks or unticks (clicks come as Msg::Clicked).
+                    let (now, was) = ((new & LVIS_STATEIMAGEMASK) >> 12, (old & LVIS_STATEIMAGEMASK) >> 12);
+                    if now != was && now != 0 && was != 0 {
+                        let v = self.entries.get(i).map(|e| e.value.clone()).unwrap_or_default();
+                        if now == 2 {
                             if !self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&v)) {
                                 self.playlist.push(v);
-                            }
-                            // A playlist that never changes would be no playlist: show what will apply.
-                            if SendMessageW(self.c.playlist_minutes, CB_GETCURSEL, 0, 0) <= 0 {
-                                let k = PLAYLIST_MINUTES.iter().position(|&m| m == 15).unwrap_or(0);
-                                SendMessageW(self.c.playlist_minutes, CB_SETCURSEL, k, 0);
                             }
                         } else {
                             self.playlist.retain(|p| !p.eq_ignore_ascii_case(&v));
                         }
+                        self.update_hint();
+                        self.show_windmill_rows();
+                        self.changed();
+                    }
+                } else if new & LVIS_SELECTED != 0 && old & LVIS_SELECTED == 0 {
+                    self.pick(i);
+                }
+            }
+            Msg::Clicked(item) => {
+                if self.playlist_mode && item >= 0 {
+                    self.toggle(item as usize);
+                }
+            }
+            Msg::Command(ID_MODE_ONE) | Msg::Command(ID_MODE_PLAYLIST) => {
+                let on = matches!(m, Msg::Command(ID_MODE_PLAYLIST));
+                if on != self.playlist_mode {
+                    self.playlist_mode = on;
+                    if on && self.playlist.is_empty() {
+                        // Start the playlist with what runs now.
+                        if let Some(p) = self.picks.first().cloned() {
+                            self.playlist.push(p);
+                        }
+                    }
+                    self.update_mode();
+                    self.changed();
+                }
+            }
+            Msg::Command(id) if (ID_TARGET..ID_TARGET + self.monitors as u32 + 2).contains(&id) => {
+                self.choose_target((id - ID_TARGET) as usize);
+            }
+            Msg::Command(ID_AUTOSTART) => {
+                if install::is_installed() {
+                    let exe = install::installed_exe();
+                    let on = self.checked(self.c.autostart);
+                    if !install::set_autostart(if on { Some(&exe) } else { None }) {
+                        message_box(self.hwnd, tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), MB_OK | MB_ICONWARNING);
                     }
                 }
             }
-            Msg::ComboChanged(ID_FOR_MONITOR) => self.select_current(),
-            Msg::ComboChanged(ID_MONITOR_MODE) => {
-                self.fill_for_monitor();
-                self.select_current();
+            Msg::ComboChanged(ID_LANGUAGE) => {
+                self.note = Some(tr("Die Sprache gilt beim nächsten Öffnen.", "The language applies the next time this opens."));
+                self.refresh_status();
+                self.changed();
             }
-            Msg::ComboChanged(_) => {}
+            Msg::ComboChanged(_) | Msg::Edited => self.changed(),
             Msg::Dropped(files) => {
                 let new: Vec<Entry> = files.iter().filter_map(|p| Entry::file(p)).collect();
                 if new.is_empty() {
@@ -1086,17 +1331,31 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                     }
                 }
             }
-            Msg::Command(ID_SOUND) | Msg::Command(ID_SCHEDULE) => self.enable_dependent(),
-            Msg::Command(ID_START) => self.apply(),
+            Msg::Command(ID_START) => {
+                if RUNNING.load(Ordering::Relaxed) && !self.outdated {
+                    self.apply_live();
+                    DestroyWindow(self.hwnd);
+                } else {
+                    self.apply();
+                }
+            }
             Msg::Command(ID_STOP) => {
+                KillTimer(self.hwnd, TIMER_APPLY);
                 install::stop_wallpaper();
                 self.note = Some(tr("Beendet.", "Stopped."));
                 self.refresh_status();
             }
             Msg::Command(ID_DEFAULTS) => {
-                let cur = self.read();
-                let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, ..Settings::default() };
-                self.show(&d, true);
+                let ask = tr(
+                    "Alle Einstellungen auf die Standardwerte zurücksetzen?\n\nDer gewählte Hintergrund und deine Ordner bleiben.",
+                    "Reset every setting to its default?\n\nThe chosen wallpaper and your folders stay.",
+                );
+                if message_box(self.hwnd, ask, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+                    let cur = self.read();
+                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, ..Settings::default() };
+                    self.show(&d, true);
+                    self.changed();
+                }
             }
             Msg::Command(ID_UNINSTALL) => {
                 if confirm_uninstall(self.hwnd) {
@@ -1106,14 +1365,19 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                 }
             }
             Msg::Command(ID_CLOSE) => {
+                if RUNNING.load(Ordering::Relaxed) && !self.outdated {
+                    self.apply_live();
+                }
                 DestroyWindow(self.hwnd);
             }
-            Msg::Command(_) => {}
+            // Tick boxes on the tabs.
+            Msg::Command(_) => self.changed(),
         }
     }
 
     /// Set up (or update) the installed copy, save the settings, then apply them live or start.
     unsafe fn apply(&mut self) {
+        KillTimer(self.hwnd, TIMER_APPLY);
         let s = self.read();
         let exe = match install::install() {
             Ok(exe) => exe,
@@ -1141,7 +1405,7 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         }
         if install::running() != 0 {
             install::reload_settings();
-            self.note = Some(tr("Änderungen übernommen.", "Changes applied."));
+            self.note = Some(tr("Übernommen.", "Applied."));
         } else {
             match install::start_wallpaper(&exe) {
                 Ok(()) => {
@@ -1159,7 +1423,20 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                 }
             }
         }
+        self.outdated = outdated();
         self.refresh_status();
+    }
+}
+
+/// Whether the running wallpaper is another program than this one (an older version).
+fn outdated() -> bool {
+    let (Some(running), Ok(me)) = (install::running_exe(), std::env::current_exe()) else { return false };
+    if running.to_string_lossy().eq_ignore_ascii_case(&me.to_string_lossy()) {
+        return false;
+    }
+    match (std::fs::read(&running), std::fs::read(&me)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => true,
     }
 }
 

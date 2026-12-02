@@ -104,20 +104,26 @@ Datei, die man auf die exe zieht, wird sofort zum Hintergrund.
 
 Das Einstellungsfenster zeigt links jeden Hintergrund als Vorschaubild. Simulationen werden
 dafür kurz echt gerendert, Videos zeigen das Vorschaubild ihrer Quelle oder Windows'
-Miniaturbild. Ein **Haken** nimmt einen Hintergrund in die Playlist auf. Dateien und Ordner
-kann man ins Fenster ziehen. Rechts liegen vier Reiter:
+Miniaturbild. Oben wählt man, was laufen soll:
 
-- **Windmühle**: Stil, Punkte, Tempo, Richtung, Startlinie, Spur, Leuchtkraft, Bildrate,
-  automatische Wechsel, Fortschritt.
+- **Ein Hintergrund**: Ein Klick auf ein Bild nimmt es. Darüber die Monitore: alle gleich,
+  nur Monitor 1, 2, … (jeder bekommt sein eigenes Bild) oder ein Bild über alle gespannt.
+- **Playlist**: Ein Klick nimmt ein Bild dazu oder wieder heraus, daneben stehen Intervall
+  und Zufall.
+
+Dateien und Ordner kann man ins Fenster ziehen. Rechts liegen vier Reiter:
+
+- **Darstellung**: Anpassung von Videos und Bildern; ist die Windmühle gewählt, ihre Stil,
+  Punkte, Tempo, Richtung, Startlinie, Spur, Leuchtkraft, Bildrate, automatische Wechsel,
+  Fortschritt.
 - **Ton**: an/aus, Lautstärke, Klang der Windmühle und wann Ton erlaubt ist (siehe unten).
-- **Wechsel**: Playlist-Intervall, Zufall, Überblenden, Zeitplan (z. B. ab 7 Uhr die
-  Windmühle, ab 20 Uhr ein Nachtvideo), eigene Ordner.
-- **System**: Monitore (überall dasselbe, jeder sein eigenes, über alle gespannt),
-  Anpassung, Akkubetrieb, Ruhen bei verdecktem Desktop, Fernzugriff und bestimmten
+- **Wechsel**: Überblenden, Zeitplan (z. B. ab 7 Uhr die Windmühle, ab 20 Uhr ein
+  Nachtvideo), eigene Ordner.
+- **System**: Akkubetrieb, Ruhen bei verdecktem Desktop, Fernzugriff und bestimmten
   Programmen, Standbilder an Windows übergeben, Maus, Tastenkürzel, Sprache (Deutsch/
   Englisch), Update-Prüfung, Autostart.
 
-„Übernehmen“ ändert das laufende Hintergrundbild sofort, ohne Neustart. Das Menü am Symbol in
+Läuft der Hintergrund, wirkt jede Änderung sofort, ohne Neustart. Das Menü am Symbol in
 der Taskleiste hat die wichtigsten Einstellungen, dazu Pause, nächster Hintergrund, Ton und
 Beenden.
 
