@@ -486,6 +486,10 @@ impl NativeWallpaper {
                 let mut s = std::slice::from_raw_parts(id, len).to_vec();
                 s.push(0);
                 CoTaskMemFree(id as *mut c_void);
+                // Some systems answer with empty ids (which then mean "all monitors").
+                if len == 0 {
+                    continue;
+                }
                 let mut r = RECT::default();
                 if crate::vcall!(self.dw, 7, fn(*const u16, *mut RECT) -> i32, s.as_ptr(), &mut r) >= 0 && r == rect {
                     return Some(s);
@@ -495,11 +499,25 @@ impl NativeWallpaper {
         }
     }
 
+    /// Windows can address the monitor at `rect` on its own.
+    pub fn knows(&self, rect: RECT) -> bool {
+        self.monitor_id(rect).is_some()
+    }
+
     pub fn get(&self, rect: RECT) -> Option<String> {
         let id = self.monitor_id(rect)?;
+        self.get_id(id.as_ptr())
+    }
+
+    /// The picture of all monitors (when they show the same).
+    pub fn get_all(&self) -> Option<String> {
+        self.get_id(std::ptr::null())
+    }
+
+    fn get_id(&self, id: *const u16) -> Option<String> {
         unsafe {
             let mut p: *mut u16 = std::ptr::null_mut();
-            if crate::vcall!(self.dw, 4, fn(*const u16, *mut *mut u16) -> i32, id.as_ptr(), &mut p) < 0 || p.is_null() {
+            if crate::vcall!(self.dw, 4, fn(*const u16, *mut *mut u16) -> i32, id, &mut p) < 0 || p.is_null() {
                 return None;
             }
             let mut len = 0;
@@ -512,12 +530,57 @@ impl NativeWallpaper {
         }
     }
 
-    /// Show `path` on the monitor at `rect`; `fit` 0 fill, 1 fit.
-    pub fn set(&self, rect: RECT, path: &str, fit: u32) -> bool {
+    /// Show `path` on the monitor at `rect`.
+    pub fn set(&self, rect: RECT, path: &str) -> bool {
         let Some(id) = self.monitor_id(rect) else { return false };
+        unsafe { crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, id.as_ptr(), wide(path).as_ptr()) >= 0 }
+    }
+
+    /// Show `path` on every monitor.
+    pub fn set_all(&self, path: &str) -> bool {
+        unsafe { crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, std::ptr::null(), wide(path).as_ptr()) >= 0 }
+    }
+
+    /// How Windows fits its wallpapers (one setting for all monitors): DWPOS_* (3 fit, 4 fill).
+    pub fn position(&self) -> Option<u32> {
+        let mut p = 0u32;
+        (unsafe { crate::vcall!(self.dw, 11, fn(*mut u32) -> i32, &mut p) } >= 0).then_some(p)
+    }
+
+    pub fn set_position(&self, p: u32) {
+        unsafe { crate::vcall!(self.dw, 10, fn(u32) -> i32, p) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Prints how IDesktopWallpaper and EnumDisplayMonitors see the monitors (cargo test -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn native_monitors() {
         unsafe {
-            crate::vcall!(self.dw, 10, fn(u32) -> i32, if fit == 1 { 3 } else { 4 });
-            crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, id.as_ptr(), wide(path).as_ptr()) >= 0
+            SetProcessDPIAware();
+            CoInitializeEx(std::ptr::null_mut(), 0x2);
+            let nw = NativeWallpaper::new().expect("IDesktopWallpaper");
+            let mut count = 0u32;
+            crate::vcall!(nw.dw, 6, fn(*mut u32) -> i32, &mut count);
+            for i in 0..count {
+                let mut id: *mut u16 = std::ptr::null_mut();
+                let hr = crate::vcall!(nw.dw, 5, fn(u32, *mut *mut u16) -> i32, i, &mut id);
+                let mut len = 0;
+                while !id.is_null() && *id.add(len) != 0 {
+                    len += 1;
+                }
+                let s = if id.is_null() { Vec::new() } else { std::slice::from_raw_parts(id, len + 1).to_vec() };
+                let mut r = RECT::default();
+                let hr2 = crate::vcall!(nw.dw, 7, fn(*const u16, *mut RECT) -> i32, s.as_ptr(), &mut r);
+                println!("{i}: hr={hr:#x} rect hr={hr2:#x} {},{},{},{} id={}", r.left, r.top, r.right, r.bottom, String::from_utf16_lossy(&s[..len]));
+            }
+            for m in monitors() {
+                println!("monitor {},{},{},{}", m.rect.left, m.rect.top, m.rect.right, m.rect.bottom);
+            }
         }
     }
 }

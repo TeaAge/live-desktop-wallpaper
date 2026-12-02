@@ -167,6 +167,11 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, _: u32, _: HWND, object: i
 
 static LOG: OnceLock<(PathBuf, Instant)> = OnceLock::new();
 
+/// Line of original-hintergrund.txt with Windows' own fit setting (DWPOS_*).
+const POSITION_KEY: &str = "position|";
+/// Line of original-hintergrund.txt with the picture of all monitors (no monitor ids known).
+const ALL_KEY: &str = "alle|";
+
 pub fn log(msg: &str) {
     let Some((path, start)) = LOG.get() else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -401,6 +406,8 @@ struct App {
     next_slow_check: Instant,
     next_sound_check: Instant,
     next_background: Instant,
+    /// Playlist and schedule are compared now and then (by time: still images draw no frames).
+    next_rotation_check: Instant,
     user_paused: bool,
     /// Why everything rests (locked, display off, battery, remote, program), if it does.
     resting: Option<String>,
@@ -581,6 +588,7 @@ impl App {
             next_slow_check: now,
             next_sound_check: now,
             next_background: now,
+            next_rotation_check: now,
             user_paused: false,
             resting: None,
             display_on: true,
@@ -958,6 +966,8 @@ impl App {
     }
 
     // ---- Windows' own wallpaper for still images ----------------------------------------------
+    // original-hintergrund.txt: "left,top,right,bottom|path" per monitor (or "alle|path"),
+    // "position|n" once.
 
     fn originals_path() -> PathBuf {
         settings::dir().join("original-hintergrund.txt")
@@ -969,23 +979,47 @@ impl App {
         }
         let Some(nw) = &self.native else { return false };
         let monitors = self.screens[i].monitors.clone();
+        // Some systems give no usable monitor ids: then only "all monitors" can be set, which
+        // is right as long as every monitor shows the same picture anyway.
+        let per_monitor = monitors.iter().all(|m| nw.knows(*m));
+        if !per_monitor && self.settings.monitor_mode == 1 {
+            log(&format!("Monitor {}: Windows nennt keine Monitor-Kennungen, Standbild wird selbst gezeigt", i + 1));
+            return false;
+        }
         // Remember what Windows showed before (once, in a file: survives a crash).
         let file = Self::originals_path();
         let mut saved = std::fs::read_to_string(&file).unwrap_or_default();
-        for m in &monitors {
-            let key = format!("{},{},{},{}|", m.left, m.top, m.right, m.bottom);
-            if !saved.lines().any(|l| l.starts_with(&key)) {
-                if let Some(orig) = nw.get(*m) {
+        if !saved.lines().any(|l| l.starts_with(POSITION_KEY)) {
+            if let Some(p) = nw.position() {
+                saved.push_str(&format!("{POSITION_KEY}{p}\n"));
+            }
+        }
+        let keys: Vec<(String, Option<RECT>)> = if per_monitor {
+            monitors.iter().map(|m| (format!("{},{},{},{}|", m.left, m.top, m.right, m.bottom), Some(*m))).collect()
+        } else {
+            vec![(ALL_KEY.to_string(), None)]
+        };
+        for (key, m) in &keys {
+            if !saved.lines().any(|l| l.starts_with(key.as_str())) {
+                let orig = match m {
+                    Some(m) => nw.get(*m),
+                    None => nw.get_all(),
+                };
+                if let Some(orig) = orig {
                     saved.push_str(&format!("{key}{orig}\n"));
                 }
             }
         }
         let _ = std::fs::write(&file, &saved);
-        let mut ok = true;
-        for m in &monitors {
-            ok &= nw.set(*m, &path.display().to_string(), self.settings.fit);
-        }
-        log(&format!("Monitor {}: Standbild an Windows übergeben ({})", i + 1, if ok { "ok" } else { "fehlgeschlagen" }));
+        nw.set_position(if self.settings.fit == 1 { 3 } else { 4 });
+        let picture = path.display().to_string();
+        let ok = if per_monitor { monitors.iter().fold(true, |ok, m| nw.set(*m, &picture) && ok) } else { nw.set_all(&picture) };
+        log(&format!(
+            "Monitor {}: Standbild an Windows übergeben{} ({})",
+            i + 1,
+            if per_monitor { "" } else { " (für alle Monitore)" },
+            if ok { "ok" } else { "fehlgeschlagen" }
+        ));
         ok
     }
 
@@ -998,14 +1032,23 @@ impl App {
         }
         let Some(nw) = &self.native else { return };
         let mut rest = String::new();
+        let mut position = None;
         for line in saved.lines() {
+            if let Some(p) = line.strip_prefix(POSITION_KEY) {
+                position = p.trim().parse::<u32>().ok();
+                continue;
+            }
+            if let Some(p) = line.strip_prefix(ALL_KEY) {
+                nw.set_all(p);
+                continue;
+            }
             let Some((key, path)) = line.split_once('|') else { continue };
             let v: Vec<i32> = key.split(',').filter_map(|x| x.parse().ok()).collect();
             if v.len() == 4 {
                 let m = RECT { left: v[0], top: v[1], right: v[2], bottom: v[3] };
                 let inside = m.left >= rect.left && m.top >= rect.top && m.right <= rect.right && m.bottom <= rect.bottom;
                 if inside {
-                    nw.set(m, path, 0);
+                    nw.set(m, path);
                     continue;
                 }
             }
@@ -1013,8 +1056,15 @@ impl App {
             rest.push('\n');
         }
         if rest.is_empty() {
+            // Every monitor has its own picture back: now the fit too (it is shared).
+            if let Some(p) = position {
+                nw.set_position(p);
+            }
             let _ = std::fs::remove_file(&file);
         } else {
+            if let Some(p) = position {
+                rest.push_str(&format!("{POSITION_KEY}{p}\n"));
+            }
             let _ = std::fs::write(&file, rest);
         }
     }
@@ -1981,10 +2031,11 @@ impl App {
             }
         }
         self.advance_rotations(false);
-        if self.wallpaper && !self.tray_added && self.frames % 600 == 599 {
-            self.add_tray();
-        }
         if self.wallpaper && now >= self.next_tip {
+            // The tray may not have existed at start (autostart before Explorer): try again.
+            if !self.tray_added {
+                self.add_tray();
+            }
             self.update_tray();
             self.next_tip = now + Duration::from_secs(30);
         }
@@ -2064,7 +2115,8 @@ impl App {
             }
         }
         // Schedule and playlist: switch when the wanted value changed (checked cheaply).
-        if self.frames % 120 == 0 || force {
+        if force || now >= self.next_rotation_check {
+            self.next_rotation_check = now + Duration::from_secs(2);
             self.update_wallpapers(true);
         }
     }
@@ -2111,8 +2163,13 @@ impl App {
             let due = force
                 || match pace {
                     Pace::Vsync(_) => {
+                        // The loop wakes every n-th vertical blank (n = refresh / cap, see run):
+                        // on 200 Hz with 60 wanted that is every 15 ms, a little less than 1/60 s.
+                        // Half a tick of slack, or every other tick would be skipped (33 instead of 60).
                         let cap = self.fps_cap(pace).unwrap_or(60).max(1);
-                        now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - 0.25 / self.refresh.max(1) as f64
+                        let refresh = self.refresh.max(1);
+                        let tick = (refresh / cap).max(1) as f64 / refresh as f64;
+                        now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - tick / 2.0
                     }
                     // Compared with the time now: scenes may answer "right now" with Instant::now().
                     Pace::At(t) => t <= Instant::now(),

@@ -201,6 +201,11 @@ static GRAY: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static STATUS: AtomicIsize = AtomicIsize::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
+thread_local! {
+    /// The list is being filled or selected by code: its change notifications are not clicks.
+    static FILLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn gray(h: HWND) {
     if let Ok(mut g) = GRAY.lock() {
         g.push(h);
@@ -225,7 +230,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_NOTIFY => {
             let hdr = &*(lp as *const NMHDR);
-            if hdr.code == LVN_ITEMCHANGED && hdr.idFrom == ID_LIST as usize {
+            // Changes made by code (FILLING) are not the user's: queued, they would only be seen
+            // after the code is done, and select_current would answer them forever.
+            if hdr.code == LVN_ITEMCHANGED && hdr.idFrom == ID_LIST as usize && !FILLING.get() {
                 let nm = &*(lp as *const NMLISTVIEW);
                 if nm.uChanged & 0x8 != 0 {
                     push(Msg::ListChanged { item: nm.iItem, new: nm.uNewState, old: nm.uOldState });
@@ -327,8 +334,6 @@ struct Launcher {
     list: HWND,
     images: isize,
     thumbs: thumbs::Shared,
-    /// Ignore list notifications while the list is filled by code.
-    filling: bool,
     for_monitor: HWND,
     monitors: usize,
     /// The chosen wallpaper of each monitor (one entry unless "each its own").
@@ -451,7 +456,6 @@ impl Launcher {
             list: 0,
             images: 0,
             thumbs: Arc::new(Mutex::new(Vec::new())),
-            filling: false,
             for_monitor: 0,
             monitors: desktop::monitors().len(),
             picks: Vec::new(),
@@ -660,7 +664,7 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
 
     /// Fill the list with every entry (pictures as far as they are made).
     unsafe fn fill_list(&mut self) {
-        self.filling = true;
+        FILLING.set(true);
         SendMessageW(self.list, LVM_DELETEALLITEMS, 0, 0);
         ImageList_Remove(self.images, -1);
         let blank = vec![40u8; (thumbs::W * thumbs::H * 4) as usize];
@@ -696,7 +700,7 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
             let checked = self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&e.value));
             self.set_state(i as i32, if checked { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
         }
-        self.filling = false;
+        FILLING.set(false);
         self.select_current();
     }
 
@@ -712,11 +716,11 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         let m = self.monitor_index();
         let value = self.picks.get(m).cloned().unwrap_or_default();
         let Some(i) = self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(&value)) else { return };
-        self.filling = true;
+        FILLING.set(true);
         self.set_state(-1, 0, LVIS_SELECTED);
         self.set_state(i as i32, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         SendMessageW(self.list, LVM_ENSUREVISIBLE, i, 0);
-        self.filling = false;
+        FILLING.set(false);
         self.enable_windmill();
     }
 
@@ -992,7 +996,7 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                 }
             }
             Msg::ListChanged { item, new, old } => {
-                if self.filling || item < 0 {
+                if item < 0 {
                     return;
                 }
                 let i = item as usize;

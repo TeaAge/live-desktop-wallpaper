@@ -169,20 +169,22 @@ ihm. Ohne etwas zu spielen, ist das Audiogerät geschlossen.
 ### Sparsam
 
 Gemessen auf einer GTX 1080 Ti (i7-7700) mit 200-Hz-Monitor, CPU-Anteil eines Kerns. 1.1 und
-1.2 liefen direkt nacheinander unter denselben Bedingungen. Der PC war dabei zeitweise in einem
-starken Energiesparmodus; die absoluten Prozentwerte können deshalb höher sein als bei vollem
-Takt. Die Verhältnisse zwischen 1.1 und 1.2 gelten trotzdem.
+1.2 liefen jeweils direkt nacheinander unter denselben Bedingungen. Die Videos wurden in einem
+starken Energiesparmodus gemessen (die absoluten Werte sind dort höher als bei vollem Takt, die
+Verhältnisse gelten trotzdem); Windmühle und Simulationen bei vollem Takt. Auf 200 Hz zeichnet
+„60 Bilder/s“ jedes dritte Bild, also 67 Bilder/s.
 
 | Hintergrund | 1.1 | 1.2 |
 |---|---|---|
-| Windmühle, Fenster 1920×1080, 60 Bilder/s | 9,0 %, 147 MB RAM | **7,5 %, 63 MB RAM** |
-| Windmühle als Hintergrund auf zwei Monitoren (2560×1440 + 1920×1080) | – (nur ein Monitor) | 4,9 % |
+| Windmühle, Fenster 1920×1080, 60 Bilder/s | 6,0 %, 159 MB RAM | **5,3 %, 63 MB RAM** |
+| Windmühle als Hintergrund auf zwei Monitoren (2560×1440 + 1920×1080) | – (nur ein Monitor) | 8–11 % |
 | Video 4K60 H.264, Fenster 1920×1080 | 33 % (Media Foundation) | **11 %** (eigener Decoder) |
 | Video 4K30 H.264, Fenster 1920×1080 | 16 % | **11 %** |
 | Video 4K30 HEVC, Fenster 1920×1080 | 17 % | **9 %** |
-| Bild als Hintergrund | – | **0,0 %** |
-| Spiel des Lebens / Schwarm / Himmel / Mandelbrot, zwei Monitore | – | 6 % / 6 % / 2 % / 2 % |
+| Bild als Hintergrund (auch an Windows übergeben) | – | **0,0 %** |
+| Spiel des Lebens (15/s) / Schwarm (67/s) / Himmel (20/s) / Mandelbrot (33/s), zwei Monitore | – | 10 % / 5 % / 4 % / 3 % |
 | Verdeckt, gesperrt, Bildschirm aus | 0 % | 0 % |
+| Einstellungsfenster, offen ohne Eingabe | 0 % | 0 % |
 
 Was dafür sorgt:
 - **Ein Grafikgerät**: Alles zeichnet mit D3D11. OpenGL wird nur für GLSL-Shader geladen.
