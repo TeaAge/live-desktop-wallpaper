@@ -12,6 +12,20 @@ pub const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> GUID {
 
 pub const IID_IUNKNOWN: GUID = guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 
+/// Call vtable slot `$slot` of the interface `$obj` (a [`Com`]):
+/// `vcall!(obj, 8, fn(u32, u32) -> i32, a, b)`. The interface pointer is passed first.
+#[macro_export]
+macro_rules! vcall {
+    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)*) => {{
+        let o: &$crate::com::Com = &$obj;
+        o.slot::<unsafe extern "system" fn(*mut ::std::ffi::c_void $(, $t)*) -> $r>($slot)(o.0 $(, $arg)*)
+    }};
+    ($obj:expr, $slot:expr, fn($($t:ty),*) $(, $arg:expr)*) => {{
+        let o: &$crate::com::Com = &$obj;
+        o.slot::<unsafe extern "system" fn(*mut ::std::ffi::c_void $(, $t)*)>($slot)(o.0 $(, $arg)*)
+    }};
+}
+
 /// An owned COM interface pointer; released on drop.
 pub struct Com(pub *mut c_void);
 
@@ -32,6 +46,17 @@ impl Com {
         debug_assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<usize>());
         let vtable = *(self.0 as *const *const usize);
         std::mem::transmute_copy::<usize, F>(&*vtable.add(index))
+    }
+
+    /// Another owning pointer to the same object (AddRef).
+    ///
+    /// # Safety
+    /// The pointer must be a live interface (or null).
+    pub unsafe fn clone_ref(&self) -> Com {
+        if !self.0.is_null() {
+            self.slot::<unsafe extern "system" fn(*mut c_void) -> u32>(1)(self.0);
+        }
+        Com(self.0)
     }
 
     /// # Safety

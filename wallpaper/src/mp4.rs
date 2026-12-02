@@ -1,6 +1,6 @@
-//! A small MP4 (ISO BMFF) reader: just enough to play an HEVC video track. It reads the
-//! sample tables of the first video track (`stts`, `ctts`, `stsc`, `stsz`/`stz2`, `stco`/
-//! `co64`) and the decoder configuration (`hvcC`). Samples are read from the file on demand.
+//! A small MP4 (ISO BMFF) reader: just enough to play an H.264 or HEVC video track. It reads
+//! the sample tables of the first video track (`stts`, `ctts`, `stsc`, `stsz`, `stco`/`co64`)
+//! and the decoder configuration (`avcC`/`hvcC`). Samples are read from the file on demand.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,12 +14,19 @@ pub struct Sample {
     pub duration: u32,
 }
 
-pub struct HevcTrack {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    H264,
+    Hevc,
+}
+
+pub struct VideoTrack {
     file: File,
+    pub codec: Codec,
     pub timescale: u32,
     /// Bytes of each NAL length prefix in the samples.
     pub length_size: usize,
-    /// VPS, SPS, PPS (and SEI) from `hvcC`.
+    /// SPS and PPS from `avcC`, or VPS, SPS, PPS (and SEI) from `hvcC`.
     pub parameter_sets: Vec<Vec<u8>>,
     pub samples: Vec<Sample>,
     /// Length of one loop in track time units.
@@ -65,11 +72,11 @@ fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
 
 /// Whether `path` is an MP4 whose first video track is HEVC (`hvc1`/`hev1`).
 pub fn is_hevc(path: &Path) -> bool {
-    matches!(HevcTrack::open(path), Ok(Some(_)))
+    matches!(VideoTrack::open(path), Ok(Some(t)) if t.codec == Codec::Hevc)
 }
 
-impl HevcTrack {
-    /// `Ok(None)` if the file is no MP4 with an HEVC video track.
+impl VideoTrack {
+    /// `Ok(None)` if the file is no MP4 with an H.264 or HEVC video track.
     pub fn open(path: &Path) -> Result<Option<Self>, String> {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -110,16 +117,16 @@ impl HevcTrack {
                 continue;
             }
             if let Some(track) = Self::from_trak(trak) {
-                let (timescale, width, height, length_size, parameter_sets, samples, duration) = track?;
+                let (codec, (timescale, width, height, length_size, parameter_sets, samples, duration)) = track?;
                 let _ = (width, height);
-                return Ok(Some(HevcTrack { file, timescale, length_size, parameter_sets, samples, duration }));
+                return Ok(Some(VideoTrack { file, codec, timescale, length_size, parameter_sets, samples, duration }));
             }
         }
         Ok(None)
     }
 
     #[allow(clippy::type_complexity)]
-    fn from_trak(trak: &[u8]) -> Option<Result<(u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64), String>> {
+    fn from_trak(trak: &[u8]) -> Option<Result<(Codec, (u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64)), String>> {
         let mdia = child(trak, b"mdia")?;
         let hdlr = child(mdia, b"hdlr")?;
         if hdlr.get(8..12)? != b"vide" {
@@ -129,32 +136,50 @@ impl HevcTrack {
         let stsd = child(stbl, b"stsd")?;
         // stsd: version/flags, count, then sample entries.
         let entry = boxes(stsd.get(8..)?).into_iter().next()?;
-        if &entry.0 != b"hvc1" && &entry.0 != b"hev1" {
-            return None;
-        }
-        Some(Self::parse_track(mdia, stbl, entry.1))
+        let codec = match &entry.0 {
+            b"hvc1" | b"hev1" => Codec::Hevc,
+            b"avc1" | b"avc3" => Codec::H264,
+            _ => return None,
+        };
+        Some(Self::parse_track(codec, mdia, stbl, entry.1).map(|t| (codec, t)))
     }
 
     #[allow(clippy::type_complexity)]
-    fn parse_track(mdia: &[u8], stbl: &[u8], entry: &[u8]) -> Result<(u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64), String> {
+    fn parse_track(codec: Codec, mdia: &[u8], stbl: &[u8], entry: &[u8]) -> Result<(u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64), String> {
         let bad = || "MP4-Tabellen unvollständig".to_string();
         let mdhd = child(mdia, b"mdhd").ok_or_else(bad)?;
         let timescale = if mdhd[0] == 1 { be32(mdhd, 20) } else { be32(mdhd, 12) }.ok_or_else(bad)?;
         // VisualSampleEntry: 6 reserved + 2 index + 16 + width/height at 24/26, 78 bytes total.
         let width = be16(entry, 24).ok_or_else(bad)? as u32;
         let height = be16(entry, 26).ok_or_else(bad)? as u32;
-        let hvcc = child(entry.get(78..).ok_or_else(bad)?, b"hvcC").ok_or_else(bad)?;
-        let length_size = (*hvcc.get(21).ok_or_else(bad)? as usize & 3) + 1;
         let mut parameter_sets = Vec::new();
-        let arrays = *hvcc.get(22).ok_or_else(bad)? as usize;
-        let mut at = 23;
-        for _ in 0..arrays {
-            let count = be16(hvcc, at + 1).ok_or_else(bad)? as usize;
-            at += 3;
-            for _ in 0..count {
-                let n = be16(hvcc, at).ok_or_else(bad)? as usize;
-                parameter_sets.push(hvcc.get(at + 2..at + 2 + n).ok_or_else(bad)?.to_vec());
-                at += 2 + n;
+        let length_size;
+        if codec == Codec::Hevc {
+            let hvcc = child(entry.get(78..).ok_or_else(bad)?, b"hvcC").ok_or_else(bad)?;
+            length_size = (*hvcc.get(21).ok_or_else(bad)? as usize & 3) + 1;
+            let arrays = *hvcc.get(22).ok_or_else(bad)? as usize;
+            let mut at = 23;
+            for _ in 0..arrays {
+                let count = be16(hvcc, at + 1).ok_or_else(bad)? as usize;
+                at += 3;
+                for _ in 0..count {
+                    let n = be16(hvcc, at).ok_or_else(bad)? as usize;
+                    parameter_sets.push(hvcc.get(at + 2..at + 2 + n).ok_or_else(bad)?.to_vec());
+                    at += 2 + n;
+                }
+            }
+        } else {
+            let avcc = child(entry.get(78..).ok_or_else(bad)?, b"avcC").ok_or_else(bad)?;
+            length_size = (*avcc.get(4).ok_or_else(bad)? as usize & 3) + 1;
+            let mut at = 5;
+            for kind in 0..2 {
+                let count = (*avcc.get(at).ok_or_else(bad)? as usize) & if kind == 0 { 0x1F } else { 0xFF };
+                at += 1;
+                for _ in 0..count {
+                    let n = be16(avcc, at).ok_or_else(bad)? as usize;
+                    parameter_sets.push(avcc.get(at + 2..at + 2 + n).ok_or_else(bad)?.to_vec());
+                    at += 2 + n;
+                }
             }
         }
 

@@ -1,30 +1,68 @@
-//! What can be shown: the built-in simulations and media files. Media come from Wallpaper
-//! Alive (its Steam Workshop folder, found through Steam's library list) and from files the
-//! user picks. Nothing is copied: the wallpapers are played where they are.
+//! What can be shown: the built-in simulations, shaders and media files. Media come from
+//! Wallpaper Alive and Wallpaper Engine (their Steam Workshop folders, found through Steam's
+//! library list), Lively Wallpaper, folders the user adds and files the user picks. Nothing
+//! is copied: the wallpapers are played where they are.
 
 use std::path::{Path, PathBuf};
+
+use crate::i18n::tr;
 
 /// Setting value of the built-in windmill simulation.
 pub const WINDMILL: &str = "windmuehle";
 
-/// Steam app id of Wallpaper Alive; its workshop items live in `workshop/content/<id>`.
+/// Setting values of folders shown as a slide show start with this.
+pub const FOLDER_PREFIX: &str = "ordner:";
+
+/// Steam app ids whose workshop items we can show.
 const WALLPAPER_ALIVE_APP: &str = "2003310";
+const WALLPAPER_ENGINE_APP: &str = "431960";
+
+/// The built-in simulations: setting value, German and English title.
+pub const BUILTINS: &[(&str, &str, &str)] = &[
+    (WINDMILL, "Windmühle", "Windmill"),
+    ("leben", "Spiel des Lebens", "Game of Life"),
+    ("schwarm", "Vogelschwarm", "Flocking birds"),
+    ("reaktion", "Reaktion und Diffusion", "Reaction-diffusion"),
+    ("pendel", "Doppelpendel (Chaos)", "Double pendulums (chaos)"),
+    ("lorenz", "Lorenz-Attraktor", "Lorenz attractor"),
+    ("fourier", "Fourier-Epizykel", "Fourier epicycles"),
+    ("sonnensystem", "Sonnensystem in Echtzeit", "Solar system in real time"),
+    ("mandelbrot", "Mandelbrot-Zoom", "Mandelbrot zoom"),
+    ("himmel", "Himmel nach Tageszeit", "Sky by time of day"),
+    ("polarlicht", "Polarlicht", "Aurora"),
+    ("plasma", "Plasma", "Plasma"),
+    ("spektrum", "Klangspektrum (reagiert auf Ton)", "Sound spectrum (reacts to audio)"),
+];
+
+/// The built-in simulation a setting value names.
+pub fn builtin(value: &str) -> Option<&'static str> {
+    BUILTINS.iter().find(|b| b.0.eq_ignore_ascii_case(value)).map(|b| b.0)
+}
+
+pub fn builtin_title(value: &str) -> Option<String> {
+    BUILTINS.iter().find(|b| b.0.eq_ignore_ascii_case(value)).map(|b| tr(b.1, b.2).to_string())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Simulation,
+    Shader,
     Video,
     Image,
     Gif,
+    /// A folder shown as a slide show.
+    Folder,
 }
 
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Simulation => "Simulation",
-            Kind::Video => "Video",
-            Kind::Image => "Bild",
-            Kind::Gif => "GIF",
+            Kind::Simulation => tr("Simulation", "Simulation"),
+            Kind::Shader => tr("Shader", "Shader"),
+            Kind::Video => tr("Video", "Video"),
+            Kind::Image => tr("Bild", "Image"),
+            Kind::Gif => tr("GIF", "GIF"),
+            Kind::Folder => tr("Diashow", "Slide show"),
         }
     }
 }
@@ -36,6 +74,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
         "mp4" | "m4v" | "webm" | "mkv" | "mov" | "wmv" | "avi" => Some(Kind::Video),
         "gif" => Some(Kind::Gif),
         "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff" | "jxr" | "webp" | "heic" => Some(Kind::Image),
+        "glsl" | "frag" | "hlsl" | "fx" => Some(Kind::Shader),
         _ => None,
     }
 }
@@ -46,71 +85,339 @@ pub struct Entry {
     pub kind: Kind,
     /// Where it comes from ("Wallpaper Alive", "Datei", ...).
     pub source: &'static str,
-    /// The settings value: [`WINDMILL`] or the media file's path.
+    /// The settings value: a built-in name, a file path or `ordner:` + folder.
     pub value: String,
+    /// A preview picture, if the source has one.
+    pub preview: Option<PathBuf>,
 }
 
 impl Entry {
     pub fn windmill() -> Self {
-        Entry { title: "Windmühle".into(), kind: Kind::Simulation, source: "eingebaut", value: WINDMILL.into() }
+        Self::builtin(&BUILTINS[0])
+    }
+
+    fn builtin(b: &(&str, &str, &str)) -> Self {
+        Entry { title: tr(b.1, b.2).to_string(), kind: Kind::Simulation, source: "eingebaut", value: b.0.to_string(), preview: None }
     }
 
     /// An entry for any media file the user picked.
     pub fn file(path: &Path) -> Option<Self> {
+        if path.is_dir() {
+            return Some(Self::folder(path));
+        }
         let kind = kind_of(path)?;
         let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Some(Entry { title, kind, source: "Datei", value: path.display().to_string() })
+        Some(Entry { title, kind, source: "Datei", value: path.display().to_string(), preview: None })
+    }
+
+    pub fn folder(path: &Path) -> Self {
+        let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        Entry {
+            title: format!("{}: {name}", tr("Diashow", "Slide show")),
+            kind: Kind::Folder,
+            source: "Ordner",
+            value: format!("{FOLDER_PREFIX}{}", path.display()),
+            preview: None,
+        }
     }
 
     pub fn path(&self) -> Option<PathBuf> {
-        (self.kind != Kind::Simulation).then(|| PathBuf::from(&self.value))
+        match self.kind {
+            Kind::Simulation => None,
+            Kind::Folder => Some(PathBuf::from(&self.value[FOLDER_PREFIX.len()..])),
+            _ => Some(PathBuf::from(&self.value)),
+        }
     }
 }
 
-/// Everything available: the simulations first, then the media sorted by title.
-pub fn scan() -> Vec<Entry> {
+/// The media files of a folder (for slide shows), sorted by name.
+pub fn folder_items(dir: &Path) -> Vec<String> {
+    let mut items: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| r.flatten().map(|f| f.path()).filter(|p| p.is_file() && matches!(kind_of(p), Some(Kind::Video | Kind::Image | Kind::Gif))).map(|p| p.display().to_string()).collect())
+        .unwrap_or_default();
+    items.sort_by_key(|p| p.to_lowercase());
+    items
+}
+
+/// Folder that holds the user's own shaders (made with two examples on first use).
+pub fn shader_dir() -> PathBuf {
+    crate::settings::dir().join("shader")
+}
+
+/// Everything available: the simulations first, then shaders and media sorted by title.
+pub fn scan(settings: &crate::settings::Settings) -> Vec<Entry> {
     let mut media = Vec::new();
-    for dir in wallpaper_alive_dirs() {
-        let Ok(items) = std::fs::read_dir(&dir) else { continue };
-        for item in items.flatten() {
-            if let Some(e) = wallpaper_alive_item(&item.path()) {
+    for dir in workshop_dirs(WALLPAPER_ALIVE_APP) {
+        for item in read_dirs(&dir) {
+            if let Some(e) = wallpaper_alive_item(&item) {
                 media.push(e);
             }
         }
     }
-    media.sort_by_key(|e| e.title.to_lowercase());
-    let mut all = vec![Entry::windmill()];
+    let mut we_dirs = workshop_dirs(WALLPAPER_ENGINE_APP);
+    for lib in steam_libraries() {
+        for sub in ["myprojects", "defaultprojects"] {
+            let d = lib.join("steamapps").join("common").join("wallpaper_engine").join("projects").join(sub);
+            if d.is_dir() {
+                we_dirs.push(d);
+            }
+        }
+    }
+    for dir in we_dirs {
+        for item in read_dirs(&dir) {
+            if let Some(e) = wallpaper_engine_item(&item) {
+                media.push(e);
+            }
+        }
+    }
+    for dir in lively_dirs() {
+        for item in read_dirs(&dir) {
+            if let Some(e) = lively_item(&item) {
+                media.push(e);
+            }
+        }
+    }
+    let shaders = shader_dir();
+    ensure_examples(&shaders);
+    for p in read_files(&shaders) {
+        if kind_of(&p) == Some(Kind::Shader) {
+            if let Some(mut e) = Entry::file(&p) {
+                e.source = "Shader";
+                media.push(e);
+            }
+        }
+    }
+    let mut folders = Vec::new();
+    for f in &settings.folders {
+        let dir = PathBuf::from(f);
+        if !dir.is_dir() {
+            continue;
+        }
+        folders.push(Entry::folder(&dir));
+        for p in read_files(&dir) {
+            if let Some(mut e) = Entry::file(&p).filter(|e| e.kind != Kind::Folder) {
+                e.source = "Ordner";
+                media.push(e);
+            }
+        }
+    }
+    media.sort_by_key(|e| (kind_rank(e.kind), e.title.to_lowercase()));
+    let mut all: Vec<Entry> = BUILTINS.iter().map(Entry::builtin).collect();
+    all.extend(folders);
     all.extend(media);
     all
 }
 
-/// The entry for a settings value: one from the library, else a plain file.
+fn kind_rank(k: Kind) -> u8 {
+    match k {
+        Kind::Simulation => 0,
+        Kind::Shader => 1,
+        Kind::Folder => 2,
+        _ => 3,
+    }
+}
+
+thread_local! {
+    static CACHE: std::cell::RefCell<Option<(std::time::Instant, Vec<String>, Vec<Entry>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// [`scan`], at most every 20 seconds (scene changes look values up often).
+pub fn scan_cached(settings: &crate::settings::Settings) -> Vec<Entry> {
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((at, folders, entries)) = c.as_ref() {
+            if at.elapsed().as_secs() < 20 && *folders == settings.folders {
+                return entries.clone();
+            }
+        }
+        let entries = scan(settings);
+        *c = Some((std::time::Instant::now(), settings.folders.clone(), entries.clone()));
+        entries
+    })
+}
+
+/// The entry for a settings value: one from the library, else a plain file or folder.
 pub fn find(entries: &[Entry], value: &str) -> Option<Entry> {
     if let Some(e) = entries.iter().find(|e| e.value.eq_ignore_ascii_case(value)) {
         return Some(e.clone());
     }
-    if value == WINDMILL {
-        return Some(Entry::windmill());
+    if let Some(b) = BUILTINS.iter().find(|b| b.0.eq_ignore_ascii_case(value)) {
+        return Some(Entry::builtin(b));
+    }
+    if let Some(dir) = value.strip_prefix(FOLDER_PREFIX) {
+        return Some(Entry::folder(Path::new(dir)));
     }
     Entry::file(Path::new(value))
 }
 
-/// One workshop item: a folder with `info.json` (`{"title": ...}`), the media file and a
+fn read_dirs(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|r| r.flatten().map(|f| f.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default()
+}
+
+fn read_files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).map(|r| r.flatten().map(|f| f.path()).filter(|p| p.is_file()).collect()).unwrap_or_default()
+}
+
+fn preview_in(dir: &Path) -> Option<PathBuf> {
+    read_files(dir).into_iter().find(|p| {
+        p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("preview")) && matches!(kind_of(p), Some(Kind::Image | Kind::Gif))
+    })
+}
+
+/// One Wallpaper Alive item: a folder with `info.json` (`{"title": ...}`), the media file and a
 /// `preview.*` image.
 fn wallpaper_alive_item(dir: &Path) -> Option<Entry> {
-    let files: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|f| f.path()).filter(|p| p.is_file()).collect();
+    let files = read_files(dir);
     let is_preview = |p: &PathBuf| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("preview"));
     // The largest media file that is not the preview.
     let media = files
         .iter()
-        .filter(|p| !is_preview(p) && kind_of(p).is_some())
+        .filter(|p| !is_preview(p) && matches!(kind_of(p), Some(Kind::Video | Kind::Image | Kind::Gif)))
         .max_by_key(|p| std::fs::metadata(p).map_or(0, |m| m.len()))?;
     let title = std::fs::read_to_string(dir.join("info.json"))
         .ok()
         .and_then(|t| json_string(&t, "title"))
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| media.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-    Some(Entry { title: title.trim().to_string(), kind: kind_of(media)?, source: "Wallpaper Alive", value: media.display().to_string() })
+    Some(Entry {
+        title: title.trim().to_string(),
+        kind: kind_of(media)?,
+        source: "Wallpaper Alive",
+        value: media.display().to_string(),
+        preview: preview_in(dir),
+    })
+}
+
+/// One Wallpaper Engine item: `project.json` with `"type": "video"` and `"file"`. Scenes and
+/// web wallpapers need Wallpaper Engine itself and are left out.
+fn wallpaper_engine_item(dir: &Path) -> Option<Entry> {
+    let json = std::fs::read_to_string(dir.join("project.json")).ok()?;
+    let kind = json_top_string(&json, "type")?;
+    if !kind.eq_ignore_ascii_case("video") {
+        return None;
+    }
+    let file = dir.join(json_top_string(&json, "file")?);
+    let kind = kind_of(&file).filter(|k| *k == Kind::Video)?;
+    if !file.is_file() {
+        return None;
+    }
+    let title = json_top_string(&json, "title").filter(|t| !t.trim().is_empty()).unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let preview = json_top_string(&json, "preview").map(|p| dir.join(p)).filter(|p| p.is_file());
+    Some(Entry { title: title.trim().to_string(), kind, source: "Wallpaper Engine", value: file.display().to_string(), preview })
+}
+
+/// One Lively Wallpaper item: `LivelyInfo.json` with `"Title"` and `"FileName"`; videos,
+/// GIFs and pictures only.
+fn lively_item(dir: &Path) -> Option<Entry> {
+    let json = std::fs::read_to_string(dir.join("LivelyInfo.json")).ok()?;
+    let json = json.trim_start_matches('\u{feff}');
+    let name = json_top_string(json, "FileName").or_else(|| json_top_string(json, "fileName"))?;
+    let file = if Path::new(&name).is_absolute() { PathBuf::from(&name) } else { dir.join(&name) };
+    let kind = kind_of(&file).filter(|k| matches!(k, Kind::Video | Kind::Image | Kind::Gif))?;
+    if !file.is_file() {
+        return None;
+    }
+    let title = json_top_string(json, "Title").or_else(|| json_top_string(json, "title")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    let preview = json_top_string(json, "Thumbnail").map(|p| if Path::new(&p).is_absolute() { PathBuf::from(p) } else { dir.join(p) }).filter(|p| p.is_file());
+    Some(Entry { title: title.trim().to_string(), kind, source: "Lively", value: file.display().to_string(), preview })
+}
+
+fn lively_dirs() -> Vec<PathBuf> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return Vec::new() };
+    let mut dirs = vec![local.join("Lively Wallpaper").join("Library").join("wallpapers")];
+    if let Ok(packages) = std::fs::read_dir(local.join("Packages")) {
+        for p in packages.flatten() {
+            if p.file_name().to_string_lossy().to_ascii_lowercase().contains("livelywallpaper") {
+                dirs.push(p.path().join("LocalCache").join("Local").join("Lively Wallpaper").join("Library").join("wallpapers"));
+            }
+        }
+    }
+    dirs.into_iter().filter(|d| d.is_dir()).collect()
+}
+
+/// Two small example shaders, so the feature can be found.
+fn ensure_examples(dir: &Path) {
+    if dir.exists() {
+        return;
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let _ = std::fs::write(dir.join("Beispiel Wellen.glsl"), EXAMPLE_GLSL);
+    let _ = std::fs::write(dir.join("Beispiel Ringe.hlsl"), EXAMPLE_HLSL);
+}
+
+const EXAMPLE_GLSL: &str = "// Shadertoy-kompatibel: mainImage, iTime, iResolution, iMouse, iChannel0 (Ton).\n\
+// Shadertoy compatible: mainImage, iTime, iResolution, iMouse, iChannel0 (audio).\n\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n\
+    vec2 uv = fragCoord / iResolution.xy;\n\
+    float bass = texture(iChannel0, vec2(0.02, 0.25)).x;\n\
+    float w = sin(uv.x * 10.0 + iTime) * 0.1 + sin(uv.x * 23.0 - iTime * 1.7) * 0.05;\n\
+    float d = abs(uv.y - 0.5 - w * (1.0 + bass));\n\
+    vec3 col = vec3(0.05, 0.07, 0.12) + vec3(0.3, 0.6, 1.0) * 0.004 / max(d, 0.002);\n\
+    fragColor = vec4(col, 1.0);\n\
+}\n";
+
+const EXAMPLE_HLSL: &str = "// float4 mainImage(float2 fragCoord) mit iTime, iResolution, iMouse, iAudio[8] (32 Bänder).\n\
+// float4 mainImage(float2 fragCoord) with iTime, iResolution, iMouse, iAudio[8] (32 bands).\n\
+float4 mainImage(float2 fragCoord) {\n\
+    float2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y;\n\
+    float r = length(p);\n\
+    float bass = iAudio[0].x;\n\
+    float ring = 0.5 + 0.5 * sin(r * 40.0 - iTime * 2.0 + bass * 6.0);\n\
+    float3 col = lerp(float3(0.04, 0.05, 0.1), float3(1.0, 0.55, 0.2), pow(ring, 8.0) * exp(-r * 2.0));\n\
+    return float4(col, 1.0);\n\
+}\n";
+
+/// The string value of `"key"` in the top-level object of a JSON text (nested objects with
+/// the same key, like Wallpaper Engine's property `"type"`s, are skipped).
+pub fn json_top_string(text: &str, key: &str) -> Option<String> {
+    let b = text.as_bytes();
+    let (mut i, mut depth) = (0usize, 0i32);
+    while i < b.len() {
+        match b[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => {
+                let (s, end) = read_json_string(text, i)?;
+                i = end;
+                if depth == 1 && s == key {
+                    let rest = text[i..].trim_start().strip_prefix(':')?.trim_start();
+                    if rest.starts_with('"') {
+                        let at = text.len() - rest.len();
+                        return read_json_string(text, at).map(|(v, _)| v);
+                    }
+                    return None;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The JSON string starting at byte `at` (a quote) and the byte after its closing quote.
+fn read_json_string(text: &str, at: usize) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut chars = text[at + 1..].char_indices();
+    while let Some((k, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, at + 1 + k + 1)),
+            '\\' => match chars.next()?.1 {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).map(|x| x.1).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?).unwrap_or('?'));
+                }
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 /// The string value of `"key": "..."` in a small JSON text (with the usual escapes).
@@ -137,8 +444,8 @@ pub fn json_string(text: &str, key: &str) -> Option<String> {
     None
 }
 
-/// `workshop/content/2003310` in every Steam library that has it.
-fn wallpaper_alive_dirs() -> Vec<PathBuf> {
+/// Every Steam library folder.
+fn steam_libraries() -> Vec<PathBuf> {
     let mut libs = Vec::new();
     if let Some(steam) = steam_path() {
         libs.push(steam.clone());
@@ -146,14 +453,18 @@ fn wallpaper_alive_dirs() -> Vec<PathBuf> {
             libs.extend(vdf_paths(&vdf).into_iter().map(PathBuf::from));
         }
     }
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for lib in libs {
-        let d = lib.join("steamapps").join("workshop").join("content").join(WALLPAPER_ALIVE_APP);
-        if d.is_dir() && !dirs.iter().any(|x| x.to_string_lossy().eq_ignore_ascii_case(&d.to_string_lossy())) {
-            dirs.push(d);
+    let mut out: Vec<PathBuf> = Vec::new();
+    for l in libs {
+        if !out.iter().any(|x| x.to_string_lossy().eq_ignore_ascii_case(&l.to_string_lossy())) {
+            out.push(l);
         }
     }
-    dirs
+    out
+}
+
+/// `workshop/content/<app>` in every Steam library that has it.
+fn workshop_dirs(app: &str) -> Vec<PathBuf> {
+    steam_libraries().into_iter().map(|lib| lib.join("steamapps").join("workshop").join("content").join(app)).filter(|d| d.is_dir()).collect()
 }
 
 /// The `"path" "..."` values of Steam's `libraryfolders.vdf`.
@@ -203,5 +514,30 @@ mod tests {
         assert_eq!(kind_of(Path::new("a/B.MP4")), Some(Kind::Video));
         assert_eq!(kind_of(Path::new("preview.gif")), Some(Kind::Gif));
         assert_eq!(kind_of(Path::new("info.json")), None);
+        assert_eq!(kind_of(Path::new("x.frag")), Some(Kind::Shader));
+    }
+
+    #[test]
+    fn reads_wallpaper_engine_and_lively_items() {
+        let dir = std::env::temp_dir().join(format!("windmill-lib-test-{}", std::process::id()));
+        let we = dir.join("we");
+        std::fs::create_dir_all(&we).unwrap();
+        std::fs::write(we.join("project.json"), r#"{"file":"clip.mp4","general":{"properties":{"c":{"type":"color"}}},"preview":"preview.jpg","title":"Waldsee","type":"video"}"#).unwrap();
+        std::fs::write(we.join("clip.mp4"), b"x").unwrap();
+        let e = wallpaper_engine_item(&we).unwrap();
+        assert_eq!(e.title, "Waldsee");
+        assert_eq!(e.kind, Kind::Video);
+        std::fs::write(we.join("project.json"), r#"{"file":"scene.json","title":"S","type":"scene"}"#).unwrap();
+        assert!(wallpaper_engine_item(&we).is_none());
+        let lv = dir.join("lv");
+        std::fs::create_dir_all(&lv).unwrap();
+        std::fs::write(lv.join("LivelyInfo.json"), "\u{feff}{\"Title\": \"Regen\", \"Type\": 7, \"FileName\": \"regen.webm\"}").unwrap();
+        std::fs::write(lv.join("regen.webm"), b"x").unwrap();
+        let e = lively_item(&lv).unwrap();
+        assert_eq!(e.title, "Regen");
+        assert_eq!(e.source, "Lively");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(builtin("Leben"), Some("leben"));
+        assert!(find(&[], "ordner:C:\\x").is_some_and(|e| e.kind == Kind::Folder));
     }
 }

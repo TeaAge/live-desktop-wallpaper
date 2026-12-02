@@ -62,6 +62,54 @@ pub struct Settings {
     pub progress: bool,
     /// Progress counts from Windows start instead of from the start of the wallpaper.
     pub progress_from_boot: bool,
+
+    // ---- 1.2 ----
+    /// 0 every monitor the same, 1 each monitor its own, 2 one picture spanned over all.
+    pub monitor_mode: u32,
+    /// Monitor 2, 3, ... in mode 1 (monitor 1 uses `wallpaper`).
+    pub monitor_wallpapers: Vec<String>,
+    /// Change through these every `playlist_minutes` (0 = off).
+    pub playlist: Vec<String>,
+    pub playlist_minutes: u32,
+    pub shuffle: bool,
+    /// From this time of day (minutes after midnight) on, show that wallpaper.
+    pub schedule: Vec<(u32, String)>,
+    /// Crossfade between wallpapers, seconds (0 = cut).
+    pub fade: f32,
+    /// Extra folders whose media appear in the library.
+    pub folders: Vec<String>,
+    pub sound: bool,
+    /// 0..100
+    pub volume: u32,
+    /// Windmill note sound (`Instrument::from_u32`).
+    pub instrument: u32,
+    /// Sound only while no window is open on the desktop.
+    pub sound_only_free: bool,
+    /// Sound only while the desktop itself has the focus.
+    pub sound_only_focus: bool,
+    /// Silent while another program plays sound.
+    pub sound_yield: bool,
+    /// On battery: 0 as usual, 1 half frame rate, 2 pause.
+    pub battery: u32,
+    /// Pause in remote desktop sessions.
+    pub pause_remote: bool,
+    /// Pause while one of these programs runs (exe names).
+    pub pause_programs: Vec<String>,
+    /// Still images go to Windows' own wallpaper (no drawing at all).
+    pub static_native: bool,
+    /// Ctrl+Alt+P pause, N next, M sound.
+    pub hotkeys: bool,
+    /// 0 system language, 1 German, 2 English.
+    pub language: u32,
+    /// Look for a new version once a day.
+    pub update_check: bool,
+    /// Unix seconds of the last check.
+    pub update_checked: u64,
+    /// Simulations react to the mouse.
+    pub mouse: bool,
+    /// For the sky: degrees, None = estimated from the time zone.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
 }
 
 impl Default for Settings {
@@ -83,8 +131,57 @@ impl Default for Settings {
             style_minutes: 0,
             progress: true,
             progress_from_boot: false,
+            monitor_mode: 0,
+            monitor_wallpapers: Vec::new(),
+            playlist: Vec::new(),
+            playlist_minutes: 0,
+            shuffle: false,
+            schedule: Vec::new(),
+            fade: 1.0,
+            folders: Vec::new(),
+            sound: false,
+            volume: 60,
+            instrument: 2,
+            sound_only_free: false,
+            sound_only_focus: false,
+            sound_yield: true,
+            battery: 1,
+            pause_remote: true,
+            pause_programs: Vec::new(),
+            static_native: false,
+            hotkeys: true,
+            language: 0,
+            update_check: false,
+            update_checked: 0,
+            mouse: true,
+            latitude: None,
+            longitude: None,
         }
     }
+}
+
+/// `a | b | c` (paths never contain `|`).
+fn list(v: &str) -> Vec<String> {
+    v.split('|').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
+}
+
+/// `07:30` to minutes after midnight.
+pub fn parse_time(t: &str) -> Option<u32> {
+    let (h, m) = t.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+pub fn format_time(m: u32) -> String {
+    format!("{:02}:{:02}", m / 60 % 24, m % 60)
+}
+
+/// The wallpaper the schedule names for `minute` of the day (the last entry before it,
+/// wrapping around midnight).
+pub fn scheduled(schedule: &[(u32, String)], minute: u32) -> Option<&str> {
+    let mut sorted: Vec<&(u32, String)> = schedule.iter().collect();
+    sorted.sort_by_key(|e| e.0);
+    sorted.iter().rev().find(|e| e.0 <= minute).or(sorted.last()).map(|e| e.1.as_str())
 }
 
 pub fn dir() -> PathBuf {
@@ -136,6 +233,66 @@ impl Settings {
             "stilwechsel_minuten" => self.style_minutes = v.parse().unwrap_or(self.style_minutes),
             "fortschritt" => self.progress = flag(v),
             "fortschritt_ab" => self.progress_from_boot = v.eq_ignore_ascii_case("systemstart"),
+            "monitore" => {
+                self.monitor_mode = match v.to_ascii_lowercase().as_str() {
+                    "einzeln" => 1,
+                    "spannen" => 2,
+                    _ => 0,
+                }
+            }
+            "playlist" => self.playlist = list(v),
+            "playlist_minuten" => self.playlist_minutes = v.parse().unwrap_or(self.playlist_minutes),
+            "playlist_zufall" => self.shuffle = flag(v),
+            "zeitplan" => {
+                self.schedule = list(v)
+                    .iter()
+                    .filter_map(|e| {
+                        let (t, w) = e.split_once(' ')?;
+                        Some((parse_time(t)?, w.trim().to_string()))
+                    })
+                    .collect()
+            }
+            "ueberblenden" => self.fade = v.replace(',', ".").parse().unwrap_or(self.fade),
+            "ordner" => self.folders = list(v),
+            "ton" => self.sound = flag(v),
+            "lautstaerke" => self.volume = v.parse().unwrap_or(self.volume),
+            "klang" => self.instrument = v.parse().unwrap_or(self.instrument),
+            "ton_nur_freier_desktop" => self.sound_only_free = flag(v),
+            "ton_nur_desktop_im_vordergrund" => self.sound_only_focus = flag(v),
+            "ton_aus_wenn_andere_ton" => self.sound_yield = flag(v),
+            "akku" => {
+                self.battery = match v.to_ascii_lowercase().as_str() {
+                    "normal" => 0,
+                    "pause" => 2,
+                    _ => 1,
+                }
+            }
+            "pause_fernzugriff" => self.pause_remote = flag(v),
+            "pause_programme" => self.pause_programs = v.split([';', ',']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
+            "standbild_windows" => self.static_native = flag(v),
+            "tastenkuerzel" => self.hotkeys = flag(v),
+            "sprache" => {
+                self.language = match v.to_ascii_lowercase().as_str() {
+                    "de" | "deutsch" => 1,
+                    "en" | "english" | "englisch" => 2,
+                    _ => 0,
+                }
+            }
+            "updates" => self.update_check = flag(v),
+            "updates_geprueft" => self.update_checked = v.parse().unwrap_or(0),
+            "maus" => self.mouse = flag(v),
+            "breitengrad" => self.latitude = v.replace(',', ".").parse().ok(),
+            "laengengrad" => self.longitude = v.replace(',', ".").parse().ok(),
+            k if k.starts_with("hintergrund_") => {
+                if let Ok(n) = k["hintergrund_".len()..].parse::<usize>() {
+                    if (2..=16).contains(&n) {
+                        if self.monitor_wallpapers.len() < n - 1 {
+                            self.monitor_wallpapers.resize(n - 1, crate::library::WINDMILL.to_string());
+                        }
+                        self.monitor_wallpapers[n - 2] = v.to_string();
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -156,6 +313,36 @@ impl Settings {
         }
         self.reseed_minutes = self.reseed_minutes.min(24 * 60);
         self.style_minutes = self.style_minutes.min(24 * 60);
+        self.monitor_mode = self.monitor_mode.min(2);
+        self.playlist_minutes = self.playlist_minutes.min(24 * 60);
+        self.fade = if self.fade.is_finite() { self.fade.clamp(0.0, 10.0) } else { 1.0 };
+        self.volume = self.volume.min(100);
+        self.instrument = self.instrument.min(3);
+        self.battery = self.battery.min(2);
+        self.language = self.language.min(2);
+        self.latitude = self.latitude.filter(|v| v.is_finite() && v.abs() <= 90.0);
+        self.longitude = self.longitude.filter(|v| v.is_finite() && v.abs() <= 180.0);
+    }
+
+    /// The wallpaper setting of monitor `index` (0-based) in "each its own" mode.
+    pub fn wallpaper_for(&self, index: usize) -> &str {
+        if index == 0 {
+            &self.wallpaper
+        } else {
+            self.monitor_wallpapers.get(index - 1).map_or(self.wallpaper.as_str(), String::as_str)
+        }
+    }
+
+    pub fn set_wallpaper_for(&mut self, index: usize, value: &str) {
+        if index == 0 {
+            self.wallpaper = value.to_string();
+        } else {
+            if self.monitor_wallpapers.len() < index {
+                let first = self.wallpaper.clone();
+                self.monitor_wallpapers.resize(index, first);
+            }
+            self.monitor_wallpapers[index - 1] = value.to_string();
+        }
     }
 
     pub fn to_text(&self) -> String {
@@ -193,6 +380,52 @@ impl Settings {
         let _ = writeln!(t, "fortschritt = {}", yes(self.progress));
         let _ = writeln!(t, "# start = ab Start der Windmühle, systemstart = ab Windows-Start");
         let _ = writeln!(t, "fortschritt_ab = {}", if self.progress_from_boot { "systemstart" } else { "start" });
+        let _ = writeln!(t, "#");
+        let _ = writeln!(t, "# Monitore: gleich (überall dasselbe), einzeln (hintergrund_2, _3, ...), spannen (ein Bild über alle)");
+        let _ = writeln!(t, "monitore = {}", ["gleich", "einzeln", "spannen"][self.monitor_mode as usize]);
+        for (i, w) in self.monitor_wallpapers.iter().enumerate() {
+            let _ = writeln!(t, "hintergrund_{} = {w}", i + 2);
+        }
+        let _ = writeln!(t, "# Wechselt alle playlist_minuten durch die Liste (Einträge mit | getrennt, 0 = aus)");
+        let _ = writeln!(t, "playlist = {}", self.playlist.join(" | "));
+        let _ = writeln!(t, "playlist_minuten = {}", self.playlist_minutes);
+        let _ = writeln!(t, "playlist_zufall = {}", yes(self.shuffle));
+        let _ = writeln!(t, "# Zeitplan: ab Uhrzeit dieser Hintergrund, z. B. 07:00 windmuehle | 20:00 D:\\nacht.mp4");
+        let _ = writeln!(t, "zeitplan = {}", self.schedule.iter().map(|(m, w)| format!("{} {w}", format_time(*m))).collect::<Vec<_>>().join(" | "));
+        let _ = writeln!(t, "# Überblenden beim Wechsel, Sekunden (0 = hart)");
+        let _ = writeln!(t, "ueberblenden = {}", self.fade);
+        let _ = writeln!(t, "# Weitere Ordner mit Videos und Bildern (mit | getrennt)");
+        let _ = writeln!(t, "ordner = {}", self.folders.join(" | "));
+        let _ = writeln!(t, "#");
+        let _ = writeln!(t, "# Ton (Videos mit Tonspur, Töne der Windmühle)");
+        let _ = writeln!(t, "ton = {}", yes(self.sound));
+        let _ = writeln!(t, "lautstaerke = {}", self.volume);
+        let _ = writeln!(t, "# Klang der Windmühle: 0 Zupfen, 1 Glocke, 2 Marimba, 3 Klick");
+        let _ = writeln!(t, "klang = {}", self.instrument);
+        let _ = writeln!(t, "ton_nur_freier_desktop = {}", yes(self.sound_only_free));
+        let _ = writeln!(t, "ton_nur_desktop_im_vordergrund = {}", yes(self.sound_only_focus));
+        let _ = writeln!(t, "ton_aus_wenn_andere_ton = {}", yes(self.sound_yield));
+        let _ = writeln!(t, "#");
+        let _ = writeln!(t, "# Sparen: akku = normal, sparen (halbe Bildrate) oder pause");
+        let _ = writeln!(t, "akku = {}", ["normal", "sparen", "pause"][self.battery as usize]);
+        let _ = writeln!(t, "pause_fernzugriff = {}", yes(self.pause_remote));
+        let _ = writeln!(t, "# Pausieren, solange eines dieser Programme läuft (mit ; getrennt), z. B. game.exe; obs64.exe");
+        let _ = writeln!(t, "pause_programme = {}", self.pause_programs.join("; "));
+        let _ = writeln!(t, "# Standbilder als normales Windows-Hintergrundbild (zeichnet dann gar nicht)");
+        let _ = writeln!(t, "standbild_windows = {}", yes(self.static_native));
+        let _ = writeln!(t, "#");
+        let _ = writeln!(t, "# Strg+Alt+P Pause, Strg+Alt+N nächster Hintergrund, Strg+Alt+M Ton");
+        let _ = writeln!(t, "tastenkuerzel = {}", yes(self.hotkeys));
+        let _ = writeln!(t, "# auto, de oder en");
+        let _ = writeln!(t, "sprache = {}", ["auto", "de", "en"][self.language as usize]);
+        let _ = writeln!(t, "# Einmal am Tag auf GitHub nach einer neuen Version sehen");
+        let _ = writeln!(t, "updates = {}", yes(self.update_check));
+        let _ = writeln!(t, "updates_geprueft = {}", self.update_checked);
+        let _ = writeln!(t, "# Simulationen reagieren auf die Maus");
+        let _ = writeln!(t, "maus = {}", yes(self.mouse));
+        let _ = writeln!(t, "# Ort für den Himmel (leer = aus der Zeitzone geschätzt)");
+        let _ = writeln!(t, "breitengrad = {}", self.latitude.map_or(String::new(), |v| v.to_string()));
+        let _ = writeln!(t, "laengengrad = {}", self.longitude.map_or(String::new(), |v| v.to_string()));
         t
     }
 
@@ -227,6 +460,31 @@ mod tests {
             style_minutes: 60,
             progress: false,
             progress_from_boot: true,
+            monitor_mode: 1,
+            monitor_wallpapers: vec!["leben".into(), r"D:\Bilder\a b.png".into()],
+            playlist: vec!["windmuehle".into(), r"C:\x\y.mp4".into()],
+            playlist_minutes: 15,
+            shuffle: true,
+            schedule: vec![(7 * 60, "windmuehle".into()), (20 * 60 + 30, r"D:\nacht.mp4".into())],
+            fade: 2.5,
+            folders: vec![r"D:\Wallpaper".into()],
+            sound: true,
+            volume: 35,
+            instrument: 1,
+            sound_only_free: true,
+            sound_only_focus: true,
+            sound_yield: false,
+            battery: 2,
+            pause_remote: false,
+            pause_programs: vec!["game.exe".into(), "obs64.exe".into()],
+            static_native: true,
+            hotkeys: false,
+            language: 2,
+            update_check: true,
+            update_checked: 1_700_000_000,
+            mouse: false,
+            latitude: Some(52.5),
+            longitude: Some(13.4),
         };
         let dir = std::env::temp_dir().join(format!("windmill-settings-test-{}", std::process::id()));
         let path = dir.join("wallpaper.ini");
@@ -248,5 +506,15 @@ mod tests {
         assert_eq!(s.points, MIN_POINTS);
         assert_eq!(s.speed, Settings::default().speed);
         assert_eq!(s.glow, 1.5);
+    }
+
+    #[test]
+    fn schedule_picks_the_last_entry_before_now() {
+        let s = vec![(7 * 60, "tag".to_string()), (20 * 60, "nacht".to_string())];
+        assert_eq!(scheduled(&s, 12 * 60), Some("tag"));
+        assert_eq!(scheduled(&s, 21 * 60), Some("nacht"));
+        assert_eq!(scheduled(&s, 3 * 60), Some("nacht"));
+        assert_eq!(parse_time("7:05"), Some(425));
+        assert_eq!(parse_time("24:00"), None);
     }
 }

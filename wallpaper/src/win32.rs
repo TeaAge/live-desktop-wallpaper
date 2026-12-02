@@ -680,3 +680,159 @@ pub fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
 }
+
+// ---- added for 1.2: monitors, power, hotkeys, processes, regions, audio memory, HTTP ----------
+
+pub const WM_HOTKEY: u32 = 0x0312;
+pub const WM_POWERBROADCAST: u32 = 0x0218;
+pub const WM_DROPFILES: u32 = 0x0233;
+pub const WM_NOTIFY: u32 = 0x004E;
+pub const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+pub const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
+pub const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+pub const MOD_ALT: u32 = 0x1;
+pub const MOD_CONTROL: u32 = 0x2;
+pub const MOD_NOREPEAT: u32 = 0x4000;
+pub const SM_REMOTESESSION: i32 = 0x1000;
+pub const SM_XVIRTUALSCREEN: i32 = 76;
+pub const SM_YVIRTUALSCREEN: i32 = 77;
+pub const SM_CXVIRTUALSCREEN: i32 = 78;
+pub const SM_CYVIRTUALSCREEN: i32 = 79;
+pub const VK_LBUTTON: i32 = 0x01;
+pub const RGN_DIFF: i32 = 4;
+pub const NULLREGION: i32 = 1;
+pub const GA_ROOT: u32 = 2;
+pub const TH32CS_SNAPPROCESS: u32 = 0x2;
+pub const NIF_INFO: u32 = 0x10;
+pub const MONITORINFOF_PRIMARY: u32 = 1;
+
+pub type MONITORENUMPROC = unsafe extern "system" fn(HMONITOR, HDC, *mut RECT, LPARAM) -> BOOL;
+
+#[repr(C)]
+pub struct POWERBROADCAST_SETTING {
+    pub PowerSetting: GUID,
+    pub DataLength: u32,
+    pub Data: [u8; 1],
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SYSTEM_POWER_STATUS {
+    pub ACLineStatus: u8,
+    pub BatteryFlag: u8,
+    pub BatteryLifePercent: u8,
+    pub SystemStatusFlag: u8,
+    pub BatteryLifeTime: u32,
+    pub BatteryFullLifeTime: u32,
+}
+
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dwSize: u32,
+    pub cntUsage: u32,
+    pub th32ProcessID: u32,
+    pub th32DefaultHeapID: usize,
+    pub th32ModuleID: u32,
+    pub cntThreads: u32,
+    pub th32ParentProcessID: u32,
+    pub pcPriClassBase: i32,
+    pub dwFlags: u32,
+    pub szExeFile: [u16; 260],
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, vk: u32) -> BOOL;
+    pub fn UnregisterHotKey(hwnd: HWND, id: i32) -> BOOL;
+    pub fn GetAsyncKeyState(vk: i32) -> i16;
+    pub fn WindowFromPoint(pt: POINT) -> HWND;
+    pub fn GetAncestor(hwnd: HWND, flags: u32) -> HWND;
+    pub fn EnumDisplayMonitors(hdc: HDC, clip: *const RECT, f: MONITORENUMPROC, lp: LPARAM) -> BOOL;
+    pub fn RegisterPowerSettingNotification(recipient: HANDLE, guid: *const GUID, flags: u32) -> HANDLE;
+    pub fn UnregisterPowerSettingNotification(h: HANDLE) -> BOOL;
+    pub fn GetShellWindow() -> HWND;
+    pub fn GetWindow(hwnd: HWND, cmd: u32) -> HWND;
+    pub fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
+    pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
+    pub fn GetParent(hwnd: HWND) -> HWND;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetSystemPowerStatus(status: *mut SYSTEM_POWER_STATUS) -> BOOL;
+    pub fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> HANDLE;
+    pub fn Process32FirstW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(snap: HANDLE, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn GetUserDefaultUILanguage() -> u16;
+    pub fn ResetEvent(h: HANDLE) -> BOOL;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateRectRgn(l: i32, t: i32, r: i32, b: i32) -> isize;
+    pub fn CombineRgn(dst: isize, a: isize, b: isize, mode: i32) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub fn DragAcceptFiles(hwnd: HWND, accept: BOOL);
+    pub fn DragQueryFileW(drop: HANDLE, index: u32, file: *mut u16, len: u32) -> u32;
+    pub fn DragFinish(drop: HANDLE);
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoTaskMemFree(p: *mut c_void);
+}
+
+#[link(name = "winhttp")]
+extern "system" {
+    pub fn WinHttpOpen(agent: *const u16, access: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> isize;
+    pub fn WinHttpConnect(session: isize, server: *const u16, port: u16, reserved: u32) -> isize;
+    pub fn WinHttpOpenRequest(
+        connect: isize,
+        verb: *const u16,
+        object: *const u16,
+        version: *const u16,
+        referrer: *const u16,
+        accept: *const *const u16,
+        flags: u32,
+    ) -> isize;
+    pub fn WinHttpSendRequest(request: isize, headers: *const u16, headers_len: u32, optional: *const c_void, optional_len: u32, total: u32, context: usize) -> BOOL;
+    pub fn WinHttpReceiveResponse(request: isize, reserved: *mut c_void) -> BOOL;
+    pub fn WinHttpQueryDataAvailable(request: isize, available: *mut u32) -> BOOL;
+    pub fn WinHttpReadData(request: isize, buffer: *mut c_void, len: u32, read: *mut u32) -> BOOL;
+    pub fn WinHttpQueryHeaders(request: isize, info: u32, name: *const u16, buffer: *mut c_void, len: *mut u32, index: *mut u32) -> BOOL;
+    pub fn WinHttpSetTimeouts(handle: isize, resolve: i32, connect: i32, send: i32, receive: i32) -> BOOL;
+    pub fn WinHttpCloseHandle(h: isize) -> BOOL;
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct SYSTEMTIME {
+    pub wYear: u16,
+    pub wMonth: u16,
+    pub wDayOfWeek: u16,
+    pub wDay: u16,
+    pub wHour: u16,
+    pub wMinute: u16,
+    pub wSecond: u16,
+    pub wMilliseconds: u16,
+}
+
+#[repr(C)]
+pub struct TIME_ZONE_INFORMATION {
+    pub Bias: i32,
+    pub StandardName: [u16; 32],
+    pub StandardDate: SYSTEMTIME,
+    pub StandardBias: i32,
+    pub DaylightName: [u16; 32],
+    pub DaylightDate: SYSTEMTIME,
+    pub DaylightBias: i32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetLocalTime(t: *mut SYSTEMTIME);
+    pub fn GetTimeZoneInformation(tz: *mut TIME_ZONE_INFORMATION) -> u32;
+}

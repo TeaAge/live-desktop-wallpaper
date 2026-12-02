@@ -1,4 +1,6 @@
-//! The wallpaper program: window behind the desktop icons, frame loop, tray menu.
+//! The wallpaper program: one window per monitor behind the desktop icons (or one spanned over
+//! all), the frame loop, the tray menu, sound, the rules for pausing, playlists and schedule,
+//! global hotkeys.
 //!
 //! Everything runs on one thread. Window procedures only queue [`Event`]s; the loop handles
 //! them, so no state is borrowed re-entrantly (the tray menu runs a modal message loop).
@@ -6,28 +8,36 @@
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
+use windmill_core::STYLES;
 
-use crate::desktop::{self, Cover, CoverCheck};
+use crate::desktop::{self, Cover, CoverCheck, Monitor, NativeWallpaper};
+use crate::gpu::{write_bmp, Gpu, SwapChain, Texture, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, FMT_BGRA8};
+use crate::i18n::tr;
 use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
-use crate::library::{self, Entry, Kind};
-use crate::picture::{self, Picture};
-use crate::video::{Fit, VideoPlayer};
-use crate::mesh::Painter;
-use crate::render::{write_bmp, GlRenderer};
-use crate::progress::{self, Progress};
+use crate::library::{self, Kind};
+use crate::scene::{self, Area, Ctx, Mouse, Pace, Scene};
+use crate::scenes::windmill::MANUAL_FADE;
 use crate::settings::{self, minutes, number, Settings, FPS_CHOICES, GLOW_CHOICES, POINT_CHOICES, RESEED_CHOICES, SPEED_CHOICES, STYLE_CYCLE_CHOICES, TRAIL_CHOICES};
+use crate::sound::{Loopback, SessionWatch, SoundOut, Spectrum};
+use crate::update::{self, UpdateInfo};
 use crate::vblank::VBlankPacer;
 use crate::win32::*;
 
 const SURFACE_CLASS: &str = "WindmillWallpaperSurface";
 const WM_TRAY: u32 = WM_APP + 1;
-const MANUAL_FADE: f32 = 0.6;
-const AUTO_FADE: f32 = 2.5;
+pub const WM_UPDATE_FOUND: u32 = WM_APP + 3;
+
+const GUID_CONSOLE_DISPLAY_STATE: GUID = crate::com::guid(0x6fe69556, 0x704a, 0x47a0, [0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47]);
+const GUID_ACDC_POWER_SOURCE: GUID = crate::com::guid(0x5d3e9a59, 0xe9d5, 0x4b00, [0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48]);
+
+const HOTKEY_PAUSE: i32 = 1;
+const HOTKEY_NEXT: i32 = 2;
+const HOTKEY_MUTE: i32 = 3;
 
 // ---- events from window procedures ---------------------------------------------------------
 
@@ -42,6 +52,11 @@ enum Event {
     Key(u32),
     Recheck,
     ReloadSettings,
+    Hotkey(i32),
+    DisplayPower(bool),
+    PowerSource(bool),
+    Resumed,
+    UpdateFound,
 }
 
 thread_local! {
@@ -77,6 +92,28 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_RELOAD_SETTINGS => {
             push(Event::ReloadSettings);
             0
+        }
+        WM_UPDATE_FOUND => {
+            push(Event::UpdateFound);
+            0
+        }
+        WM_HOTKEY => {
+            push(Event::Hotkey(wp as i32));
+            0
+        }
+        WM_POWERBROADCAST => {
+            if wp == PBT_POWERSETTINGCHANGE && lp != 0 {
+                let s = &*(lp as *const POWERBROADCAST_SETTING);
+                let v = *(s.Data.as_ptr() as *const u32);
+                if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    push(Event::DisplayPower(v != 0));
+                } else if s.PowerSetting == GUID_ACDC_POWER_SOURCE {
+                    push(Event::PowerSource(v != 0));
+                }
+            } else if wp == PBT_APMRESUMEAUTOMATIC {
+                push(Event::Resumed);
+            }
+            1
         }
         WM_ENDSESSION => {
             if wp != 0 {
@@ -130,7 +167,7 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, _: u32, _: HWND, object: i
 
 static LOG: OnceLock<(PathBuf, Instant)> = OnceLock::new();
 
-fn log(msg: &str) {
+pub fn log(msg: &str) {
     let Some((path, start)) = LOG.get() else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "[{:>9.2}] {}", start.elapsed().as_secs_f64(), msg);
@@ -147,7 +184,7 @@ fn init_log(name: &str) {
     let _ = LOG.set((path, Instant::now()));
 }
 
-fn message_box(text: &str, error: bool) {
+pub fn message_box(text: &str, error: bool) {
     let flags = if error { MB_OK | MB_ICONERROR } else { MB_OK | MB_ICONINFORMATION };
     unsafe { MessageBoxW(0, wide(text).as_ptr(), wide("Windmühle").as_ptr(), flags) };
 }
@@ -159,6 +196,7 @@ struct Args {
     window: bool,
     quit: bool,
     uninstall: bool,
+    update: bool,
     diagnose: bool,
     screenshot: Option<PathBuf>,
     frames: u32,
@@ -167,8 +205,10 @@ struct Args {
     /// Debug: start as if the wallpaper had already run this many hours (exact fast-forward).
     hours: Option<f64>,
     size: Option<(i32, i32)>,
-    /// Show this instead of the configured wallpaper (`windmuehle` or a media file).
+    /// Show this instead of the configured wallpaper (a library value or a file).
     scene: Option<String>,
+    /// A file dropped on the exe: becomes the wallpaper.
+    file: Option<String>,
 }
 
 impl Args {
@@ -180,6 +220,7 @@ impl Args {
             match arg.as_str() {
                 "--hintergrund" | "--background" => {}
                 "--deinstallieren" | "--uninstall" => a.uninstall = true,
+                "--aktualisieren" | "--update" => a.update = true,
                 "--fenster" | "--window" => a.window = true,
                 "--beenden" | "--quit" => a.quit = true,
                 "--diagnose" => a.diagnose = true,
@@ -197,6 +238,7 @@ impl Args {
                     let (w, h) = v.split_once('x').ok_or("--groesse: BREITExHÖHE erwartet")?;
                     a.size = Some((w.parse().map_err(|_| "--groesse")?, h.parse().map_err(|_| "--groesse")?));
                 }
+                other if !other.starts_with("--") && Path::new(other).exists() => a.file = Some(other.to_string()),
                 other => return Err(format!("Unbekannte Option: {other}")),
             }
         }
@@ -204,147 +246,70 @@ impl Args {
     }
 }
 
-// ---- the drawing surface -------------------------------------------------------------------
+const HELP: &str = "Ohne Optionen öffnen sich die Einstellungen.\n\nOptionen:\n  --hintergrund        als Hintergrundbild starten\n  --deinstallieren     Windmühle entfernen\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --szene X            X zeigen: eine Simulation (windmuehle, leben, schwarm, ...) oder eine Datei\n  --diagnose           prüfen, welche Fenster den Desktop verdecken\n  DATEI                diese Datei als Hintergrund";
 
-type SwapInterval = unsafe extern "system" fn(i32) -> BOOL;
-type ChoosePixelFormatArb = unsafe extern "system" fn(HDC, *const i32, *const f32, u32, *mut i32, *mut u32) -> BOOL;
+// ---- one monitor (or all, spanned) -------------------------------------------------------------
 
-const MSAA_SAMPLES: i32 = 4;
+struct Fade {
+    snap: Texture,
+    start: Instant,
+    seconds: f32,
+}
 
-struct Surface {
+struct Screen {
+    /// Screen coordinates of what it covers.
+    rect: RECT,
+    /// The monitors it covers (one, or all when spanned).
+    monitors: Vec<RECT>,
     hwnd: HWND,
-    hdc: HDC,
-    glrc: HGLRC,
-    gl: Option<GlRenderer>,
-    /// Desktop layer we are a child of (0 in window mode).
     parent: HWND,
-    pw: i32,
-    ph: i32,
-    swap_interval: Option<SwapInterval>,
-    samples: i32,
-    /// Video wallpapers draw with D3D11 instead of OpenGL.
-    video: Option<VideoPlayer>,
+    swap: Option<SwapChain>,
+    scene: Option<Box<dyn Scene>>,
+    /// The library value shown.
+    value: String,
+    title: String,
+    error: Option<String>,
+    fade: Option<Fade>,
+    covered: Option<Cover>,
+    open_windows: usize,
+    last_frame: Instant,
+    redraw: bool,
+    playing: bool,
+    /// A still image handed to Windows' own wallpaper: no window of ours.
+    native: bool,
+    /// Slide show of a folder: its items and where we are.
+    folder: Vec<String>,
+    folder_pos: usize,
+    folder_next: Option<Instant>,
 }
 
-fn basic_pfd() -> PIXELFORMATDESCRIPTOR {
-    PIXELFORMATDESCRIPTOR {
-        nSize: std::mem::size_of::<PIXELFORMATDESCRIPTOR>() as u16,
-        nVersion: 1,
-        dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_SUPPORT_COMPOSITION,
-        cColorBits: 32,
-        cAlphaBits: 8,
-        ..Default::default()
-    }
-}
-
-/// A WGL extension function, if the current context's driver has it.
-unsafe fn wgl_proc(name: &[u8]) -> Option<*const std::ffi::c_void> {
-    let f = wglGetProcAddress(name.as_ptr());
-    match f as isize {
-        -1 | 0..=3 => None,
-        _ => Some(f),
-    }
-}
-
-/// A multisampled pixel format for `target`, found through a throwaway window and context
-/// (the extension that lists such formats needs a current context first).
-unsafe fn multisample_format(hinst: HINSTANCE, target: HDC) -> Option<(i32, i32)> {
-    let tmp = CreateWindowExW(
-        0,
-        wide(SURFACE_CLASS).as_ptr(),
-        std::ptr::null(),
-        WS_POPUP,
-        0,
-        0,
-        8,
-        8,
-        0,
-        0,
-        hinst,
-        std::ptr::null_mut(),
-    );
-    if tmp == 0 {
-        return None;
-    }
-    let dc = GetDC(tmp);
-    let pfd = basic_pfd();
-    let mut found = None;
-    let f = ChoosePixelFormat(dc, &pfd);
-    if f != 0 && SetPixelFormat(dc, f, &pfd) != 0 {
-        let rc = wglCreateContext(dc);
-        if rc != 0 && wglMakeCurrent(dc, rc) != 0 {
-            if let Some(p) = wgl_proc(b"wglChoosePixelFormatARB\0") {
-                let choose = std::mem::transmute::<*const std::ffi::c_void, ChoosePixelFormatArb>(p);
-                for samples in [MSAA_SAMPLES, 2] {
-                    let attrs = [
-                        0x2001, 1, // WGL_DRAW_TO_WINDOW_ARB
-                        0x2010, 1, // WGL_SUPPORT_OPENGL_ARB
-                        0x2011, 1, // WGL_DOUBLE_BUFFER_ARB
-                        0x2013, 0x202B, // WGL_PIXEL_TYPE_ARB = RGBA
-                        0x2014, 24, // WGL_COLOR_BITS_ARB
-                        0x201B, 8, // WGL_ALPHA_BITS_ARB
-                        0x2041, 1, // WGL_SAMPLE_BUFFERS_ARB
-                        0x2042, samples, // WGL_SAMPLES_ARB
-                        0,
-                    ];
-                    let (mut format, mut count) = (0, 0u32);
-                    if choose(target, attrs.as_ptr(), std::ptr::null(), 1, &mut format, &mut count) != 0 && count > 0 {
-                        found = Some((format, samples));
-                        break;
-                    }
-                }
-            }
-            wglMakeCurrent(0, 0);
+impl Screen {
+    fn new(rect: RECT, monitors: Vec<RECT>) -> Self {
+        Screen {
+            rect,
+            monitors,
+            hwnd: 0,
+            parent: 0,
+            swap: None,
+            scene: None,
+            value: String::new(),
+            title: String::new(),
+            error: None,
+            fade: None,
+            covered: None,
+            open_windows: 0,
+            last_frame: Instant::now(),
+            redraw: true,
+            playing: false,
+            native: false,
+            folder: Vec::new(),
+            folder_pos: 0,
+            folder_next: None,
         }
-        if rc != 0 {
-            wglDeleteContext(rc);
-        }
-    }
-    ReleaseDC(tmp, dc);
-    DestroyWindow(tmp);
-    found
-}
-
-impl Surface {
-    /// `msaa`: smooth edges (the windmill); pictures do not need it.
-    unsafe fn init_gl(hinst: HINSTANCE, hwnd: HWND, parent: HWND, pw: i32, ph: i32, msaa: bool) -> Result<Self, String> {
-        let hdc = GetDC(hwnd);
-        let pfd = basic_pfd();
-        let (format, samples) = match msaa.then(|| multisample_format(hinst, hdc)).flatten() {
-            Some(f) => f,
-            None => (ChoosePixelFormat(hdc, &pfd), 0),
-        };
-        if format == 0 || SetPixelFormat(hdc, format, &pfd) == 0 {
-            return Err("Kein passendes Pixelformat für OpenGL".into());
-        }
-        let glrc = wglCreateContext(hdc);
-        if glrc == 0 || wglMakeCurrent(hdc, glrc) == 0 {
-            return Err("OpenGL-Kontext konnte nicht erstellt werden".into());
-        }
-        let swap_interval =
-            wgl_proc(b"wglSwapIntervalEXT\0").map(|f| std::mem::transmute::<*const std::ffi::c_void, SwapInterval>(f));
-        let gl = GlRenderer::new();
-        Ok(Self { hwnd, hdc, glrc, gl: Some(gl), parent, pw, ph, swap_interval, samples, video: None })
     }
 
-    unsafe fn init_video(hwnd: HWND, parent: HWND, pw: i32, ph: i32, path: &Path, fit: Fit) -> Result<Self, String> {
-        let video = VideoPlayer::new(hwnd, pw as u32, ph as u32, path, fit)?;
-        Ok(Self { hwnd, hdc: 0, glrc: 0, gl: None, parent, pw, ph, swap_interval: None, samples: 0, video: Some(video) })
-    }
-
-    unsafe fn destroy(mut self) {
-        drop(self.video.take());
-        drop(self.gl.take());
-        if self.glrc != 0 {
-            wglMakeCurrent(0, 0);
-            wglDeleteContext(self.glrc);
-        }
-        if IsWindow(self.hwnd) != 0 {
-            if self.hdc != 0 {
-                ReleaseDC(self.hwnd, self.hdc);
-            }
-            DestroyWindow(self.hwnd);
-        }
+    fn size(&self) -> (u32, u32) {
+        self.swap.as_ref().map_or(((self.rect.width()).max(1) as u32, (self.rect.height()).max(1) as u32), |s| (s.w, s.h))
     }
 }
 
@@ -361,18 +326,22 @@ const ID_GLOW: u32 = 440;
 const ID_FPS: u32 = 460;
 const ID_RESEED: u32 = 480;
 const ID_STYLE_CYCLE: u32 = 500;
-const ID_NEW_POINTS: u32 = 600;
-const ID_PAUSE: u32 = 601;
-const ID_PAUSE_COVERED: u32 = 602;
-const ID_AUTOSTART: u32 = 603;
 const ID_PROGRESS: u32 = 520;
 const ID_PROGRESS_RESET: u32 = 521;
 const ID_PROGRESS_FROM_START: u32 = 540;
 const ID_PROGRESS_FROM_BOOT: u32 = 541;
+const ID_NEW_POINTS: u32 = 600;
+const ID_PAUSE: u32 = 601;
+const ID_PAUSE_COVERED: u32 = 602;
+const ID_AUTOSTART: u32 = 603;
 const ID_SETTINGS: u32 = 604;
+const ID_SOUND: u32 = 605;
+const ID_NEXT: u32 = 606;
+const ID_UPDATE: u32 = 607;
 const ID_FIT: u32 = 610;
-const ID_SCENE: u32 = 1000;
+const ID_MONITORS: u32 = 620;
 const ID_QUIT: u32 = 699;
+const ID_SCENE: u32 = 1000;
 
 struct Menu(HMENU);
 
@@ -406,31 +375,7 @@ fn autostart_here() -> bool {
     std::env::current_exe().is_ok_and(|exe| install::autostart_for(&exe))
 }
 
-fn random_seed() -> u64 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
-    let mut z = nanos.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    (z ^ (z >> 31)) & 0xFFFF_FFFF
-}
-
 // ---- the app -------------------------------------------------------------------------------
-
-enum Change {
-    Style(usize),
-    Reset,
-}
-
-/// What the wallpaper shows.
-#[derive(Clone, Debug, PartialEq)]
-enum Scene {
-    Windmill,
-    Video(PathBuf),
-    /// Image or GIF.
-    Picture(PathBuf),
-}
 
 struct App {
     args: Args,
@@ -442,68 +387,45 @@ struct App {
     icon: HICON,
     tray_added: bool,
     hook: HWINEVENTHOOK,
-    surface: Option<Surface>,
-    pacer: Option<VBlankPacer>,
-    reattach_at: Option<Instant>,
-    sim: Windmill,
-    painter: Painter,
-    scene: Scene,
-    scene_title: String,
-    scene_error: Option<String>,
-    picture: Option<Picture>,
-    picture_frame: usize,
-    picture_due: Instant,
-    /// Scenes offered in the tray menu (setting values), by menu position.
-    menu_scenes: Vec<String>,
-    next_catch_up: Instant,
-    /// High-resolution waitable timer for picture frames (0 = not made yet, -1 = unavailable).
-    timer: HANDLE,
-    monitor: RECT,
+    power_notify: Vec<HANDLE>,
+    gpu: Option<Rc<Gpu>>,
+    screens: Vec<Screen>,
     scale: f32,
     refresh: u32,
+    pacer: Option<VBlankPacer>,
+    reattach_at: Option<Instant>,
+    gpu_lost: bool,
     cover: CoverCheck,
-    covered: Option<Cover>,
     next_cover_check: Instant,
     next_tip: Instant,
+    next_slow_check: Instant,
+    next_sound_check: Instant,
+    next_background: Instant,
     user_paused: bool,
-    redraw: bool,
-    pending: Option<(Change, f32)>,
-    fade: f32,
-    fade_seconds: f32,
-    clock: Instant,
-    /// Hit-driven progress display.
-    progress: Progress,
-    /// Simulated seconds so far, counted on the same clock as [`App::target_time`].
-    sim_elapsed: f64,
-    /// Seconds added to the wall clock: uptime at start ("since Windows start"), debug hours.
-    time_offset: f64,
-    paused_total: Duration,
-    pause_start: Option<Instant>,
-    last_frame: Instant,
-    next_frame: Instant,
-    frame_dt: f64,
-    vsync: bool,
+    /// Why everything rests (locked, display off, battery, remote, program), if it does.
+    resting: Option<String>,
+    display_on: bool,
+    on_battery: bool,
+    program_running: Option<String>,
+    sound: Option<SoundOut>,
+    muted: bool,
+    sessions: Option<SessionWatch>,
+    others_playing: bool,
+    loopback: Option<Loopback>,
+    spectrum: Spectrum,
+    playlist_pos: usize,
+    playlist_next: Option<Instant>,
+    menu_scenes: Vec<(usize, String)>,
+    timer: HANDLE,
     hires_timer: bool,
-    since_reseed: f64,
-    since_style: f64,
     frames: u64,
+    native: Option<NativeWallpaper>,
+    update: std::sync::Arc<std::sync::Mutex<Option<UpdateInfo>>>,
     quit: bool,
 }
 
-fn sim_config(s: &Settings) -> Config {
-    Config {
-        num_points: s.points,
-        seed: s.seed,
-        start_mode: StartMode::from_u32(s.start),
-        speed: s.speed.to_radians(),
-        rotation: if s.clockwise { Rotation::Clockwise } else { Rotation::CounterClockwise },
-        trail_seconds: s.trail,
-        max_sounds_per_sec: 0.0,
-        ..Config::default()
-    }
-}
-
 pub fn run() {
+    crate::i18n::set_language(Settings::load(&settings::path()).language);
     // Without arguments (double-click, Start menu) the settings window opens; the wallpaper
     // itself runs with --hintergrund (autostart, "Starten" in the settings window).
     if std::env::args().len() <= 1 {
@@ -513,13 +435,7 @@ pub fn run() {
     let args = match Args::parse() {
         Ok(a) => a,
         Err(e) => {
-            message_box(
-                &format!(
-                    "{e}\n\nOhne Optionen öffnen sich die Einstellungen.\n\nOptionen:\n  --hintergrund        als Hintergrundbild starten\n  --deinstallieren     Windmühle entfernen\n  --fenster            in einem normalen Fenster statt als Hintergrund\n  --beenden            laufende Windmühle beenden\n  --stil N             mit Stil N starten (1-{})\n  --screenshot DATEI   nach --frames Bildern als BMP speichern und beenden\n  --vorlauf S          vorher S Sekunden simulieren\n  --stunden H          so starten, als liefe sie schon H Stunden\n  --groesse BxH        Fenstergröße\n  --szene X            X zeigen: windmuehle oder eine Video-, Bild- oder GIF-Datei\n  --diagnose           prüfen, welche Fenster den Desktop verdecken",
-                    STYLES.len()
-                ),
-                true,
-            );
+            message_box(&format!("{e}\n\n{HELP}"), true);
             return;
         }
     };
@@ -529,6 +445,22 @@ pub fn run() {
     }
     if args.uninstall {
         crate::launcher::uninstall_interactive();
+        return;
+    }
+    if args.update {
+        update::finish_update();
+        return;
+    }
+    if let Some(file) = &args.file {
+        // Dropped on the exe: show it, in the running wallpaper or a new one.
+        let mut s = Settings::load(&settings::path());
+        s.wallpaper = file.clone();
+        let _ = s.save(&settings::path());
+        if !install::reload_settings() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = install::start_wallpaper(&exe);
+            }
+        }
         return;
     }
     unsafe { SetProcessDPIAware() };
@@ -542,7 +474,7 @@ pub fn run() {
     if wallpaper {
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide("Local\\WindmillWallpaper").as_ptr()) };
         if mutex != 0 && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            message_box("Die Windmühle läuft schon.\nDas Menü steckt im Symbol unten rechts im Infobereich der Taskleiste.", false);
+            message_box(tr("Die Windmühle läuft schon.\nDas Menü steckt im Symbol unten rechts im Infobereich der Taskleiste.", "The wallpaper is already running.\nIts menu is in the icon at the bottom right of the taskbar."), false);
             return;
         }
         // The mutex handle lives until the process exits.
@@ -551,25 +483,32 @@ pub fn run() {
         Ok(mut app) => app.run(),
         Err(e) => {
             log(&format!("Start fehlgeschlagen: {e}"));
-            message_box(&format!("Die Windmühle konnte nicht starten:\n{e}"), true);
+            message_box(&format!("{}\n{e}", tr("Die Windmühle konnte nicht starten:", "The wallpaper could not start:")), true);
         }
     }
 }
 
 fn diagnose() {
-    let monitor = desktop::primary_monitor();
     let (scale, hz) = desktop::display_info();
-    log(&format!("Monitor {monitor:?}, Skalierung {scale}, {hz} Hz"));
+    for (i, m) in desktop::monitors().iter().enumerate() {
+        log(&format!("Monitor {} {:?}{}, Skalierung {scale}, {hz} Hz", i + 1, m.rect, if m.primary { " (Haupt)" } else { "" }));
+    }
     match unsafe { desktop::find_host() } {
-        Some(h) => log(&format!("Hintergrund-Ebene: {:#x} (in Progman: {})", h.parent, h.inside_progman)),
+        Some(h) => log(&format!("Hintergrund-Ebene: {:#x} ({:?})", h.parent, h.kind)),
         None => log("Hintergrund-Ebene: nicht gefunden"),
     }
     let check = CoverCheck::new();
-    let (cover, lines) = check.diagnose(monitor);
-    for l in lines {
-        log(&l);
+    for m in desktop::monitors() {
+        let (cover, lines) = check.diagnose(m.rect);
+        for l in lines {
+            log(&l);
+        }
+        log(&format!("Ergebnis {:?}: {cover:?}", m.rect));
     }
-    log(&format!("Ergebnis: {cover:?}"));
+    match unsafe { Gpu::new() } {
+        Ok(g) => log(&format!("Grafik: {}", g.description)),
+        Err(e) => log(&format!("Grafik: {e}")),
+    }
 }
 
 impl App {
@@ -599,110 +538,73 @@ impl App {
             };
             RegisterClassExW(&wc);
             let surface_class = wide(SURFACE_CLASS);
-            let wc = WNDCLASSEXW {
-                style: CS_OWNDC | CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(surface_proc),
-                lpszClassName: surface_class.as_ptr(),
-                ..wc
-            };
+            let wc = WNDCLASSEXW { style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(surface_proc), lpszClassName: surface_class.as_ptr(), ..wc };
             RegisterClassExW(&wc);
             TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::Relaxed);
         }
-        let ctrl = unsafe {
-            CreateWindowExW(
-                0,
-                wide(CTRL_CLASS).as_ptr(),
-                wide("Windmühle").as_ptr(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                hinst,
-                std::ptr::null_mut(),
-            )
-        };
+        let ctrl = unsafe { CreateWindowExW(0, wide(CTRL_CLASS).as_ptr(), wide("Windmühle").as_ptr(), WS_POPUP, 0, 0, 0, 0, 0, 0, hinst, std::ptr::null_mut()) };
         if ctrl == 0 {
             return Err("Steuerfenster konnte nicht erstellt werden".into());
         }
-
-        let monitor = desktop::primary_monitor();
+        unsafe { CoInitializeEx(std::ptr::null_mut(), 0) }; // COINIT_MULTITHREADED, for media
         let (scale, refresh) = desktop::display_info();
-        let (pw, ph) = if wallpaper { (monitor.width(), monitor.height()) } else { args.size.unwrap_or((1280, 720)) };
-        let (w, h) = (pw as f32 / scale, ph as f32 / scale);
-        let style = &STYLES[settings.style];
-        let mut sim = Windmill::new(sim_config(&settings), w as f64, h as f64);
-        sim.apply_style(style);
-        let painter = Painter::new(w, h, 1.0 / scale, style);
         let now = Instant::now();
-        let icon = desktop::make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) });
-
-        let mut app = Self {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        unsafe { GetSystemPowerStatus(&mut status) };
+        let mut app = App {
             args,
             wallpaper,
             settings,
             ini,
             hinst,
             ctrl,
-            icon,
+            icon: desktop::make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }),
             tray_added: false,
             hook: 0,
-            surface: None,
-            pacer: None,
-            reattach_at: None,
-            sim,
-            painter,
-            scene: Scene::Windmill,
-            scene_title: "Windmühle".into(),
-            scene_error: None,
-            picture: None,
-            picture_frame: 0,
-            picture_due: now,
-            menu_scenes: Vec::new(),
-            next_catch_up: now,
-            timer: 0,
-            monitor,
+            power_notify: Vec::new(),
+            gpu: None,
+            screens: Vec::new(),
             scale,
             refresh,
+            pacer: None,
+            reattach_at: None,
+            gpu_lost: false,
             cover: CoverCheck::new(),
-            covered: None,
             next_cover_check: now,
             next_tip: now,
+            next_slow_check: now,
+            next_sound_check: now,
+            next_background: now,
             user_paused: false,
-            redraw: true,
-            pending: None,
-            fade: 0.0,
-            fade_seconds: MANUAL_FADE,
-            clock: now,
-            progress: Progress::new(0),
-            sim_elapsed: 0.0,
-            time_offset: 0.0,
-            paused_total: Duration::ZERO,
-            pause_start: None,
-            last_frame: now,
-            next_frame: now,
-            frame_dt: 1.0 / 60.0,
-            vsync: false,
+            resting: None,
+            display_on: true,
+            on_battery: status.ACLineStatus == 0,
+            program_running: None,
+            sound: None,
+            muted: false,
+            sessions: None,
+            others_playing: false,
+            loopback: None,
+            spectrum: Spectrum::default(),
+            playlist_pos: 0,
+            playlist_next: None,
+            menu_scenes: Vec::new(),
+            timer: 0,
             hires_timer: false,
-            since_reseed: 0.0,
-            since_style: 0.0,
             frames: 0,
+            native: None,
+            update: std::sync::Arc::new(std::sync::Mutex::new(None)),
             quit: false,
         };
         log(&format!(
-            "Start: Modus {}, Monitor {}x{} bei ({}, {}), Skalierung {}, {} Hz",
+            "Start {}: Modus {}, Skalierung {scale}, {refresh} Hz, {} Monitor(e)",
+            install::VERSION,
             if wallpaper { "Hintergrund" } else { "Fenster" },
-            monitor.width(),
-            monitor.height(),
-            monitor.left,
-            monitor.top,
-            scale,
-            refresh
+            desktop::monitors().len()
         ));
-        unsafe { CoInitializeEx(std::ptr::null_mut(), 0) }; // COINIT_MULTITHREADED, for media
-        app.load_scene();
+        app.gpu = Some(Rc::new(unsafe { Gpu::new() }?));
+        log(&format!("Grafik: {}", app.gpu.as_ref().unwrap().description));
+        app.apply_sound_setting();
         if let Err(e) = app.attach() {
             if !wallpaper {
                 return Err(e);
@@ -713,198 +615,528 @@ impl App {
         }
         if wallpaper {
             app.add_tray();
-            app.hook = unsafe {
-                SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_MINIMIZEEND,
-                    0,
-                    win_event,
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                )
-            };
+            app.hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, 0, win_event, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+            for g in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACDC_POWER_SOURCE] {
+                let h = unsafe { RegisterPowerSettingNotification(ctrl, &g, 0) };
+                if h != 0 {
+                    app.power_notify.push(h);
+                }
+            }
+            app.register_hotkeys();
+            if update::due(&app.settings) {
+                app.settings.update_checked = update::now_unix();
+                app.save();
+                update::check_in_background(app.ctrl, app.update.clone());
+            }
         }
-        app.progress = Progress::new(app.sim.points().len());
-        app.time_offset = app.base_offset();
-        // Simulate everything up to now, hit by hit (Windows uptime, debug hours).
-        app.catch_up();
         Ok(app)
     }
 
-    // ---- surface lifecycle ---------------------------------------------------------------
-
-    fn attach(&mut self) -> Result<(), String> {
-        // Picture pixels are dropped once on the GPU; a new window needs them again.
-        if let (Scene::Picture(path), Some(p)) = (&self.scene, &self.picture) {
-            if p.frames.is_empty() {
-                self.picture = Some(unsafe { picture::load(path) }?);
+    fn register_hotkeys(&mut self) {
+        unsafe {
+            for id in [HOTKEY_PAUSE, HOTKEY_NEXT, HOTKEY_MUTE] {
+                UnregisterHotKey(self.ctrl, id);
+            }
+            if !self.settings.hotkeys {
+                return;
+            }
+            for (id, key) in [(HOTKEY_PAUSE, b'P'), (HOTKEY_NEXT, b'N'), (HOTKEY_MUTE, b'M')] {
+                if RegisterHotKey(self.ctrl, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key as u32) == 0 {
+                    log(&format!("Tastenkürzel Strg+Alt+{} ist schon vergeben", key as char));
+                }
             }
         }
-        let mut surface = unsafe { if self.wallpaper { self.create_wallpaper_surface()? } else { self.create_window_surface()? } };
-        if let (Some(gl), Some(p)) = (surface.gl.as_mut(), self.picture.as_mut()) {
-            unsafe { gl.set_frames(p.width as i32, p.height as i32, &p.frames) };
-            p.frames = Vec::new();
+    }
+
+    // ---- screens -------------------------------------------------------------------------------
+
+    /// What screen `i` should show now: its setting, the schedule or the playlist.
+    fn desired(&self, i: usize) -> String {
+        if let Some(v) = &self.args.scene {
+            return v.clone();
         }
-        let gl = match (&surface.gl, &surface.video) {
-            (Some(g), _) => g.description.clone(),
-            (_, Some(v)) => v.description.clone(),
-            _ => String::new(),
+        let s = &self.settings;
+        if !s.schedule.is_empty() {
+            let mut st = SYSTEMTIME::default();
+            unsafe { GetLocalTime(&mut st) };
+            if let Some(v) = settings::scheduled(&s.schedule, st.wHour as u32 * 60 + st.wMinute as u32) {
+                return v.to_string();
+            }
+        }
+        if !s.playlist.is_empty() && s.playlist_minutes > 0 {
+            let offset = if s.monitor_mode == 1 { i } else { 0 };
+            return s.playlist[(self.playlist_pos + offset) % s.playlist.len()].clone();
+        }
+        if s.monitor_mode == 1 {
+            s.wallpaper_for(i).to_string()
+        } else {
+            s.wallpaper.clone()
+        }
+    }
+
+    /// Make the screens for the monitors and attach them to the desktop.
+    fn attach(&mut self) -> Result<(), String> {
+        let monitors = desktop::monitors();
+        let rects: Vec<RECT> = if self.wallpaper {
+            if self.settings.monitor_mode == 2 {
+                vec![desktop::virtual_screen()]
+            } else {
+                monitors.iter().map(|m| m.rect).collect()
+            }
+        } else {
+            let (w, h) = self.args.size.unwrap_or((1280, 720));
+            vec![RECT { left: 0, top: 0, right: w, bottom: h }]
         };
-        log(&format!(
-            "Zeichenfläche {}x{}, Eltern {:#x}, {}x MSAA, {gl}",
-            surface.pw, surface.ph, surface.parent, surface.samples
-        ));
-        if gl.contains("GDI Generic") {
-            log("Warnung: kein Grafiktreiber, OpenGL läuft in Software");
+        // Keep the scenes of screens that stay (same count): the windmill keeps its state.
+        let mut old: Vec<Screen> = std::mem::take(&mut self.screens);
+        let keep = old.len() == rects.len();
+        for (i, rect) in rects.iter().enumerate() {
+            let covers = if self.settings.monitor_mode == 2 && self.wallpaper { monitors.iter().map(|m| m.rect).collect() } else { vec![*rect] };
+            let mut s = Screen::new(*rect, covers);
+            if keep {
+                let o = &mut old[i];
+                s.scene = o.scene.take();
+                s.value = std::mem::take(&mut o.value);
+                s.title = std::mem::take(&mut o.title);
+                s.native = o.native;
+                s.folder = std::mem::take(&mut o.folder);
+                s.folder_pos = o.folder_pos;
+                s.folder_next = o.folder_next;
+            }
+            self.screens.push(s);
         }
-        let (pw, ph) = (surface.pw, surface.ph);
-        self.surface = Some(surface);
+        for o in old {
+            self.destroy_screen_window(o);
+        }
         if self.pacer.is_none() {
-            self.pacer = VBlankPacer::new(&desktop::primary_device());
+            let primary = monitors.iter().find(|m| m.primary).map_or_else(desktop::primary_device, |m: &Monitor| m.device.clone());
+            self.pacer = VBlankPacer::new(&primary);
             if self.pacer.is_none() {
                 log("Kein Zugriff auf den Bildaufbau des Monitors, Takt per Zeitgeber");
             }
         }
+        let mut first_error = None;
+        for i in 0..self.screens.len() {
+            if let Err(e) = self.attach_screen(i) {
+                log(&format!("Monitor {}: {e}", i + 1));
+                first_error.get_or_insert(e);
+            }
+        }
+        if self.screens.iter().all(|s| s.swap.is_none() && !s.native) {
+            return Err(first_error.unwrap_or_else(|| "keine Zeichenfläche".into()));
+        }
         self.reattach_at = None;
-        self.resize_world(pw, ph);
-        self.configure_pacing();
-        self.redraw = true;
-        self.last_frame = Instant::now();
         Ok(())
     }
 
-    unsafe fn create_wallpaper_surface(&self) -> Result<Surface, String> {
+    /// Window and swap chain for screen `i`, and its scene if it has none yet.
+    fn attach_screen(&mut self, i: usize) -> Result<(), String> {
+        let value = self.desired(i);
+        if self.screens[i].scene.is_none() && !self.screens[i].native {
+            self.screens[i].value.clear();
+        }
+        if !self.screens[i].native {
+            self.create_window(i)?;
+        }
+        if self.screens[i].value != value || (self.screens[i].scene.is_none() && !self.screens[i].native) {
+            self.switch_to(i, &value, false);
+        } else {
+            let (w, h) = self.screens[i].size();
+            let scale = self.scale;
+            if let Some(sc) = self.screens[i].scene.as_mut() {
+                sc.resize(w, h, scale);
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn create_surface_window(&self, rect: RECT) -> Result<(HWND, HWND), String> {
+        if !self.wallpaper {
+            let hwnd = CreateWindowExW(
+                0,
+                wide(SURFACE_CLASS).as_ptr(),
+                wide(tr("Windmühle (Fenster)", "Windmill (window)")).as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                rect.width(),
+                rect.height(),
+                0,
+                0,
+                self.hinst,
+                std::ptr::null_mut(),
+            );
+            return if hwnd == 0 { Err("Fenster konnte nicht erstellt werden".into()) } else { Ok((hwnd, 0)) };
+        }
         let host = desktop::find_host().ok_or("Der Desktop (Progman) wurde nicht gefunden")?;
-        let m = self.monitor;
-        let hwnd = CreateWindowExW(
-            0,
-            wide(SURFACE_CLASS).as_ptr(),
-            wide("Windmühle").as_ptr(),
-            WS_POPUP,
-            m.left,
-            m.top,
-            m.width(),
-            m.height(),
-            0,
-            0,
-            self.hinst,
-            std::ptr::null_mut(),
-        );
+        let hwnd = CreateWindowExW(0, wide(SURFACE_CLASS).as_ptr(), wide("Windmühle").as_ptr(), WS_POPUP, rect.left, rect.top, rect.width(), rect.height(), 0, 0, self.hinst, std::ptr::null_mut());
         if hwnd == 0 {
             return Err("Fenster konnte nicht erstellt werden".into());
         }
         SetParent(hwnd, host.parent);
         SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN) as isize);
-        let mut pts = [POINT { x: m.left, y: m.top }, POINT { x: m.right, y: m.bottom }];
+        let mut pts = [POINT { x: rect.left, y: rect.top }, POINT { x: rect.right, y: rect.bottom }];
         MapWindowPoints(0, host.parent, pts.as_mut_ptr(), 2);
-        let (after, z) = if host.inside_progman { (HWND_BOTTOM, 0) } else { (0, SWP_NOZORDER) };
-        SetWindowPos(hwnd, after, pts[0].x, pts[0].y, m.width(), m.height(), z | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-        match self.init_surface(hwnd, host.parent, m.width(), m.height()) {
-            Ok(s) => Ok(s),
+        desktop::place(hwnd, &host, pts[0].x, pts[0].y, rect.width(), rect.height());
+        if self.frames == 0 {
+            log(&format!("Hintergrund-Ebene {:#x} ({:?})", host.parent, host.kind));
+        }
+        Ok((hwnd, host.parent))
+    }
+
+    fn create_window(&mut self, i: usize) -> Result<(), String> {
+        let gpu = self.gpu.clone().ok_or("keine Grafik")?;
+        let rect = self.screens[i].rect;
+        let (hwnd, parent) = unsafe { self.create_surface_window(rect)? };
+        let (w, h) = if self.wallpaper {
+            (rect.width().max(1) as u32, rect.height().max(1) as u32)
+        } else {
+            let mut r = RECT::default();
+            unsafe { GetClientRect(hwnd, &mut r) };
+            (r.width().max(1) as u32, r.height().max(1) as u32)
+        };
+        match gpu.swap_chain(hwnd, w, h) {
+            Ok(sc) => {
+                log(&format!("Monitor {}: Zeichenfläche {w}x{h} ({}-Modell)", i + 1, if sc.flip { "Flip" } else { "Blit" }));
+                let s = &mut self.screens[i];
+                s.hwnd = hwnd;
+                s.parent = parent;
+                s.swap = Some(sc);
+                s.redraw = true;
+                s.last_frame = Instant::now();
+                Ok(())
+            }
             Err(e) => {
-                DestroyWindow(hwnd);
+                unsafe { DestroyWindow(hwnd) };
                 Err(e)
             }
         }
     }
 
-    unsafe fn create_window_surface(&self) -> Result<Surface, String> {
-        let (w, h) = self.args.size.unwrap_or((1280, 720));
-        let hwnd = CreateWindowExW(
-            0,
-            wide(SURFACE_CLASS).as_ptr(),
-            wide("Windmühle (Fenster)").as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            w,
-            h,
-            0,
-            0,
-            self.hinst,
-            std::ptr::null_mut(),
-        );
-        if hwnd == 0 {
-            return Err("Fenster konnte nicht erstellt werden".into());
-        }
-        let mut r = RECT::default();
-        GetClientRect(hwnd, &mut r);
-        let s = self.init_surface(hwnd, 0, r.width().max(1), r.height().max(1));
-        if s.is_err() {
-            DestroyWindow(hwnd);
-        }
-        s
-    }
-
-    /// Set up drawing on a new window for the current scene: D3D11 for videos, else OpenGL.
-    unsafe fn init_surface(&self, hwnd: HWND, parent: HWND, pw: i32, ph: i32) -> Result<Surface, String> {
-        match &self.scene {
-            Scene::Video(path) => Surface::init_video(hwnd, parent, pw, ph, path, Fit::from_u32(self.settings.fit)),
-            Scene::Picture(_) => Surface::init_gl(self.hinst, hwnd, parent, pw, ph, false),
-            Scene::Windmill => Surface::init_gl(self.hinst, hwnd, parent, pw, ph, true),
+    fn destroy_screen_window(&self, mut s: Screen) {
+        s.fade = None;
+        s.swap = None;
+        s.scene = None;
+        if s.hwnd != 0 && unsafe { IsWindow(s.hwnd) } != 0 {
+            unsafe { DestroyWindow(s.hwnd) };
         }
     }
 
-    fn detach(&mut self) {
-        if let Some(s) = self.surface.take() {
-            unsafe { s.destroy() };
+    /// Drop all windows (Explorer restarted, display changed); scenes stay.
+    fn detach_windows(&mut self) {
+        for s in &mut self.screens {
+            s.fade = None;
+            s.swap = None;
+            if s.hwnd != 0 && unsafe { IsWindow(s.hwnd) } != 0 {
+                unsafe { DestroyWindow(s.hwnd) };
+            }
+            s.hwnd = 0;
         }
     }
 
-    fn resize_world(&mut self, pw: i32, ph: i32) {
-        let (w, h) = (pw as f32 / self.scale, ph as f32 / self.scale);
-        self.sim.resize(w as f64, h as f64);
-        self.painter.resize(w, h, 1.0 / self.scale);
-        self.fade = 0.0;
+    /// Show `value` on screen `i`, crossfading from what was there.
+    fn switch_to(&mut self, i: usize, value: &str, fade: bool) {
+        let Some(gpu) = self.gpu.clone() else { return };
+        log(&format!("Monitor {}: Hintergrund {value}", i + 1));
+        // Folder: a slide show of its items.
+        let mut shown = value.to_string();
+        if let Some(dir) = value.strip_prefix(library::FOLDER_PREFIX) {
+            let items = library::folder_items(Path::new(dir));
+            let s = &mut self.screens[i];
+            if items.is_empty() {
+                s.error = Some(format!("{}: {dir}", tr("Ordner leer", "Folder empty")));
+                shown = library::WINDMILL.into();
+            } else {
+                if s.value != value {
+                    s.folder_pos = 0;
+                }
+                s.folder_pos %= items.len();
+                shown = items[s.folder_pos].clone();
+                s.folder = items;
+                let mins = if self.settings.playlist_minutes > 0 { self.settings.playlist_minutes } else { 5 };
+                s.folder_next = Some(Instant::now() + Duration::from_secs(mins as u64 * 60));
+            }
+        } else {
+            self.screens[i].folder.clear();
+            self.screens[i].folder_next = None;
+        }
+        // Keep the last frame for the crossfade.
+        let fade_seconds = self.settings.fade;
+        let snap = if fade && fade_seconds > 0.0 { self.snapshot(i) } else { None };
+        let was_native = self.screens[i].native;
+        let rect = self.screens[i].rect;
+        self.screens[i].scene = None;
+        self.screens[i].error = None;
+        let (w, h) = self.screens[i].size();
+        let area = Area { w, h, scale: self.scale, hwnd: self.screens[i].hwnd };
+        let created = scene::create(&shown, &gpu, area, &self.settings, self.sound.as_ref());
+        let mut sc = match created {
+            Ok(sc) => sc,
+            Err(e) => {
+                log(&format!("Hintergrund \"{shown}\" geht nicht: {e}. Zeige die Windmühle."));
+                self.screens[i].error = Some(e);
+                scene::create(library::WINDMILL, &gpu, area, &self.settings, None).expect("windmill")
+            }
+        };
+        if let Some(w) = sc.as_windmill() {
+            if let Some(hours) = self.args.hours {
+                w.fast_forward(hours * 3600.0);
+            }
+            if self.args.preroll > 0.0 {
+                w.fast_forward(self.args.preroll);
+            }
+        }
+        // Still image and the option: Windows shows it, nothing of ours runs.
+        let still = sc.still_image().map(Path::to_path_buf);
+        let s = &mut self.screens[i];
+        s.title = sc.title();
+        s.value = value.to_string();
+        s.redraw = true;
+        let native_now = self.wallpaper && self.settings.static_native && still.is_some();
+        if native_now {
+            if let Some(path) = still {
+                if self.set_native(i, &path) {
+                    let s = &mut self.screens[i];
+                    s.scene = None;
+                    s.fade = None;
+                    s.native = true;
+                    s.swap = None;
+                    if s.hwnd != 0 {
+                        unsafe { DestroyWindow(s.hwnd) };
+                        s.hwnd = 0;
+                    }
+                    self.update_tray();
+                    return;
+                }
+            }
+        }
+        if was_native {
+            self.restore_native(rect);
+            self.screens[i].native = false;
+            if self.screens[i].swap.is_none() {
+                if let Err(e) = self.create_window(i) {
+                    log(&format!("Monitor {}: {e}", i + 1));
+                }
+            }
+            let (w, h) = self.screens[i].size();
+            sc.resize(w, h, self.scale);
+        }
+        let s = &mut self.screens[i];
+        s.scene = Some(sc);
+        s.fade = snap.map(|snap| Fade { snap, start: Instant::now(), seconds: fade_seconds });
+        s.playing = false; // set again by maintain
+        self.update_tray();
+    }
+
+    /// Render the current scene once more and keep it as a texture (for the crossfade).
+    fn snapshot(&mut self, i: usize) -> Option<Texture> {
+        let gpu = self.gpu.clone()?;
+        let s = &mut self.screens[i];
+        let swap = s.swap.as_ref()?;
+        let scene = s.scene.as_mut()?;
+        if scene.own_window() {
+            return None;
+        }
+        let target = swap.target();
+        let mut ctx = Ctx { gpu: &gpu, target, now: Instant::now(), scale: self.scale, mouse: None, audio: None, sound: None, force: true };
+        gpu.begin(&target);
+        gpu.clear(&target, [0.0, 0.0, 0.0, 1.0]);
+        scene.render(&mut ctx).ok()?;
+        let tex = gpu.texture(target.w, target.h, FMT_BGRA8, None, false).ok()?;
+        gpu.copy(tex.tex.0, target.tex);
+        Some(tex)
+    }
+
+    // ---- Windows' own wallpaper for still images ----------------------------------------------
+
+    fn originals_path() -> PathBuf {
+        settings::dir().join("original-hintergrund.txt")
+    }
+
+    fn set_native(&mut self, i: usize, path: &Path) -> bool {
+        if self.native.is_none() {
+            self.native = NativeWallpaper::new();
+        }
+        let Some(nw) = &self.native else { return false };
+        let monitors = self.screens[i].monitors.clone();
+        // Remember what Windows showed before (once, in a file: survives a crash).
+        let file = Self::originals_path();
+        let mut saved = std::fs::read_to_string(&file).unwrap_or_default();
+        for m in &monitors {
+            let key = format!("{},{},{},{}|", m.left, m.top, m.right, m.bottom);
+            if !saved.lines().any(|l| l.starts_with(&key)) {
+                if let Some(orig) = nw.get(*m) {
+                    saved.push_str(&format!("{key}{orig}\n"));
+                }
+            }
+        }
+        let _ = std::fs::write(&file, &saved);
+        let mut ok = true;
+        for m in &monitors {
+            ok &= nw.set(*m, &path.display().to_string(), self.settings.fit);
+        }
+        log(&format!("Monitor {}: Standbild an Windows übergeben ({})", i + 1, if ok { "ok" } else { "fehlgeschlagen" }));
+        ok
+    }
+
+    /// Put Windows' previous wallpaper back on the monitors of `rect`.
+    fn restore_native(&mut self, rect: RECT) {
+        let file = Self::originals_path();
+        let Ok(saved) = std::fs::read_to_string(&file) else { return };
+        if self.native.is_none() {
+            self.native = NativeWallpaper::new();
+        }
+        let Some(nw) = &self.native else { return };
+        let mut rest = String::new();
+        for line in saved.lines() {
+            let Some((key, path)) = line.split_once('|') else { continue };
+            let v: Vec<i32> = key.split(',').filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 4 {
+                let m = RECT { left: v[0], top: v[1], right: v[2], bottom: v[3] };
+                let inside = m.left >= rect.left && m.top >= rect.top && m.right <= rect.right && m.bottom <= rect.bottom;
+                if inside {
+                    nw.set(m, path, 0);
+                    continue;
+                }
+            }
+            rest.push_str(line);
+            rest.push('\n');
+        }
+        if rest.is_empty() {
+            let _ = std::fs::remove_file(&file);
+        } else {
+            let _ = std::fs::write(&file, rest);
+        }
+    }
+
+    // ---- device loss, display changes ---------------------------------------------------------
+
+    /// The GPU went away (driver update, reset): new device, new swap chains; scenes keep their
+    /// state where they can.
+    fn recover_gpu(&mut self) {
+        log("Grafikgerät verloren, erstelle es neu");
+        self.gpu_lost = false;
+        for s in &mut self.screens {
+            s.fade = None;
+            s.swap = None;
+        }
+        self.gpu = None;
+        let gpu = match unsafe { Gpu::new() } {
+            Ok(g) => Rc::new(g),
+            Err(e) => {
+                log(&format!("Grafik nicht wieder verfügbar: {e}"));
+                self.reattach_at = Some(Instant::now() + Duration::from_secs(3));
+                self.gpu_lost = true;
+                return;
+            }
+        };
+        self.gpu = Some(gpu.clone());
+        for i in 0..self.screens.len() {
+            if self.screens[i].native {
+                continue;
+            }
+            if self.screens[i].hwnd != 0 {
+                let rect = self.screens[i].rect;
+                let (w, h) = (rect.width().max(1) as u32, rect.height().max(1) as u32);
+                match gpu.swap_chain(self.screens[i].hwnd, w, h) {
+                    Ok(sc) => self.screens[i].swap = Some(sc),
+                    Err(e) => log(&format!("Monitor {}: {e}", i + 1)),
+                }
+            }
+            let keep = self.screens[i].scene.as_mut().is_some_and(|sc| sc.gpu_changed(&gpu).is_ok());
+            if !keep {
+                let value = self.screens[i].value.clone();
+                self.screens[i].value.clear();
+                self.switch_to(i, &value, false);
+            }
+            self.screens[i].redraw = true;
+        }
     }
 
     fn display_changed(&mut self) {
-        let monitor = desktop::primary_monitor();
         let (scale, refresh) = desktop::display_info();
-        log(&format!("Anzeige geändert: {}x{}, Skalierung {scale}, {refresh} Hz", monitor.width(), monitor.height()));
-        let changed = monitor != self.monitor || scale != self.scale;
-        self.monitor = monitor;
+        let monitors: Vec<RECT> = desktop::monitors().iter().map(|m| m.rect).collect();
+        log(&format!("Anzeige geändert: {} Monitor(e), Skalierung {scale}, {refresh} Hz", monitors.len()));
         self.scale = scale;
         self.refresh = refresh;
         self.pacer = None;
-        if self.wallpaper && changed {
-            // Rebuild the window: the desktop layer may have changed size and position too.
-            self.detach();
+        if self.wallpaper {
+            // Rebuild the windows: monitors, sizes and the desktop layer may all have changed.
+            self.detach_windows();
             if let Err(e) = self.attach() {
                 log(&format!("Neu anbinden fehlgeschlagen: {e}"));
                 self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
             }
         } else {
             self.pacer = VBlankPacer::new(&desktop::primary_device());
-            self.configure_pacing();
         }
     }
 
-    fn configure_pacing(&mut self) {
-        let hz = self.refresh as f64;
-        // Videos bring their own frame rate: look for a new frame at every vertical blank.
-        let target = if matches!(self.scene, Scene::Video(_)) || self.settings.fps == 0 { hz } else { (self.settings.fps as f64).min(hz) };
-        // Present without driver V-Sync (some drivers spin the CPU while waiting) ...
-        if let Some(f) = self.surface.as_ref().and_then(|s| s.swap_interval) {
-            unsafe { f(0) };
+    // ---- sound -----------------------------------------------------------------------------------
+
+    fn apply_sound_setting(&mut self) {
+        if self.settings.sound && self.sound.is_none() {
+            self.sound = Some(SoundOut::new(0.0));
+            self.sessions = SessionWatch::new();
+            log("Ton an");
+        } else if !self.settings.sound && self.sound.is_some() {
+            self.sound = None;
+            self.sessions = None;
+            log("Ton aus");
         }
-        // ... and pace on every n-th vertical blank instead: perfectly even frames, close to
-        // the wanted rate (60 on a 200 Hz display becomes 66.7). Without it, a timer paces.
-        let n = (hz / target).round().max(1.0);
-        self.vsync = self.pacer.is_some();
-        if let Some(p) = &self.pacer {
-            p.set_every(n as u32);
+    }
+
+    /// The volume the conditions allow now (0 = silent).
+    fn sound_gate(&self) -> f32 {
+        let s = &self.settings;
+        if !s.sound || self.muted || self.user_paused || self.resting.is_some() {
+            return 0.0;
         }
-        self.frame_dt = if self.vsync { n / hz } else { 1.0 / target };
-        log(&format!(
-            "Bildrate: {:.1} fps ({})",
-            1.0 / self.frame_dt,
-            if self.vsync { format!("jeder {}. Bildaufbau bei {} Hz", n, self.refresh) } else { "Zeitgeber".into() }
-        ));
+        if self.screens.iter().all(|sc| sc.covered.is_some() || sc.scene.is_none()) {
+            return 0.0;
+        }
+        if s.sound_only_free && self.screens.iter().any(|sc| sc.open_windows > 0) {
+            return 0.0;
+        }
+        if s.sound_only_focus && !desktop::desktop_focused() {
+            return 0.0;
+        }
+        if s.sound_yield && self.others_playing {
+            return 0.0;
+        }
+        s.volume as f32 / 100.0
     }
 
     // ---- tray ----------------------------------------------------------------------------
+
+    fn status_line(&self) -> String {
+        let first = self.screens.first();
+        let title = first.map_or(String::new(), |s| s.title.clone());
+        let mut t = format!("{title}{}", self.status_suffix());
+        if let Some(status) = first.and_then(|s| s.scene.as_ref()).map(|sc| sc.status()).filter(|s| !s.is_empty()) {
+            t.push('\n');
+            t.push_str(&status);
+        }
+        t
+    }
+
+    fn status_suffix(&self) -> String {
+        if let Some(e) = self.screens.iter().find_map(|s| s.error.as_ref()) {
+            format!(" · {}: {e}", tr("Fehler", "Error"))
+        } else if self.user_paused {
+            format!(" · {}", tr("pausiert", "paused"))
+        } else if let Some(r) = &self.resting {
+            format!(" · {} ({r})", tr("ruht", "resting"))
+        } else if let Some(c) = self.screens.iter().find_map(|s| s.covered.as_ref()) {
+            if self.screens.iter().all(|s| s.covered.is_some()) {
+                format!(" · {} ({})", tr("ruht", "resting"), c.reason)
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    }
 
     fn tray_data(&self) -> NOTIFYICONDATAW {
         let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -914,94 +1146,11 @@ impl App {
         d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         d.uCallbackMessage = WM_TRAY;
         d.hIcon = self.icon;
-        let tip = match self.scene {
-            Scene::Windmill => format!("Windmühle · {}{}\n{}", self.painter.style().name, self.status_suffix(), self.progress_text()),
-            _ => format!("Windmühle · {}{}", self.scene_title, self.status_suffix()),
-        };
+        let tip = format!("Windmühle · {}", self.status_line());
         for (dst, src) in d.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
             *dst = src;
         }
         d
-    }
-
-    /// Time already passed when the clock starts: Windows uptime if the progress counts from
-    /// Windows start, plus debug hours and pre-roll.
-    fn base_offset(&self) -> f64 {
-        let boot = if self.settings.progress_from_boot {
-            let uptime = unsafe { GetTickCount64() } as f64 / 1000.0;
-            uptime - self.clock.elapsed().as_secs_f64()
-        } else {
-            0.0
-        };
-        boot.max(0.0) + self.args.hours.unwrap_or(0.0) * 3600.0 + self.args.preroll
-    }
-
-    /// Where the simulation should be now: the wall clock since start (without manual pauses)
-    /// plus the offset. It keeps running while nothing is drawn.
-    fn target_time(&self) -> f64 {
-        let now = Instant::now();
-        let mut paused = self.paused_total;
-        if let Some(p) = self.pause_start {
-            paused += now - p;
-        }
-        (now - self.clock).saturating_sub(paused).as_secs_f64() + self.time_offset
-    }
-
-    /// Advance the simulation by `dt` seconds exactly (in steps the core accepts), feeding every
-    /// hit to the progress display and running the timed automatic changes.
-    fn advance(&mut self, dt: f64) {
-        let mut left = dt;
-        while left > 1e-9 {
-            let step = left.min(0.25);
-            let grow = progress::grow_hits(self.settings.speed);
-            for e in self.sim.step(step) {
-                self.progress.hit(e.point, grow);
-            }
-            self.sim_elapsed += step;
-            left -= step;
-            self.auto_changes(step);
-        }
-    }
-
-    /// Bring the simulation up to the clock, e.g. while the desktop is covered.
-    fn catch_up(&mut self) {
-        let behind = self.target_time() - self.sim_elapsed;
-        if behind > 0.0 {
-            self.advance(behind);
-        }
-    }
-
-    fn progress_text(&self) -> String {
-        let total = self.target_time().max(0.0) as u64 / 60;
-        let since = if self.settings.progress_from_boot { "Windows läuft seit" } else { "Läuft seit" };
-        let time = if total >= 60 { format!("{} h {} min", total / 60, total % 60) } else { format!("{total} min") };
-        format!("{} · {since} {time}", self.progress.status())
-    }
-
-    fn set_paused(&mut self, paused: bool) {
-        let now = Instant::now();
-        match (paused, self.pause_start) {
-            (true, None) => self.pause_start = Some(now),
-            (false, Some(p)) => {
-                self.paused_total += now - p;
-                self.pause_start = None;
-            }
-            _ => {}
-        }
-        self.user_paused = paused;
-        self.last_frame = now;
-    }
-
-    fn status_suffix(&self) -> String {
-        if let Some(e) = &self.scene_error {
-            format!(" · Fehler: {e}")
-        } else if self.user_paused {
-            " · pausiert".into()
-        } else if let Some(c) = &self.covered {
-            format!(" · ruht ({})", c.reason)
-        } else {
-            String::new()
-        }
     }
 
     fn add_tray(&mut self) {
@@ -1027,147 +1176,175 @@ impl App {
         }
     }
 
-    fn show_menu(&mut self) {
-        let s = &self.settings;
-        let root = Menu::new();
-        match self.scene {
-            Scene::Windmill => {
-                root.label(&format!("Windmühle · {}{}", self.painter.style().name, self.status_suffix()));
-                root.label(&self.progress_text());
-            }
-            _ => root.label(&format!("{}{}", self.scene_title, self.status_suffix())),
+    /// A balloon from the tray icon.
+    fn notify(&self, title: &str, text: &str) {
+        if !self.tray_added {
+            return;
         }
-        root.separator();
+        let mut d = self.tray_data();
+        d.uFlags |= NIF_INFO;
+        for (dst, src) in d.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+            *dst = src;
+        }
+        for (dst, src) in d.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
+            *dst = src;
+        }
+        d.dwInfoFlags = 1; // NIIF_INFO
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+    }
 
-        // Background: the library, grouped by kind.
-        let entries = library::scan();
-        let mut current = library::find(&entries, &s.wallpaper);
+    fn scene_menu(&self, entries: &[library::Entry], current: &str, monitor: usize, menu_scenes: &mut Vec<(usize, String)>) -> Menu {
         let scenes = Menu::new();
-        let mut menu_scenes: Vec<String> = Vec::new();
         let mut last_kind = None;
-        let mut listed = entries.clone();
-        if let Some(c) = current.take() {
+        let mut listed: Vec<library::Entry> = entries.to_vec();
+        if let Some(c) = library::find(entries, current) {
             if !listed.iter().any(|e| e.value.eq_ignore_ascii_case(&c.value)) {
                 listed.push(c);
             }
         }
         for e in &listed {
-            if last_kind.is_some() && last_kind != Some(e.kind) && menu_scenes.len() < 400 {
-                scenes.separator();
-            }
-            if menu_scenes.len() >= 400 {
+            if menu_scenes.len() >= 900 {
                 break;
+            }
+            if last_kind.is_some() && last_kind != Some(e.kind) {
+                scenes.separator();
             }
             last_kind = Some(e.kind);
             let id = ID_SCENE + menu_scenes.len() as u32;
             let text = match e.kind {
-                Kind::Simulation => e.title.clone(),
+                Kind::Simulation => e.title.replace('&', "&&"),
                 k => format!("{}  ({})", e.title.replace('&', "&&"), k.label()),
             };
-            scenes.item(id, &text, e.value.eq_ignore_ascii_case(&s.wallpaper), true);
-            menu_scenes.push(e.value.clone());
+            scenes.item(id, &text, e.value.eq_ignore_ascii_case(current), true);
+            menu_scenes.push((monitor, e.value.clone()));
         }
-        root.submenu("Hintergrund", scenes);
+        scenes
+    }
+
+    fn show_menu(&mut self) {
+        let s = self.settings.clone();
+        let root = Menu::new();
+        for line in self.status_line().lines() {
+            root.label(line);
+        }
+        root.separator();
+
+        let entries = library::scan_cached(&s);
+        let mut menu_scenes: Vec<(usize, String)> = Vec::new();
+        if s.monitor_mode == 1 && self.screens.len() > 1 {
+            for i in 0..self.screens.len() {
+                let m = self.scene_menu(&entries, s.wallpaper_for(i), i, &mut menu_scenes);
+                root.submenu(&format!("{} – Monitor {}", tr("Hintergrund", "Wallpaper"), i + 1), m);
+            }
+        } else {
+            let m = self.scene_menu(&entries, &s.wallpaper, usize::MAX, &mut menu_scenes);
+            root.submenu(tr("Hintergrund", "Wallpaper"), m);
+        }
+        let rotating = (!s.playlist.is_empty() && s.playlist_minutes > 0) || self.screens.iter().any(|x| !x.folder.is_empty());
+        if rotating {
+            root.item(ID_NEXT, tr("Nächster Hintergrund\tStrg+Alt+N", "Next wallpaper\tCtrl+Alt+N"), false, false);
+        }
         let fit = Menu::new();
-        fit.item(ID_FIT, "Füllen (Ränder abschneiden)", s.fit == 0, true);
-        fit.item(ID_FIT + 1, "Einpassen (ganzes Bild)", s.fit == 1, true);
-        root.submenu("Anpassung", fit);
+        fit.item(ID_FIT, tr("Füllen (Ränder abschneiden)", "Fill (crop the edges)"), s.fit == 0, true);
+        fit.item(ID_FIT + 1, tr("Einpassen (ganzes Bild)", "Fit (whole picture)"), s.fit == 1, true);
+        root.submenu(tr("Anpassung", "Fit"), fit);
+        if self.wallpaper && desktop::monitors().len() > 1 {
+            let mm = Menu::new();
+            mm.item(ID_MONITORS, tr("Überall dasselbe", "The same everywhere"), s.monitor_mode == 0, true);
+            mm.item(ID_MONITORS + 1, tr("Jeder Monitor eigenes", "Each monitor its own"), s.monitor_mode == 1, true);
+            mm.item(ID_MONITORS + 2, tr("Über alle gespannt", "Spanned over all"), s.monitor_mode == 2, true);
+            root.submenu(tr("Monitore", "Monitors"), mm);
+        }
         root.separator();
         let wm = Menu::new();
-
         let progress = Menu::new();
-        progress.item(ID_PROGRESS, "Anzeigen", s.progress, false);
+        progress.item(ID_PROGRESS, tr("Anzeigen", "Show"), s.progress, false);
         progress.separator();
-        progress.item(ID_PROGRESS_FROM_START, "Zählt ab Start der Windmühle", !s.progress_from_boot, true);
-        progress.item(ID_PROGRESS_FROM_BOOT, "Zählt ab Windows-Start", s.progress_from_boot, true);
+        progress.item(ID_PROGRESS_FROM_START, tr("Zählt ab Start der Windmühle", "Counts from the start of the wallpaper"), !s.progress_from_boot, true);
+        progress.item(ID_PROGRESS_FROM_BOOT, tr("Zählt ab Windows-Start", "Counts from Windows start"), s.progress_from_boot, true);
         progress.separator();
-        progress.item(ID_PROGRESS_RESET, "Von vorn beginnen", false, false);
-        wm.submenu("Fortschritt", progress);
-
+        progress.item(ID_PROGRESS_RESET, tr("Von vorn beginnen", "Start over"), false, false);
+        wm.submenu(tr("Fortschritt", "Progress"), progress);
         let styles = Menu::new();
         let mut experimental = false;
         for (i, st) in STYLES.iter().enumerate() {
             if st.experimental && !experimental {
                 styles.separator();
-                styles.label("Experimentell");
+                styles.label(tr("Experimentell", "Experimental"));
                 experimental = true;
             }
             styles.item(ID_STYLE + i as u32, &format!("{}  {}", i + 1, st.name), i == s.style, true);
         }
-        wm.submenu("Stil", styles);
-
+        wm.submenu(tr("Stil", "Style"), styles);
         let points = Menu::new();
         for (k, &n) in POINT_CHOICES.iter().enumerate() {
-            points.item(ID_POINTS + k as u32, &format!("{n} Punkte"), n == s.points, true);
+            points.item(ID_POINTS + k as u32, &format!("{n} {}", tr("Punkte", "points")), n == s.points, true);
         }
-        wm.submenu("Punkte", points);
-
+        wm.submenu(tr("Punkte", "Points"), points);
         let speed = Menu::new();
         for (k, &v) in SPEED_CHOICES.iter().enumerate() {
             speed.item(ID_SPEED + k as u32, &format!("{} °/s", number(v)), (v - s.speed).abs() < 1e-9, true);
         }
-        wm.submenu("Tempo", speed);
-
+        wm.submenu(tr("Tempo", "Speed"), speed);
         let dir = Menu::new();
-        dir.item(ID_CLOCKWISE, "Im Uhrzeigersinn", s.clockwise, true);
-        dir.item(ID_COUNTER, "Gegen den Uhrzeigersinn", !s.clockwise, true);
-        wm.submenu("Richtung", dir);
-
+        dir.item(ID_CLOCKWISE, tr("Im Uhrzeigersinn", "Clockwise"), s.clockwise, true);
+        dir.item(ID_COUNTER, tr("Gegen den Uhrzeigersinn", "Counterclockwise"), !s.clockwise, true);
+        wm.submenu(tr("Richtung", "Direction"), dir);
         let start = Menu::new();
-        for (k, name) in ["Ausgewogen (Beweis)", "Zufällig", "Hüllenkante"].iter().enumerate() {
+        for (k, name) in [tr("Ausgewogen (Beweis)", "Balanced (proof)"), tr("Zufällig", "Random"), tr("Hüllenkante", "Hull edge")].iter().enumerate() {
             start.item(ID_START + k as u32, name, s.start == k as u32, true);
         }
-        wm.submenu("Startlinie", start);
-
+        wm.submenu(tr("Startlinie", "Start line"), start);
         let trail = Menu::new();
         for (k, &v) in TRAIL_CHOICES.iter().enumerate() {
-            let text = if v == 0.0 { "Aus".into() } else { format!("{} s", number(v)) };
+            let text = if v == 0.0 { tr("Aus", "Off").into() } else { format!("{} s", number(v)) };
             trail.item(ID_TRAIL + k as u32, &text, (v - s.trail).abs() < 1e-9, true);
         }
-        wm.submenu("Spur", trail);
-
+        wm.submenu(tr("Spur", "Trail"), trail);
         let glow = Menu::new();
         for (k, &v) in GLOW_CHOICES.iter().enumerate() {
             glow.item(ID_GLOW + k as u32, &format!("{:.0} %", v * 100.0), (v - s.glow).abs() < 1e-4, true);
         }
-        wm.submenu("Leuchtkraft", glow);
-
+        wm.submenu(tr("Leuchtkraft", "Glow"), glow);
         let fps = Menu::new();
         for (k, &v) in FPS_CHOICES.iter().enumerate() {
-            let text = if v == 0 { format!("Monitor ({} Hz)", self.refresh) } else { format!("{v} Bilder/s") };
+            let text = if v == 0 { format!("Monitor ({} Hz)", self.refresh) } else { format!("{v} {}", tr("Bilder/s", "fps")) };
             fps.item(ID_FPS + k as u32, &text, v == s.fps, true);
         }
-        wm.submenu("Bildrate", fps);
-
+        wm.submenu(tr("Bildrate", "Frame rate"), fps);
         let reseed = Menu::new();
         for (k, &m) in RESEED_CHOICES.iter().enumerate() {
             reseed.item(ID_RESEED + k as u32, &minutes(m), m == s.reseed_minutes, true);
         }
-        wm.submenu("Neue Punkte automatisch", reseed);
-
+        wm.submenu(tr("Neue Punkte automatisch", "New points automatically"), reseed);
         let cycle = Menu::new();
         for (k, &m) in STYLE_CYCLE_CHOICES.iter().enumerate() {
             cycle.item(ID_STYLE_CYCLE + k as u32, &minutes(m), m == s.style_minutes, true);
         }
-        wm.submenu("Stil automatisch wechseln", cycle);
+        wm.submenu(tr("Stil automatisch wechseln", "Change style automatically"), cycle);
         wm.separator();
-        wm.item(ID_NEW_POINTS, "Neue Punkte jetzt", false, false);
-        root.submenu("Windmühle", wm);
+        wm.item(ID_NEW_POINTS, tr("Neue Punkte jetzt", "New points now"), false, false);
+        root.submenu(tr("Windmühle", "Windmill"), wm);
         root.separator();
-        root.item(ID_PAUSE, "Pause", self.user_paused, false);
+        root.item(ID_SOUND, tr("Ton\tStrg+Alt+M", "Sound\tCtrl+Alt+M"), s.sound && !self.muted, false);
+        root.item(ID_PAUSE, tr("Pause\tStrg+Alt+P", "Pause\tCtrl+Alt+P"), self.user_paused, false);
         if self.wallpaper {
-            root.item(ID_PAUSE_COVERED, "Ruhen, wenn verdeckt", s.pause_when_covered, false);
-            root.item(ID_AUTOSTART, "Mit Windows starten", autostart_here(), false);
+            root.item(ID_PAUSE_COVERED, tr("Ruhen, wenn verdeckt", "Rest when covered"), s.pause_when_covered, false);
+            root.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart_here(), false);
+        }
+        if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
+            root.separator();
+            root.item(ID_UPDATE, &format!("{} {} …", tr("Update installieren:", "Install update:"), u.version), false, false);
         }
         root.separator();
-        root.item(ID_SETTINGS, "Einstellungen …", false, false);
-        root.item(ID_QUIT, "Beenden", false, false);
+        root.item(ID_SETTINGS, tr("Einstellungen …", "Settings …"), false, false);
+        root.item(ID_QUIT, tr("Beenden", "Quit"), false, false);
 
         self.menu_scenes = menu_scenes;
         let cmd = unsafe {
             let mut pt = POINT::default();
             GetCursorPos(&mut pt);
-            let owner = if self.wallpaper { self.ctrl } else { self.surface.as_ref().map_or(self.ctrl, |s| s.hwnd) };
+            let owner = if self.wallpaper { self.ctrl } else { self.screens.first().map_or(self.ctrl, |s| s.hwnd) };
             SetForegroundWindow(owner);
             let cmd = TrackPopupMenu(root.0, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, owner, std::ptr::null());
             PostMessageW(owner, WM_NULL, 0, 0);
@@ -1177,60 +1354,74 @@ impl App {
         if cmd != 0 {
             self.command(cmd);
         }
-        // The menu ran a modal loop; do not count that time as animation time.
-        self.last_frame = Instant::now();
     }
 
     fn command(&mut self, id: u32) {
         let index = |base: u32, len: usize| (id >= base && id < base + len as u32).then(|| (id - base) as usize);
+        let old = self.settings.clone();
+        let mut new = old.clone();
         if let Some(i) = index(ID_SCENE, self.menu_scenes.len()) {
-            self.settings.wallpaper = self.menu_scenes[i].clone();
-            self.switch_scene();
+            let (monitor, value) = self.menu_scenes[i].clone();
+            if monitor == usize::MAX {
+                new.wallpaper = value;
+            } else {
+                new.set_wallpaper_for(monitor, &value);
+            }
+            // Picking one by hand ends the playlist rotation for now.
+            self.playlist_next = None;
         } else if let Some(k) = index(ID_FIT, 2) {
-            self.settings.fit = k as u32;
-            self.apply_fit();
+            new.fit = k as u32;
+        } else if let Some(k) = index(ID_MONITORS, 3) {
+            new.monitor_mode = k as u32;
         } else if let Some(i) = index(ID_STYLE, STYLES.len()) {
-            self.set_style(i, MANUAL_FADE);
+            new.style = i;
         } else if let Some(k) = index(ID_POINTS, POINT_CHOICES.len()) {
-            self.settings.points = POINT_CHOICES[k];
-            self.request(Change::Reset, MANUAL_FADE);
+            new.points = POINT_CHOICES[k];
         } else if let Some(k) = index(ID_SPEED, SPEED_CHOICES.len()) {
-            self.settings.speed = SPEED_CHOICES[k];
-            self.sim.set_speed(self.settings.speed.to_radians());
+            new.speed = SPEED_CHOICES[k];
         } else if id == ID_CLOCKWISE || id == ID_COUNTER {
-            self.settings.clockwise = id == ID_CLOCKWISE;
-            self.sim.set_rotation(if self.settings.clockwise { Rotation::Clockwise } else { Rotation::CounterClockwise });
+            new.clockwise = id == ID_CLOCKWISE;
         } else if let Some(k) = index(ID_START, 3) {
-            self.settings.start = k as u32;
-            self.request(Change::Reset, MANUAL_FADE);
+            new.start = k as u32;
         } else if let Some(k) = index(ID_TRAIL, TRAIL_CHOICES.len()) {
-            self.settings.trail = TRAIL_CHOICES[k];
-            self.sim.set_trail_seconds(self.settings.trail);
+            new.trail = TRAIL_CHOICES[k];
         } else if let Some(k) = index(ID_GLOW, GLOW_CHOICES.len()) {
-            self.settings.glow = GLOW_CHOICES[k];
+            new.glow = GLOW_CHOICES[k];
         } else if let Some(k) = index(ID_FPS, FPS_CHOICES.len()) {
-            self.settings.fps = FPS_CHOICES[k];
-            self.configure_pacing();
+            new.fps = FPS_CHOICES[k];
         } else if let Some(k) = index(ID_RESEED, RESEED_CHOICES.len()) {
-            self.settings.reseed_minutes = RESEED_CHOICES[k];
-            self.since_reseed = 0.0;
+            new.reseed_minutes = RESEED_CHOICES[k];
         } else if let Some(k) = index(ID_STYLE_CYCLE, STYLE_CYCLE_CHOICES.len()) {
-            self.settings.style_minutes = STYLE_CYCLE_CHOICES[k];
-            self.since_style = 0.0;
+            new.style_minutes = STYLE_CYCLE_CHOICES[k];
         } else if id == ID_PROGRESS {
-            self.settings.progress = !self.settings.progress;
+            new.progress = !new.progress;
         } else if id == ID_PROGRESS_FROM_START || id == ID_PROGRESS_FROM_BOOT {
-            self.set_progress_from_boot(id == ID_PROGRESS_FROM_BOOT);
+            new.progress_from_boot = id == ID_PROGRESS_FROM_BOOT;
         } else if id == ID_PROGRESS_RESET {
-            self.progress = Progress::new(self.sim.points().len());
+            for w in self.screens.iter_mut().filter_map(|s| s.scene.as_mut()).filter_map(|sc| sc.as_windmill()) {
+                w.reset_progress();
+            }
         } else if id == ID_NEW_POINTS {
-            self.new_points(MANUAL_FADE);
+            for w in self.screens.iter_mut().filter_map(|s| s.scene.as_mut()).filter_map(|sc| sc.as_windmill()) {
+                w.new_points(MANUAL_FADE);
+            }
+            self.collect_windmill_settings();
+            new = self.settings.clone();
         } else if id == ID_PAUSE {
             self.set_paused(!self.user_paused);
+        } else if id == ID_SOUND {
+            if new.sound && self.muted {
+                self.muted = false;
+            } else {
+                new.sound = !new.sound;
+            }
+        } else if id == ID_NEXT {
+            self.next_wallpaper();
         } else if id == ID_PAUSE_COVERED {
-            self.settings.pause_when_covered = !self.settings.pause_when_covered;
-            self.covered = None;
+            new.pause_when_covered = !new.pause_when_covered;
             self.next_cover_check = Instant::now();
+        } else if id == ID_UPDATE {
+            self.install_update();
         } else if id == ID_SETTINGS {
             if let Ok(exe) = std::env::current_exe() {
                 if let Err(e) = std::process::Command::new(exe).spawn() {
@@ -1241,94 +1432,152 @@ impl App {
             let on = !autostart_here();
             let exe = std::env::current_exe().ok();
             if !install::set_autostart(if on { exe.as_deref() } else { None }) {
-                message_box("Der Autostart-Eintrag konnte nicht geändert werden.", true);
+                message_box(tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), true);
             }
             log(&format!("Autostart {}", if on { "an" } else { "aus" }));
         } else if id == ID_QUIT {
             self.quit = true;
         }
+        if new != old {
+            self.apply_settings(old, new);
+        }
         self.save();
         self.update_tray();
-        self.redraw = true;
     }
 
-    fn set_progress_from_boot(&mut self, boot: bool) {
-        if boot != self.settings.progress_from_boot {
-            // Start over on the new clock: every hit since then is simulated again.
-            self.settings.progress_from_boot = boot;
-            self.progress = Progress::new(self.sim.points().len());
-            self.time_offset = self.base_offset();
-            self.sim_elapsed = 0.0;
-            self.catch_up();
+    /// Seed and style the windmill changed by itself (automatic changes, new points).
+    fn collect_windmill_settings(&mut self) {
+        let mut changed = None;
+        for w in self.screens.iter_mut().filter_map(|s| s.scene.as_mut()).filter_map(|sc| sc.as_windmill()) {
+            if w.dirty {
+                w.dirty = false;
+                changed = Some(w.changed_settings());
+            }
         }
+        if let Some((seed, style)) = changed {
+            self.settings.seed = seed;
+            self.settings.style = style;
+            self.save();
+            self.update_tray();
+        }
+    }
+
+    /// Take over new settings: scenes, sound, screens, hotkeys.
+    fn apply_settings(&mut self, old: Settings, new: Settings) {
+        self.settings = new.clone();
+        crate::i18n::set_language(new.language);
+        for s in &mut self.screens {
+            if let Some(sc) = s.scene.as_mut() {
+                sc.settings_changed(&old, &new);
+            }
+            s.redraw = true;
+        }
+        if new.sound != old.sound {
+            self.apply_sound_setting();
+            // Videos are made with or without their sound: make them again.
+            for i in 0..self.screens.len() {
+                if library::kind_of(Path::new(&self.screens[i].value)) == Some(Kind::Video) || self.screens[i].value.starts_with(library::FOLDER_PREFIX) {
+                    let v = self.screens[i].value.clone();
+                    self.screens[i].value.clear();
+                    self.switch_to(i, &v, false);
+                }
+            }
+        }
+        if new.hotkeys != old.hotkeys {
+            self.register_hotkeys();
+        }
+        if new.pause_when_covered != old.pause_when_covered {
+            self.next_cover_check = Instant::now();
+        }
+        if new.playlist != old.playlist || new.playlist_minutes != old.playlist_minutes {
+            self.playlist_pos = 0;
+            self.playlist_next = None;
+        }
+        if new.monitor_mode != old.monitor_mode && self.wallpaper {
+            self.detach_windows();
+            for s in &mut self.screens {
+                s.scene = None;
+                s.value.clear();
+            }
+            if let Err(e) = self.attach() {
+                log(&format!("Anbinden fehlgeschlagen: {e}"));
+                self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+        } else if new.static_native != old.static_native {
+            for i in 0..self.screens.len() {
+                let v = self.screens[i].value.clone();
+                self.screens[i].value.clear();
+                self.switch_to(i, &v, false);
+            }
+        }
+        self.update_wallpapers(true);
     }
 
     /// Apply the settings file (written by the settings window) to the running wallpaper.
     fn reload_settings(&mut self) {
-        let new = Settings::load(&self.ini);
-        let old = self.settings.clone();
+        let mut new = Settings::load(&self.ini);
         log("Einstellungen neu geladen");
-        // The current points stay unless their number or start line changed.
-        let reset = new.points != old.points || new.start != old.start;
-        self.settings = Settings { seed: old.seed, progress_from_boot: old.progress_from_boot, ..new.clone() };
-        if new.style != old.style {
-            if reset {
-                self.since_style = 0.0;
-                self.apply(Change::Style(new.style));
-            } else {
-                self.set_style(new.style, MANUAL_FADE);
-            }
+        // The windmill keeps its current points unless their number or start line changed.
+        if new.points == self.settings.points && new.start == self.settings.start {
+            new.seed = self.settings.seed;
         }
-        if reset {
-            self.request(Change::Reset, MANUAL_FADE);
-        }
-        if new.speed != old.speed {
-            self.sim.set_speed(new.speed.to_radians());
-        }
-        if new.clockwise != old.clockwise {
-            self.sim.set_rotation(if new.clockwise { Rotation::Clockwise } else { Rotation::CounterClockwise });
-        }
-        if new.trail != old.trail {
-            self.sim.set_trail_seconds(new.trail);
-        }
-        if new.fps != old.fps {
-            self.configure_pacing();
-        }
-        if new.reseed_minutes != old.reseed_minutes {
-            self.since_reseed = 0.0;
-        }
-        if new.style_minutes != old.style_minutes {
-            self.since_style = 0.0;
-        }
-        if new.pause_when_covered != old.pause_when_covered {
-            self.covered = None;
-            self.next_cover_check = Instant::now();
-        }
-        self.set_progress_from_boot(new.progress_from_boot);
-        if new.wallpaper != old.wallpaper {
-            self.switch_scene();
-        } else if new.fit != old.fit {
-            self.apply_fit();
+        let old = self.settings.clone();
+        if new != old {
+            self.apply_settings(old, new);
         }
         self.save();
         self.update_tray();
-        self.redraw = true;
+    }
+
+    /// Switch screens whose wanted wallpaper changed (settings, playlist, schedule).
+    fn update_wallpapers(&mut self, fade: bool) {
+        for i in 0..self.screens.len() {
+            let want = self.desired(i);
+            if self.screens[i].value != want {
+                self.switch_to(i, &want, fade);
+            }
+        }
+    }
+
+    fn next_wallpaper(&mut self) {
+        let mut any = false;
+        for i in 0..self.screens.len() {
+            if !self.screens[i].folder.is_empty() {
+                self.screens[i].folder_next = Some(Instant::now());
+                any = true;
+            }
+        }
+        if !self.settings.playlist.is_empty() {
+            self.playlist_pos = (self.playlist_pos + 1) % self.settings.playlist.len();
+            self.playlist_next = None;
+            any = true;
+        }
+        if any {
+            self.advance_rotations(true);
+        }
     }
 
     fn key(&mut self, vk: u32) {
+        let old = self.settings.clone();
+        let mut new = old.clone();
         match vk {
-            0x31..=0x39 => self.set_style((vk - 0x31) as usize, MANUAL_FADE),
-            0x25 => self.set_style((self.settings.style + STYLES.len() - 1) % STYLES.len(), MANUAL_FADE),
-            0x27 => self.set_style((self.settings.style + 1) % STYLES.len(), MANUAL_FADE),
-            0x20 => {
-                self.set_paused(!self.user_paused);
+            0x31..=0x39 => new.style = ((vk - 0x31) as usize).min(STYLES.len() - 1),
+            0x25 => new.style = (new.style + STYLES.len() - 1) % STYLES.len(),
+            0x27 => new.style = (new.style + 1) % STYLES.len(),
+            0x20 => self.set_paused(!self.user_paused),
+            0x4E => self.next_wallpaper(),
+            0x52 => {
+                for w in self.screens.iter_mut().filter_map(|s| s.scene.as_mut()).filter_map(|sc| sc.as_windmill()) {
+                    w.new_points(MANUAL_FADE);
+                }
             }
-            0x52 => self.new_points(MANUAL_FADE),
             0x1B => self.quit = true,
             _ => return,
         }
+        if new != old {
+            self.apply_settings(old, new);
+        }
         self.save();
-        self.redraw = true;
     }
 
     fn save(&self) {
@@ -1341,56 +1590,51 @@ impl App {
         }
     }
 
-    fn set_style(&mut self, index: usize, fade: f32) {
-        let index = index.min(STYLES.len() - 1);
-        self.settings.style = index;
-        self.since_style = 0.0;
-        self.request(Change::Style(index), fade);
-    }
-
-    fn new_points(&mut self, fade: f32) {
-        self.settings.seed = random_seed();
-        self.since_reseed = 0.0;
-        self.request(Change::Reset, fade);
-    }
-
-    /// Crossfade into the change if we are drawing, else apply it at once.
-    fn request(&mut self, change: Change, fade: f32) {
-        if self.drawing() && self.frames > 0 && self.scene == Scene::Windmill {
-            self.pending = Some((change, fade));
-        } else {
-            self.apply(change);
+    fn set_paused(&mut self, paused: bool) {
+        self.user_paused = paused;
+        for w in self.screens.iter_mut().filter_map(|s| s.scene.as_mut()).filter_map(|sc| sc.as_windmill()) {
+            w.set_paused(paused);
         }
+        log(if paused { "Pause" } else { "Weiter" });
+        self.update_tray();
     }
 
-    fn apply(&mut self, change: Change) {
-        match change {
-            Change::Style(i) => {
-                let style = &STYLES[i];
-                self.sim.apply_style(style);
-                self.painter.set_style(style);
+    fn install_update(&mut self) {
+        let Some(info) = self.update.lock().ok().and_then(|u| u.clone()) else { return };
+        let text = format!(
+            "{} {} → {}\n\n{}",
+            tr("Windmühle aktualisieren?", "Update the wallpaper?"),
+            install::VERSION,
+            info.version,
+            tr("Die neue Version wird von GitHub geladen, geprüft und installiert. Deine Einstellungen bleiben.", "The new version is downloaded from GitHub, checked and installed. Your settings stay.")
+        );
+        let yes = unsafe { MessageBoxW(0, wide(&text).as_ptr(), wide("Windmühle").as_ptr(), MB_YESNO | MB_ICONQUESTION) } == IDYES;
+        if !yes {
+            return;
+        }
+        match update::download_and_start(&info) {
+            Ok(()) => {
+                log(&format!("Update auf {} gestartet", info.version));
+                self.quit = true;
             }
-            Change::Reset => {
-                let s = &self.settings;
-                self.sim.reset(s.points, s.seed, StartMode::from_u32(s.start));
-                self.progress.resize(self.sim.points().len());
+            Err(e) => {
+                log(&format!("Update fehlgeschlagen: {e}"));
+                message_box(&format!("{}\n{e}", tr("Das Update ging nicht:", "The update failed:")), true);
             }
         }
     }
 
     // ---- loop ----------------------------------------------------------------------------
 
-    fn drawing(&self) -> bool {
-        self.surface.is_some() && (self.covered.is_none() || self.args.screenshot.is_some())
+    fn drawing(&self, s: &Screen) -> bool {
+        s.swap.is_some() && s.scene.is_some() && !self.user_paused && self.resting.is_none() && (s.covered.is_none() || self.args.screenshot.is_some())
     }
 
-    fn needs_frame(&self) -> bool {
-        self.drawing()
-            && match self.scene {
-                Scene::Windmill => !self.user_paused || self.redraw || self.fade > 0.0 || self.pending.is_some(),
-                Scene::Video(_) => !self.user_paused || self.redraw,
-                Scene::Picture(_) => self.redraw || (!self.user_paused && self.picture.as_ref().is_some_and(|p| p.animated())),
-            }
+    /// Frames per second a scene gets (0 = every vertical blank).
+    fn fps_cap(&self, pace: Pace) -> Option<u32> {
+        let Pace::Vsync(cap) = pace else { return None };
+        let cap = if cap == 0 { self.refresh } else { cap.min(self.refresh) };
+        Some(if self.on_battery && self.settings.battery == 1 { (cap / 2).max(5) } else { cap })
     }
 
     fn run(&mut self) {
@@ -1400,55 +1644,60 @@ impl App {
             if self.quit {
                 break;
             }
+            if self.gpu_lost && self.reattach_at.is_none_or(|t| Instant::now() >= t) {
+                self.recover_gpu();
+            }
             self.maintain();
             let now = Instant::now();
-            if !self.needs_frame() {
+            // Which screens want frames, and how often.
+            let mut vsync_fps = 0u32;
+            let mut next_at: Option<Instant> = None;
+            for s in &self.screens {
+                if !self.drawing(s) {
+                    continue;
+                }
+                let pace = if s.fade.is_some() || s.redraw { Pace::Vsync(0) } else { s.scene.as_ref().unwrap().pace() };
+                match pace {
+                    Pace::Vsync(_) => vsync_fps = vsync_fps.max(self.fps_cap(pace).unwrap_or(60)),
+                    Pace::At(t) => next_at = Some(next_at.map_or(t, |n: Instant| n.min(t))),
+                    Pace::Idle => {}
+                }
+            }
+            if vsync_fps == 0 && next_at.is_none() {
                 if let Some(p) = &self.pacer {
                     p.set_active(false);
-                }
-                // Not drawing (covered, no surface): the simulation keeps running anyway, so
-                // when drawing resumes everything is exactly where it would have been.
-                if !self.user_paused {
-                    self.catch_up();
                 }
                 self.set_hires_timer(false);
-                self.last_frame = now;
-                wait(250);
+                wait(if self.screens.iter().any(|s| s.covered.is_some()) { 250 } else { 1000 });
                 continue;
             }
-            if let Scene::Picture(_) = self.scene {
-                // Pictures change rarely: sleep exactly until the next GIF frame is due.
+            if vsync_fps > 0 {
+                let n = (self.refresh as f64 / vsync_fps as f64).round().max(1.0) as u32;
+                if let Some(event) = self.pacer.as_ref().map(|p| {
+                    p.set_every(n);
+                    p.set_active(true);
+                    p.event()
+                }) {
+                    self.set_hires_timer(false);
+                    let timeout = (2000 * n / self.refresh.max(1)).clamp(20, 200);
+                    let r = unsafe { MsgWaitForMultipleObjectsEx(1, &event, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+                    if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
+                        continue; // messages first
+                    }
+                } else {
+                    self.set_hires_timer(true);
+                    let due = now + Duration::from_secs_f64(1.0 / vsync_fps as f64);
+                    self.sleep_until(next_at.map_or(due, |t| t.min(due)));
+                }
+            } else if let Some(t) = next_at {
                 if let Some(p) = &self.pacer {
                     p.set_active(false);
                 }
-                if !self.redraw && now < self.picture_due {
-                    self.sleep_until(self.picture_due);
-                    if Instant::now() < self.picture_due && !self.redraw {
+                if t > now {
+                    self.sleep_until(t);
+                    if Instant::now() < t {
                         continue; // woken by a message
                     }
-                }
-                self.frame();
-                continue;
-            }
-            if let Some(p) = &self.pacer {
-                p.set_active(true);
-                let event = p.event();
-                let timeout = ((self.frame_dt * 2000.0) as u32).clamp(20, 100);
-                let r = unsafe { MsgWaitForMultipleObjectsEx(1, &event, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
-                if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
-                    continue; // messages first
-                }
-                self.frame();
-                continue;
-            }
-            self.set_hires_timer(true);
-            if now < self.next_frame {
-                let ms = (self.next_frame - now).as_millis() as u32;
-                if ms > 0 {
-                    wait(ms);
-                }
-                if Instant::now() < self.next_frame {
-                    continue;
                 }
             }
             self.frame();
@@ -1479,25 +1728,69 @@ impl App {
                     self.tray_added = false;
                     self.add_tray();
                     if self.wallpaper {
-                        self.detach();
+                        self.detach_windows();
                         self.reattach_at = Some(Instant::now() + Duration::from_millis(1500));
                     }
                 }
                 Event::DisplayChanged => self.display_changed(),
                 Event::SurfaceLost(h) => {
-                    if self.surface.as_ref().is_some_and(|s| s.hwnd == h) {
+                    if self.screens.iter().any(|s| s.hwnd == h) {
                         log("Zeichenfläche wurde vom System entfernt, binde neu an");
-                        self.detach();
+                        for s in &mut self.screens {
+                            if s.hwnd == h {
+                                s.hwnd = 0;
+                            }
+                        }
+                        self.detach_windows();
                         self.reattach_at = Some(Instant::now() + Duration::from_millis(1500));
                     }
                 }
-                Event::Redraw => self.redraw = true,
+                Event::Redraw => self.screens.iter_mut().for_each(|s| s.redraw = true),
                 Event::Key(k) => self.key(k),
                 Event::ReloadSettings => self.reload_settings(),
                 Event::Recheck => {
                     let soon = Instant::now() + Duration::from_millis(100);
                     if self.next_cover_check > soon {
                         self.next_cover_check = soon;
+                    }
+                }
+                Event::Hotkey(HOTKEY_PAUSE) => self.set_paused(!self.user_paused),
+                Event::Hotkey(HOTKEY_NEXT) => self.next_wallpaper(),
+                Event::Hotkey(HOTKEY_MUTE) => {
+                    if self.settings.sound {
+                        self.muted = !self.muted;
+                    } else {
+                        let old = self.settings.clone();
+                        let mut new = old.clone();
+                        new.sound = true;
+                        self.muted = false;
+                        self.apply_settings(old, new);
+                        self.save();
+                    }
+                    log(if self.muted || !self.settings.sound { "Ton stumm" } else { "Ton an" });
+                    self.update_tray();
+                }
+                Event::Hotkey(_) => {}
+                Event::DisplayPower(on) => {
+                    self.display_on = on;
+                    self.next_slow_check = Instant::now();
+                }
+                Event::PowerSource(battery) => {
+                    self.on_battery = battery;
+                    log(if battery { "Akkubetrieb" } else { "Netzbetrieb" });
+                    self.next_slow_check = Instant::now();
+                }
+                Event::Resumed => {
+                    log("Aus dem Standby zurück");
+                    if self.gpu.as_ref().is_some_and(|g| g.removed().is_some()) {
+                        self.gpu_lost = true;
+                    }
+                    self.screens.iter_mut().for_each(|s| s.redraw = true);
+                }
+                Event::UpdateFound => {
+                    if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
+                        log(&format!("Neue Version verfügbar: {}", u.version));
+                        self.notify(tr("Neue Version der Windmühle", "New version of the wallpaper"), &format!("{} {} – {}", tr("Version", "Version"), u.version, tr("Installieren über das Menü im Infobereich.", "Install it from the tray menu.")));
                     }
                 }
             }
@@ -1507,69 +1800,203 @@ impl App {
         }
     }
 
+    /// Everything that is checked now and then: surfaces, covered monitors, pause rules,
+    /// sound conditions, playlist and schedule.
     fn maintain(&mut self) {
         let now = Instant::now();
-        if self.surface.is_none() {
+        if self.screens.iter().all(|s| s.swap.is_none() && !s.native) || self.screens.is_empty() {
             if let Some(at) = self.reattach_at {
-                if now >= at {
+                if now >= at && !self.gpu_lost {
                     if let Err(e) = self.attach() {
                         log(&format!("Anbinden fehlgeschlagen: {e}"));
                         self.reattach_at = Some(now + Duration::from_secs(3));
                     }
                 }
             }
-        }
-        // Videos only play while they can be seen.
-        let play = self.drawing() && !self.user_paused;
-        if let Some(v) = self.surface.as_mut().and_then(|s| s.video.as_mut()) {
-            v.set_playing(play);
-        }
-        // The windmill's clock keeps running behind other wallpapers; catch up now and then so
-        // switching back never has to simulate days at once.
-        if self.scene != Scene::Windmill && now >= self.next_catch_up {
-            if !self.user_paused {
-                self.catch_up();
+        } else if let Some(at) = self.reattach_at {
+            if now >= at && self.screens.iter().any(|s| s.swap.is_none() && !s.native) {
+                self.reattach_at = None;
+                let _ = self.attach();
             }
-            self.next_catch_up = now + Duration::from_secs(10);
         }
+        if now >= self.next_slow_check {
+            self.next_slow_check = now + Duration::from_secs(3);
+            self.check_rules();
+        }
+        if self.wallpaper && now >= self.next_cover_check {
+            for i in 0..self.screens.len() {
+                let mut cover = None;
+                let mut open = 0;
+                for m in self.screens[i].monitors.clone() {
+                    let (c, n) = self.cover.state(m);
+                    open += n;
+                    if self.settings.pause_when_covered {
+                        cover = cover.or(c);
+                    }
+                }
+                // Spanned over several monitors: rests only when all are covered.
+                if self.screens[i].monitors.len() > 1 && self.settings.pause_when_covered {
+                    let all = self.screens[i].monitors.iter().all(|m| self.cover.covered(*m).is_some());
+                    if !all {
+                        cover = None;
+                    }
+                }
+                let s = &mut self.screens[i];
+                s.open_windows = open;
+                let reason = |c: &Option<Cover>| c.as_ref().map(|c| (c.reason, c.class.clone()));
+                if reason(&cover) != reason(&s.covered) {
+                    match &cover {
+                        Some(c) => log(&format!("Monitor {} ruht: {} ({} \"{}\")", i + 1, c.reason, c.class, c.title)),
+                        None => log(&format!("Monitor {}: Desktop sichtbar", i + 1)),
+                    }
+                    if cover.is_none() {
+                        s.redraw = true;
+                    }
+                    s.covered = cover;
+                    self.update_tray_later();
+                }
+            }
+            let any_covered = self.screens.iter().any(|s| s.covered.is_some());
+            self.next_cover_check = now + Duration::from_millis(if any_covered { 500 } else { 1000 });
+        }
+        // Scenes play only while they can be seen.
+        for i in 0..self.screens.len() {
+            let play = self.drawing(&self.screens[i]);
+            let s = &mut self.screens[i];
+            if play != s.playing {
+                s.playing = play;
+                if let Some(sc) = s.scene.as_mut() {
+                    sc.set_playing(play);
+                }
+                if play {
+                    s.redraw = true;
+                }
+            }
+        }
+        // Hidden scenes with their own clock (the windmill) catch up now and then, so showing
+        // them again never has to simulate days at once.
+        if now >= self.next_background {
+            self.next_background = now + Duration::from_secs(10);
+            for s in &mut self.screens {
+                if !s.playing {
+                    if let Some(sc) = s.scene.as_mut() {
+                        sc.background();
+                    }
+                }
+            }
+            self.collect_windmill_settings();
+        }
+        if now >= self.next_sound_check {
+            self.next_sound_check = now + Duration::from_millis(500);
+            if let Some(w) = &self.sessions {
+                self.others_playing = w.others_playing();
+            }
+            let gate = self.sound_gate();
+            if let Some(s) = &self.sound {
+                if (s.volume() - gate).abs() > 1e-3 {
+                    s.set_volume(gate);
+                }
+            }
+            for s in &mut self.screens {
+                if let Some(sc) = s.scene.as_mut() {
+                    sc.set_volume(gate);
+                }
+            }
+            // Loopback capture only while a visible scene listens.
+            let wants = self.screens.iter().any(|s| s.playing && s.scene.as_ref().is_some_and(|sc| sc.wants_audio()));
+            if wants && self.loopback.is_none() {
+                self.loopback = Some(Loopback::start());
+            } else if !wants && self.loopback.is_some() {
+                self.loopback = None;
+            }
+        }
+        self.advance_rotations(false);
         if self.wallpaper && !self.tray_added && self.frames % 600 == 599 {
             self.add_tray();
         }
         if self.wallpaper && now >= self.next_tip {
-            // The tooltip shows the running time.
             self.update_tray();
             self.next_tip = now + Duration::from_secs(30);
         }
-        if !self.wallpaper || now < self.next_cover_check {
-            return;
+    }
+
+    fn update_tray_later(&mut self) {
+        self.next_tip = Instant::now();
+    }
+
+    /// Pause rules that change slowly: lock screen, display off, remote session, battery,
+    /// programs.
+    fn check_rules(&mut self) {
+        let s = &self.settings;
+        if !s.pause_programs.is_empty() {
+            self.program_running = running_program(&s.pause_programs);
+        } else {
+            self.program_running = None;
         }
-        let cover = if !self.settings.pause_when_covered {
+        let reason = if !self.wallpaper {
             None
         } else if desktop::locked() {
-            Some(Cover { class: String::new(), title: String::new(), reason: "gesperrt" })
+            Some(tr("gesperrt", "locked").to_string())
+        } else if !self.display_on {
+            Some(tr("Bildschirm aus", "display off").to_string())
+        } else if s.pause_remote && unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 {
+            Some(tr("Fernzugriff", "remote session").to_string())
+        } else if self.on_battery && s.battery == 2 {
+            Some(tr("Akku", "battery").to_string())
         } else {
-            self.cover.covered(self.monitor)
+            self.program_running.clone()
         };
-        // Log and update only when resting starts, ends or its reason changes (window titles
-        // such as a video player's change all the time).
-        let reason = |c: &Option<Cover>| c.as_ref().map(|c| (c.reason, c.class.clone()));
-        if reason(&cover) != reason(&self.covered) {
-            match &cover {
-                Some(c) => log(&format!("Ruhe: {} ({} \"{}\")", c.reason, c.class, c.title)),
-                None => log("Desktop sichtbar, zeichne weiter"),
+        if reason != self.resting {
+            match &reason {
+                Some(r) => log(&format!("Ruhe: {r}")),
+                None => log("Ruhe vorbei"),
             }
-            if cover.is_none() {
-                self.last_frame = now;
-                self.redraw = true;
-                if let Some((change, _)) = self.pending.take() {
-                    self.apply(change);
-                }
+            if reason.is_none() {
+                self.screens.iter_mut().for_each(|s| s.redraw = true);
             }
-            self.covered = cover;
+            self.resting = reason;
             self.update_tray();
         }
-        let every = if self.covered.is_some() { 500 } else { 1000 };
-        self.next_cover_check = now + Duration::from_millis(every);
+    }
+
+    /// Playlist, schedule and folder slide shows.
+    fn advance_rotations(&mut self, force: bool) {
+        let now = Instant::now();
+        let s = &self.settings;
+        if !s.playlist.is_empty() && s.playlist_minutes > 0 && s.schedule.is_empty() {
+            match self.playlist_next {
+                None => self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60)),
+                Some(t) if now >= t => {
+                    self.playlist_pos = if s.shuffle && s.playlist.len() > 1 {
+                        let r = crate::scenes::windmill::random_seed() as usize % (s.playlist.len() - 1);
+                        (self.playlist_pos + 1 + r) % s.playlist.len()
+                    } else {
+                        (self.playlist_pos + 1) % s.playlist.len()
+                    };
+                    self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60));
+                }
+                _ => {}
+            }
+        }
+        for i in 0..self.screens.len() {
+            let sc = &mut self.screens[i];
+            if let Some(t) = sc.folder_next {
+                if now >= t && !sc.folder.is_empty() {
+                    sc.folder_pos = if self.settings.shuffle && sc.folder.len() > 1 {
+                        (sc.folder_pos + 1 + crate::scenes::windmill::random_seed() as usize % (sc.folder.len() - 1)) % sc.folder.len()
+                    } else {
+                        (sc.folder_pos + 1) % sc.folder.len()
+                    };
+                    let v = sc.value.clone();
+                    sc.value.clear();
+                    self.switch_to(i, &v, true);
+                }
+            }
+        }
+        // Schedule and playlist: switch when the wanted value changed (checked cheaply).
+        if self.frames % 120 == 0 || force {
+            self.update_wallpapers(true);
+        }
     }
 
     fn set_hires_timer(&mut self, on: bool) {
@@ -1585,278 +2012,174 @@ impl App {
         }
     }
 
-    fn auto_changes(&mut self, dt: f64) {
-        if dt <= 0.0 || self.pending.is_some() {
-            return;
-        }
-        self.since_reseed += dt;
-        self.since_style += dt;
-        let s = &self.settings;
-        if s.style_minutes > 0 && self.since_style >= s.style_minutes as f64 * 60.0 {
-            let next = (s.style + 1) % STYLES.len();
-            log(&format!("Automatischer Stilwechsel zu {}", STYLES[next].name));
-            self.set_style(next, AUTO_FADE);
-            self.save();
-            self.update_tray();
-        } else if s.reseed_minutes > 0 && self.since_reseed >= s.reseed_minutes as f64 * 60.0 {
-            self.new_points(AUTO_FADE);
-            self.save();
-        }
-    }
-
+    /// Draw every screen that is due.
     fn frame(&mut self) {
-        if self.scene != Scene::Windmill {
-            self.frame_media();
-            return;
+        let Some(gpu) = self.gpu.clone() else { return };
+        let now = Instant::now();
+        if let Some(l) = &self.loopback {
+            self.spectrum = l.get();
         }
-        let start = Instant::now();
-        let real_dt = (start - self.last_frame).as_secs_f64().min(0.25);
-        self.last_frame = start;
-        // Frames arrive at the display rate; using the nominal interval removes timer jitter.
-        // The simulation follows the clock exactly. Frames normally advance it by the nominal
-        // frame interval (smooth), nudged by at most 10 % towards the clock; after a gap it
-        // catches up in one go.
-        if !self.wallpaper {
-            self.track_window_size();
-        }
-        let behind = self.target_time() - self.sim_elapsed;
-        let fd = self.frame_dt;
-        let step = if self.user_paused || behind <= 0.0 {
-            0.0
-        } else if (behind - fd).abs() < 0.5 * fd {
-            fd + (behind - fd).clamp(-0.1 * fd, 0.1 * fd)
-        } else {
-            behind
-        };
-        if step > 0.0 {
-            self.advance(step);
-        } else {
-            self.sim.step(0.0);
-        }
-        let look = self.settings.progress.then(|| {
-            let s = self.painter.style();
-            let u = s.point_unvisited;
-            self.progress.look(self.sim.points().len(), [u.r, u.g, u.b, u.a * 0.85])
+        let mouse_pt = (self.settings.mouse && self.wallpaper).then(|| {
+            let mut pt = POINT::default();
+            unsafe { GetCursorPos(&mut pt) };
+            pt
         });
-        self.painter.build(&self.sim, self.settings.glow, (start - self.clock).as_secs_f64(), look.as_ref());
-
-        let pending = self.pending.take();
+        let over_desktop = mouse_pt.is_some_and(desktop::over_desktop);
+        let mouse_down = unsafe { GetAsyncKeyState(VK_LBUTTON) } < 0;
         let mut shot = None;
-        let Some(surface) = self.surface.as_mut() else { return };
-        let (pw, ph, hdc) = (surface.pw, surface.ph, surface.hdc);
-        if let Some(gl) = surface.gl.as_mut() {
-            unsafe {
-                gl.render(&self.painter, pw, ph, self.fade);
-                if pending.is_some() {
-                    gl.snapshot(pw, ph);
-                }
-                if self.args.screenshot.is_some() && self.frames + 1 >= self.args.frames as u64 {
-                    shot = Some(gl.read_bgra(pw, ph));
-                }
-                SwapBuffers(hdc);
+        let mut lost = false;
+        for i in 0..self.screens.len() {
+            if !self.drawing(&self.screens[i]) {
+                continue;
             }
-        }
-        self.frames += 1;
-        self.redraw = false;
-
-        if self.fade > 0.0 {
-            self.fade = (self.fade - real_dt as f32 / self.fade_seconds).max(0.0);
-        }
-        if let Some((change, fade)) = pending {
-            self.apply(change);
-            self.fade = 1.0;
-            self.fade_seconds = fade;
-        }
-        if let (Some(pixels), Some(path)) = (shot, self.args.screenshot.clone()) {
-            match write_bmp(&path, pw, ph, &pixels) {
-                Ok(()) => {
-                    let sp = self.sim.points()[crate::progress::S_INDEX].pos;
-                    log(&format!(
-                        "Bildschirmfoto gespeichert: {} ({}, Punkt S bei {:.0},{:.0})",
-                        path.display(),
-                        self.progress_text(),
-                        sp.x * self.scale as f64,
-                        sp.y * self.scale as f64
-                    ))
-                }
-                Err(e) => log(&format!("Bildschirmfoto fehlgeschlagen: {e}")),
+            if !self.wallpaper {
+                self.track_window_size(i);
             }
-            self.quit = true;
-        }
-
-        // Timer pacing (only used without the vertical-blank pacer).
-        self.next_frame = start + Duration::from_secs_f64(self.frame_dt);
-    }
-
-    /// Read the scene from the settings (or --szene) and decode pictures. Falls back to the
-    /// windmill when the file is missing or unreadable.
-    fn load_scene(&mut self) {
-        let value = self.args.scene.clone().unwrap_or_else(|| self.settings.wallpaper.clone());
-        self.picture = None;
-        self.picture_frame = 0;
-        self.scene_error = None;
-        let entry = library::find(&library::scan(), &value).unwrap_or_else(Entry::windmill);
-        self.scene_title = entry.title.clone();
-        self.scene = match (entry.kind, entry.path()) {
-            (Kind::Simulation, _) | (_, None) => Scene::Windmill,
-            (_, Some(p)) if !p.is_file() => {
-                self.fail_scene(format!("Datei fehlt: {}", p.display()));
-                Scene::Windmill
-            }
-            (Kind::Video, Some(p)) => Scene::Video(p),
-            (_, Some(p)) => match unsafe { picture::load(&p) } {
-                Ok(pic) => {
-                    log(&format!("Bild {}×{}, {} Einzelbild(er)", pic.width, pic.height, pic.frames.len()));
-                    self.picture = Some(pic);
-                    self.picture_due = Instant::now();
-                    Scene::Picture(p)
-                }
-                Err(e) => {
-                    self.fail_scene(e);
-                    Scene::Windmill
-                }
-            },
-        };
-        log(&format!("Hintergrund: {} ({:?})", self.scene_title, self.scene));
-    }
-
-    fn fail_scene(&mut self, e: String) {
-        log(&format!("Hintergrund \"{}\" geht nicht: {e}. Zeige die Windmühle.", self.scene_title));
-        self.scene_error = Some(e);
-        self.scene_title = "Windmühle".into();
-    }
-
-    /// Show the wallpaper the settings now name: rebuild the window for it.
-    fn switch_scene(&mut self) {
-        self.args.scene = None;
-        let old = self.scene.clone();
-        self.load_scene();
-        if self.scene == old && !matches!(old, Scene::Picture(_)) {
-            return;
-        }
-        self.pending = None;
-        self.fade = 0.0;
-        self.detach();
-        if let Err(e) = self.attach() {
-            self.fail_scene(e);
-            self.scene = Scene::Windmill;
-            self.picture = None;
-            if let Err(e) = self.attach() {
-                log(&format!("Anbinden fehlgeschlagen: {e}"));
-                self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
-            }
-        }
-        self.update_tray();
-    }
-
-    fn apply_fit(&mut self) {
-        let fit = Fit::from_u32(self.settings.fit);
-        if let Some(v) = self.surface.as_mut().and_then(|s| s.video.as_mut()) {
-            v.set_fit(fit);
-        }
-        self.redraw = true;
-    }
-
-    /// One frame of a video or picture wallpaper.
-    fn frame_media(&mut self) {
-        let start = Instant::now();
-        self.last_frame = start;
-        self.next_frame = start + Duration::from_secs_f64(self.frame_dt);
-        if !self.wallpaper {
-            self.track_window_size();
-        }
-        let fit = Fit::from_u32(self.settings.fit);
-        let mut failed = None;
-        let mut shot = None;
-        let Some(surface) = self.surface.as_mut() else { return };
-        let (pw, ph, hdc) = (surface.pw, surface.ph, surface.hdc);
-        if let Some(v) = surface.video.as_mut() {
-            failed = v.take_error();
-            if v.tick() && v.frames == 1 {
-                let (w, h) = v.video_size();
-                log(&format!("Video läuft: {w}×{h}"));
-            }
-        } else if let (Some(gl), Some(p)) = (surface.gl.as_mut(), self.picture.as_ref()) {
-            let mut changed = self.redraw;
-            if p.animated() && !self.user_paused && start >= self.picture_due {
-                if self.frames > 0 {
-                    self.picture_frame = (self.picture_frame + 1) % p.frame_count();
-                }
-                let delay = Duration::from_millis(p.delays[self.picture_frame] as u64);
-                // After a pause, continue from now instead of racing through the missed frames.
-                let due = self.picture_due + delay;
-                self.picture_due = if due < start { start + delay } else { due };
-                changed = true;
-            }
-            if changed {
-                unsafe {
-                    gl.render_image(pw, ph, fit, self.picture_frame);
-                    if self.args.screenshot.is_some() && self.frames + 1 >= self.args.frames as u64 {
-                        shot = Some(gl.read_bgra(pw, ph));
+            let pace = self.screens[i].scene.as_ref().map_or(Pace::Idle, |sc| sc.pace());
+            let s = &self.screens[i];
+            let force = s.redraw || s.fade.is_some();
+            let due = force
+                || match pace {
+                    Pace::Vsync(_) => {
+                        let cap = self.fps_cap(pace).unwrap_or(60).max(1);
+                        now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - 0.004
                     }
-                    SwapBuffers(hdc);
+                    Pace::At(t) => now >= t,
+                    Pace::Idle => false,
+                };
+            if !due {
+                continue;
+            }
+            let mouse = match (mouse_pt, over_desktop) {
+                (Some(pt), true) if pt.x >= s.rect.left && pt.x < s.rect.right && pt.y >= s.rect.top && pt.y < s.rect.bottom => {
+                    Some(Mouse { x: (pt.x - s.rect.left) as f32, y: (pt.y - s.rect.top) as f32, down: mouse_down })
+                }
+                _ => None,
+            };
+            let audio = self.loopback.is_some().then_some(&self.spectrum);
+            let sound = self.sound.as_ref().filter(|s| s.volume() > 0.0);
+            let s = &mut self.screens[i];
+            let Some(swap) = s.swap.as_ref() else { continue };
+            let target = swap.target();
+            let scene = s.scene.as_mut().unwrap();
+            let own = scene.own_window();
+            let mut ctx = Ctx { gpu: &gpu, target, now, scale: self.scale, mouse, audio, sound, force };
+            if s.fade.is_some() && !own {
+                gpu.begin(&target);
+                gpu.clear(&target, [0.0, 0.0, 0.0, 1.0]);
+            }
+            let drew = match scene.render(&mut ctx) {
+                Ok(d) => d,
+                Err(e) => {
+                    log(&format!("Monitor {}: {e}", i + 1));
+                    let v = s.value.clone();
+                    s.value.clear();
+                    self.switch_to(i, library::WINDMILL, false);
+                    self.screens[i].error = Some(e);
+                    self.screens[i].value = v;
+                    self.update_tray();
+                    continue;
+                }
+            };
+            let mut fade_drawn = false;
+            let fade_t = s.fade.as_ref().map(|f| f.start.elapsed().as_secs_f32() / f.seconds.max(0.01));
+            if let Some(t) = fade_t {
+                if t >= 1.0 {
+                    s.fade = None;
+                } else if let (Some(f), false) = (&s.fade, own) {
+                    let a = 1.0 - t * t * (3.0 - 2.0 * t);
+                    gpu.begin(&target);
+                    gpu.quad(&target, &f.snap.srv, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, target.w as f32, target.h as f32], a, 0, true);
+                    fade_drawn = true;
                 }
             }
+            if (drew || fade_drawn) && !own {
+                if self.args.screenshot.is_some() && self.frames + 1 >= self.args.frames as u64 && i == 0 {
+                    shot = gpu.read_bgra(&target).ok().map(|p| (p, target.w as i32, target.h as i32));
+                }
+                if let Err(hr) = swap.present() {
+                    if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
+                        lost = true;
+                    }
+                }
+            }
+            s.last_frame = now;
+            s.redraw = false;
         }
         self.frames += 1;
-        self.redraw = false;
-        if let Some(e) = failed {
-            self.fail_scene(e);
-            self.scene = Scene::Windmill;
-            self.detach();
-            if let Err(e) = self.attach() {
-                log(&format!("Anbinden fehlgeschlagen: {e}"));
-                self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
-            }
-            self.update_tray();
+        if lost || gpu.removed().is_some() {
+            self.gpu_lost = true;
         }
-        if let (Some(pixels), Some(path)) = (shot, self.args.screenshot.clone()) {
-            match write_bmp(&path, pw, ph, &pixels) {
-                Ok(()) => log(&format!("Bildschirmfoto gespeichert: {}", path.display())),
+        if let (Some((pixels, w, h)), Some(path)) = (shot, self.args.screenshot.clone()) {
+            match write_bmp(&path, w, h, &pixels) {
+                Ok(()) => log(&format!("Bildschirmfoto gespeichert: {} ({})", path.display(), self.status_line().replace('\n', " · "))),
                 Err(e) => log(&format!("Bildschirmfoto fehlgeschlagen: {e}")),
             }
             self.quit = true;
         }
     }
 
-    fn track_window_size(&mut self) {
-        let Some(s) = self.surface.as_mut() else { return };
+    fn track_window_size(&mut self, i: usize) {
+        let Some(gpu) = self.gpu.clone() else { return };
+        let s = &mut self.screens[i];
         let mut r = RECT::default();
         unsafe { GetClientRect(s.hwnd, &mut r) };
-        let (w, h) = (r.width().max(1), r.height().max(1));
-        if (w, h) != (s.pw, s.ph) {
-            s.pw = w;
-            s.ph = h;
-            if let Some(v) = s.video.as_mut() {
-                v.resize(w as u32, h as u32);
+        let (w, h) = (r.width().max(1) as u32, r.height().max(1) as u32);
+        if let Some(swap) = s.swap.as_mut() {
+            if (w, h) != (swap.w, swap.h) {
+                if let Err(e) = swap.resize(&gpu, w, h) {
+                    log(&format!("Größe ändern: {e}"));
+                }
+                if let Some(sc) = s.scene.as_mut() {
+                    sc.resize(w, h, self.scale);
+                }
+                s.fade = None;
+                s.redraw = true;
             }
-            self.redraw = true;
-            self.resize_world(w, h);
         }
     }
 
     fn shutdown(&mut self) {
         log("Beende");
+        self.collect_windmill_settings();
         self.save();
         self.remove_tray();
         if self.hook != 0 {
             unsafe { UnhookWinEvent(self.hook) };
         }
-        let parent = self.surface.as_ref().map_or(0, |s| s.parent);
-        self.pacer = None;
-        self.detach();
-        if self.wallpaper {
-            desktop::restore_wallpaper(parent);
+        for h in self.power_notify.drain(..) {
+            unsafe { UnregisterPowerSettingNotification(h) };
         }
+        unsafe {
+            for id in [HOTKEY_PAUSE, HOTKEY_NEXT, HOTKEY_MUTE] {
+                UnregisterHotKey(self.ctrl, id);
+            }
+        }
+        self.loopback = None;
+        self.sound = None;
+        let parents: Vec<HWND> = self.screens.iter().map(|s| s.parent).collect();
+        let natives: Vec<RECT> = self.screens.iter().filter(|s| s.native).map(|s| s.rect).collect();
+        self.pacer = None;
+        self.detach_windows();
+        for s in &mut self.screens {
+            s.scene = None;
+        }
+        if self.wallpaper {
+            for r in natives {
+                self.restore_native(r);
+            }
+            for p in parents {
+                desktop::restore_wallpaper(p);
+            }
+        }
+        self.gpu = None;
         self.set_hires_timer(false);
         unsafe {
             DestroyIcon(self.icon);
             DestroyWindow(self.ctrl);
         }
     }
-}
 
-impl App {
     /// Sleep until `when` or until a message arrives. A high-resolution waitable timer is
     /// precise without raising the system-wide timer resolution.
     fn sleep_until(&mut self, when: Instant) {
@@ -1880,6 +2203,33 @@ impl App {
         } else {
             wait(left.as_millis().max(1) as u32);
         }
+    }
+}
+
+/// The first of `programs` (exe names, case-insensitive) that is running.
+fn running_program(programs: &[String]) -> Option<String> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == -1 || snap == 0 {
+            return None;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            let name = from_wide(&e.szExeFile);
+            if let Some(p) = programs.iter().find(|p| {
+                let p = p.trim();
+                name.eq_ignore_ascii_case(p) || name.eq_ignore_ascii_case(&format!("{p}.exe"))
+            }) {
+                found = Some(p.clone());
+                break;
+            }
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+        found
     }
 }
 

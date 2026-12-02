@@ -336,7 +336,7 @@ impl Launcher {
             settings: Settings::load(&settings::path()),
             combos: Vec::new(),
             scene: 0,
-            scenes: library::scan(),
+            scenes: library::scan(&Settings::load(&settings::path())),
             scene_sel: 0,
             fit: 0,
             show_progress: 0,

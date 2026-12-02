@@ -8,14 +8,27 @@ use crate::win32::*;
 /// Where the wallpaper window goes.
 pub struct Host {
     pub parent: HWND,
-    /// True when no separate WorkerW exists and we sit inside Progman below the icons.
-    pub inside_progman: bool,
+    pub kind: HostKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostKind {
+    /// Classic: a top-level WorkerW behind the one with the icons.
+    Worker,
+    /// No separate WorkerW: inside Progman, at the bottom.
+    InsideProgman,
+    /// Windows 11 24H2 and later: Progman holds both the icons (`SHELLDLL_DefView`) and the
+    /// WorkerW with the wallpaper; we go in between, right below the icons.
+    Raised { defview: HWND },
 }
 
 /// Find (and if needed create) the window layer between the wallpaper and the desktop icons.
 ///
 /// Message 0x052C asks Progman to split the desktop into a WorkerW that paints the wallpaper
-/// and one that holds the icons (`SHELLDLL_DefView`). Our window becomes a child of the former.
+/// and one that holds the icons (`SHELLDLL_DefView`). Before Windows 11 24H2 these are
+/// top-level windows and our window becomes a child of the wallpaper's WorkerW. Since 24H2 the
+/// WorkerW is a child of Progman next to the icons, and our window goes into Progman between
+/// the two.
 ///
 /// # Safety
 /// Plain Win32 calls; safe to call from the UI thread.
@@ -28,12 +41,18 @@ pub unsafe fn find_host() -> Option<Host> {
     SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 1000, &mut result);
     SendMessageTimeoutW(progman, 0x052C, 0, 0, SMTO_NORMAL, 1000, &mut result);
 
+    // 24H2: icons and wallpaper layer both inside Progman.
+    let defview = FindWindowExW(progman, 0, wide("SHELLDLL_DefView").as_ptr(), std::ptr::null());
+    let inner_worker = FindWindowExW(progman, 0, wide("WorkerW").as_ptr(), std::ptr::null());
+    if defview != 0 && inner_worker != 0 {
+        return Some(Host { parent: progman, kind: HostKind::Raised { defview } });
+    }
     let mut worker: HWND = 0;
     EnumWindows(find_worker, &mut worker as *mut HWND as LPARAM);
     if worker != 0 {
-        Some(Host { parent: worker, inside_progman: false })
+        Some(Host { parent: worker, kind: HostKind::Worker })
     } else {
-        Some(Host { parent: progman, inside_progman: true })
+        Some(Host { parent: progman, kind: HostKind::InsideProgman })
     }
 }
 
@@ -46,6 +65,59 @@ unsafe extern "system" fn find_worker(hwnd: HWND, lp: LPARAM) -> BOOL {
         }
     }
     1
+}
+
+/// Put `hwnd` (a child of `host.parent`, positioned at `x`/`y` in its coordinates) into the
+/// right place of the desktop's window stack.
+///
+/// # Safety
+/// `hwnd` must be our window.
+pub unsafe fn place(hwnd: HWND, host: &Host, x: i32, y: i32, w: i32, h: i32) {
+    let (after, z) = match host.kind {
+        HostKind::Worker => (0, SWP_NOZORDER),
+        HostKind::InsideProgman => (HWND_BOTTOM, 0),
+        HostKind::Raised { defview } => (defview, 0),
+    };
+    SetWindowPos(hwnd, after, x, y, w, h, z | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+}
+
+/// One monitor: its rectangle and device name (e.g. `\\.\DISPLAY1`, NUL-terminated).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Monitor {
+    pub rect: RECT,
+    pub device: Vec<u16>,
+    pub primary: bool,
+}
+
+/// All monitors: the primary first, then from left to right.
+pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn add(mon: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+        let list = &mut *(lp as *mut Vec<Monitor>);
+        let mut info: MONITORINFOEXW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(mon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
+            let end = info.szDevice.iter().position(|&c| c == 0).unwrap_or(31);
+            let mut device = info.szDevice[..end].to_vec();
+            device.push(0);
+            list.push(Monitor { rect: info.rcMonitor, device, primary: info.dwFlags & MONITORINFOF_PRIMARY != 0 });
+        }
+        1
+    }
+    let mut list: Vec<Monitor> = Vec::new();
+    unsafe { EnumDisplayMonitors(0, std::ptr::null(), add, &mut list as *mut Vec<Monitor> as LPARAM) };
+    if list.is_empty() {
+        list.push(Monitor { rect: primary_monitor(), device: primary_device(), primary: true });
+    }
+    list.sort_by_key(|m| (!m.primary, m.rect.left, m.rect.top));
+    list
+}
+
+/// The bounding box of all monitors (for one picture spanned over all).
+pub fn virtual_screen() -> RECT {
+    unsafe {
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
+    }
 }
 
 /// Rectangle of the primary monitor in screen coordinates.
@@ -61,7 +133,7 @@ pub fn primary_monitor() -> RECT {
     }
 }
 
-/// Device name of the primary monitor (e.g. `\.\DISPLAY1`), NUL-terminated.
+/// Device name of the primary monitor (e.g. `\\.\DISPLAY1`), NUL-terminated.
 pub fn primary_device() -> Vec<u16> {
     unsafe {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -75,6 +147,33 @@ pub fn primary_device() -> Vec<u16> {
         } else {
             wide("DISPLAY")
         }
+    }
+}
+
+/// Whether the desktop (or nothing) has the keyboard focus, i.e. no program is in front.
+pub fn desktop_focused() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == 0 {
+            return true;
+        }
+        let class = class_name(fg);
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, &mut pid);
+        matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") || pid == GetCurrentProcessId()
+    }
+}
+
+/// Whether the screen point is over the desktop itself (not over a window).
+pub fn over_desktop(pt: POINT) -> bool {
+    unsafe {
+        let h = WindowFromPoint(pt);
+        if h == 0 {
+            return false;
+        }
+        let root = GetAncestor(h, GA_ROOT);
+        let class = class_name(if root != 0 { root } else { h });
+        matches!(class.as_str(), "Progman" | "WorkerW") || class_name(h) == "SysListView32"
     }
 }
 
@@ -130,6 +229,10 @@ struct EnumCtx<'a> {
     found: Option<Cover>,
     /// Diagnostics: every window that was looked at, with the verdict.
     log: Option<Vec<String>>,
+    /// The part of the monitor no window covers yet (several windows together may hide it).
+    free: isize,
+    /// Normal windows on the monitor.
+    open: usize,
 }
 
 const SHELL_CLASSES: &[&str] = &[
@@ -168,16 +271,29 @@ impl CoverCheck {
     /// The first window that hides the desktop on `monitor`, if any: a maximized window or one
     /// that covers the whole monitor (full-screen games and videos).
     pub fn covered(&self, monitor: RECT) -> Option<Cover> {
-        let mut ctx = EnumCtx { check: self, monitor, found: None, log: None };
-        unsafe { EnumWindows(cover_proc, &mut ctx as *mut EnumCtx as LPARAM) };
-        ctx.found
+        self.run(monitor, false).0
+    }
+
+    /// The covering window (if any) and how many normal windows are open on `monitor`.
+    pub fn state(&self, monitor: RECT) -> (Option<Cover>, usize) {
+        let (c, open, _) = self.run(monitor, false);
+        (c, open)
     }
 
     /// Like [`CoverCheck::covered`], but also lists every visible window with the verdict.
     pub fn diagnose(&self, monitor: RECT) -> (Option<Cover>, Vec<String>) {
-        let mut ctx = EnumCtx { check: self, monitor, found: None, log: Some(Vec::new()) };
-        unsafe { EnumWindows(cover_proc, &mut ctx as *mut EnumCtx as LPARAM) };
-        (ctx.found, ctx.log.unwrap_or_default())
+        let (c, _, log) = self.run(monitor, true);
+        (c, log)
+    }
+
+    fn run(&self, monitor: RECT, log: bool) -> (Option<Cover>, usize, Vec<String>) {
+        let free = unsafe { CreateRectRgn(monitor.left, monitor.top, monitor.right, monitor.bottom) };
+        let mut ctx = EnumCtx { check: self, monitor, found: None, log: log.then(Vec::new), free, open: 0 };
+        unsafe {
+            EnumWindows(cover_proc, &mut ctx as *mut EnumCtx as LPARAM);
+            DeleteObject(free);
+        }
+        (ctx.found, ctx.open, ctx.log.unwrap_or_default())
     }
 }
 
@@ -218,12 +334,30 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
     }
     match verdict {
         Ok(reason) => {
+            ctx.open += 1;
             ctx.found = Some(Cover { class: class_name(hwnd), title: window_title(hwnd), reason });
             if ctx.log.is_some() {
                 1
             } else {
                 0
             }
+        }
+        Err("fenster") => {
+            // A normal window: what it covers is no longer free. Several together may hide
+            // the whole monitor.
+            ctx.open += 1;
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r);
+            let rgn = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+            let left = CombineRgn(ctx.free, ctx.free, rgn, RGN_DIFF);
+            DeleteObject(rgn);
+            if left == NULLREGION && ctx.found.is_none() {
+                ctx.found = Some(Cover { class: class_name(hwnd), title: window_title(hwnd), reason: "verdeckt" });
+                if ctx.log.is_none() {
+                    return 0;
+                }
+            }
+            1
         }
         Err(_) => 1,
     }
@@ -314,6 +448,76 @@ pub fn locked() -> bool {
         } else {
             CloseDesktop(d);
             false
+        }
+    }
+}
+
+// ---- Windows' own wallpaper (for still images: then nothing of ours draws at all) -----------
+
+const CLSID_DESKTOP_WALLPAPER: GUID = crate::com::guid(0xc2cf3110, 0x460e, 0x4fc1, [0xb9, 0xd0, 0x8a, 0x1c, 0x0c, 0x9c, 0xc4, 0xbd]);
+const IID_IDESKTOP_WALLPAPER: GUID = crate::com::guid(0xb92b56a9, 0x8b55, 0x4e14, [0x9a, 0x89, 0x01, 0x99, 0xbb, 0xb6, 0xf9, 0x3b]);
+
+/// Windows' wallpaper per monitor, through `IDesktopWallpaper`.
+pub struct NativeWallpaper {
+    dw: crate::com::Com,
+}
+
+impl NativeWallpaper {
+    pub fn new() -> Option<Self> {
+        let mut dw = crate::com::Com::null();
+        let hr = unsafe { CoCreateInstance(&CLSID_DESKTOP_WALLPAPER, std::ptr::null_mut(), 0x4, &IID_IDESKTOP_WALLPAPER, &mut dw.0) };
+        (hr >= 0).then_some(NativeWallpaper { dw })
+    }
+
+    /// The monitor id Windows uses for the monitor at `rect`.
+    fn monitor_id(&self, rect: RECT) -> Option<Vec<u16>> {
+        unsafe {
+            let mut count = 0u32;
+            crate::vcall!(self.dw, 6, fn(*mut u32) -> i32, &mut count);
+            for i in 0..count {
+                let mut id: *mut u16 = std::ptr::null_mut();
+                if crate::vcall!(self.dw, 5, fn(u32, *mut *mut u16) -> i32, i, &mut id) < 0 || id.is_null() {
+                    continue;
+                }
+                let mut len = 0;
+                while *id.add(len) != 0 {
+                    len += 1;
+                }
+                let mut s = std::slice::from_raw_parts(id, len).to_vec();
+                s.push(0);
+                CoTaskMemFree(id as *mut c_void);
+                let mut r = RECT::default();
+                if crate::vcall!(self.dw, 7, fn(*const u16, *mut RECT) -> i32, s.as_ptr(), &mut r) >= 0 && r == rect {
+                    return Some(s);
+                }
+            }
+            None
+        }
+    }
+
+    pub fn get(&self, rect: RECT) -> Option<String> {
+        let id = self.monitor_id(rect)?;
+        unsafe {
+            let mut p: *mut u16 = std::ptr::null_mut();
+            if crate::vcall!(self.dw, 4, fn(*const u16, *mut *mut u16) -> i32, id.as_ptr(), &mut p) < 0 || p.is_null() {
+                return None;
+            }
+            let mut len = 0;
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+            CoTaskMemFree(p as *mut c_void);
+            Some(s)
+        }
+    }
+
+    /// Show `path` on the monitor at `rect`; `fit` 0 fill, 1 fit.
+    pub fn set(&self, rect: RECT, path: &str, fit: u32) -> bool {
+        let Some(id) = self.monitor_id(rect) else { return false };
+        unsafe {
+            crate::vcall!(self.dw, 10, fn(u32) -> i32, if fit == 1 { 3 } else { 4 });
+            crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, id.as_ptr(), wide(path).as_ptr()) >= 0
         }
     }
 }

@@ -1,0 +1,134 @@
+//! What a monitor shows: the [`Scene`] trait and how a library value becomes a scene.
+
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
+
+use crate::gpu::{Gpu, Target};
+use crate::library::{self, Kind};
+use crate::settings::Settings;
+use crate::sound::{SoundOut, Spectrum};
+
+/// The mouse in target pixels (only while it is over the desktop).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mouse {
+    pub x: f32,
+    pub y: f32,
+    pub down: bool,
+}
+
+/// Everything a scene needs to draw one frame.
+pub struct Ctx<'a> {
+    pub gpu: &'a Rc<Gpu>,
+    pub target: Target,
+    pub now: Instant,
+    /// Device pixels per logical pixel.
+    pub scale: f32,
+    pub mouse: Option<Mouse>,
+    pub audio: Option<&'a Spectrum>,
+    pub sound: Option<&'a SoundOut>,
+    /// Draw even if nothing changed (fade, resize, window uncovered).
+    pub force: bool,
+}
+
+/// When a scene wants its next frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    /// Continuous animation at up to this many frames per second (0 = monitor rate).
+    Vsync(u32),
+    /// Nothing until then (GIF frames).
+    At(Instant),
+    /// Only on request (still image).
+    Idle,
+}
+
+pub trait Scene {
+    fn title(&self) -> String;
+    fn pace(&self) -> Pace;
+    /// Draw into `ctx.target`. Returns whether something was drawn (then it is presented).
+    fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String>;
+    fn resize(&mut self, _w: u32, _h: u32, _scale: f32) {}
+    /// Paused by the user, or hidden (covered, screen off): stop the clock and the sound.
+    fn set_playing(&mut self, _on: bool) {}
+    fn settings_changed(&mut self, _old: &Settings, _new: &Settings) {}
+    /// A line for the tray tooltip and menu (progress of the windmill, ...).
+    fn status(&self) -> String {
+        String::new()
+    }
+    /// The scene keeps a clock that runs while it is hidden (the windmill).
+    fn background(&mut self) {}
+    /// Sound of the scene itself (Media Engine videos), 0..1.
+    fn set_volume(&mut self, _v: f32) {}
+    /// Wants the spectrum of the system sound.
+    fn wants_audio(&self) -> bool {
+        false
+    }
+    /// Draws into its own window instead of `ctx.target` (GLSL shaders on OpenGL).
+    fn own_window(&self) -> bool {
+        false
+    }
+    /// The GPU device was replaced: recreate what lived on the old one. Err = make the scene
+    /// anew from its value.
+    fn gpu_changed(&mut self, _gpu: &Rc<Gpu>) -> Result<(), String> {
+        Err(String::new())
+    }
+    fn as_windmill(&mut self) -> Option<&mut crate::scenes::windmill::WindmillScene> {
+        None
+    }
+    /// A still image (can be handed to Windows' own wallpaper).
+    fn still_image(&self) -> Option<&Path> {
+        None
+    }
+}
+
+/// Size and look of the area a scene fills.
+#[derive(Clone, Copy, Debug)]
+pub struct Area {
+    pub w: u32,
+    pub h: u32,
+    pub scale: f32,
+    pub hwnd: crate::win32::HWND,
+}
+
+/// Make the scene a library value names. Errors name what went wrong.
+pub fn create(value: &str, gpu: &Rc<Gpu>, area: Area, settings: &Settings, sound: Option<&SoundOut>) -> Result<Box<dyn Scene>, String> {
+    use crate::scenes::*;
+    if let Some(sim) = library::builtin(value) {
+        return builtin(sim, gpu, area, settings);
+    }
+    let entry = library::find(&library::scan_cached(settings), value).ok_or_else(|| format!("unbekannt: {value}"))?;
+    let path = entry.path().ok_or("kein Pfad")?;
+    if !path.exists() {
+        return Err(format!("Datei fehlt: {}", path.display()));
+    }
+    match entry.kind {
+        Kind::Video => Ok(Box::new(video::VideoScene::new(gpu, area, &path, settings, sound, &entry.title)?)),
+        Kind::Image | Kind::Gif => Ok(Box::new(picture::PictureScene::new(gpu, &path, settings, &entry.title)?)),
+        Kind::Shader => {
+            let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if ext == "hlsl" || ext == "fx" {
+                Ok(Box::new(shader::ShaderScene::from_file(gpu, &path, &entry.title)?))
+            } else {
+                Ok(Box::new(glsl::GlslScene::new(area, &path, &entry.title)?))
+            }
+        }
+        Kind::Simulation | Kind::Folder => Err(format!("unbekannt: {value}")),
+    }
+}
+
+fn builtin(name: &str, gpu: &Rc<Gpu>, area: Area, settings: &Settings) -> Result<Box<dyn Scene>, String> {
+    use crate::scenes::*;
+    Ok(match name {
+        library::WINDMILL => Box::new(windmill::WindmillScene::new(area, settings)),
+        "leben" => Box::new(sims::Life::new(area)),
+        "schwarm" => Box::new(sims::Boids::new(area)),
+        "pendel" => Box::new(sims::Pendulums::new(area)),
+        "lorenz" => Box::new(sims::Lorenz::new(area)),
+        "fourier" => Box::new(sims::Fourier::new(area)),
+        "sonnensystem" => Box::new(sims::Solar::new(area)),
+        "spektrum" => Box::new(sims::SpectrumScene::new(area)),
+        "reaktion" => Box::new(reaction::Reaction::new(gpu, area)?),
+        "mandelbrot" | "himmel" | "polarlicht" | "plasma" => Box::new(shader::ShaderScene::builtin(gpu, name, settings)?),
+        other => return Err(format!("unbekannte Simulation: {other}")),
+    })
+}

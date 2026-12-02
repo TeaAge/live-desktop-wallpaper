@@ -126,8 +126,18 @@ impl Mesh {
         Self { verts: Vec::new(), px: 1.0, circles: Vec::new() }
     }
 
+    /// A mesh whose antialiasing feather is `px` units wide (one device pixel).
+    pub fn with_px(px: f32) -> Self {
+        Self { verts: Vec::new(), px, circles: Vec::new() }
+    }
+
     pub fn clear(&mut self) {
         self.verts.clear();
+    }
+
+    /// Plain filled triangle (no antialiasing), straight color.
+    pub fn triangle(&mut self, a: (f32, f32), b: (f32, f32), c: (f32, f32), col: Color) {
+        self.tri(a, b, c, premul(col));
     }
 
     fn set_px(&mut self, px: f32) {

@@ -1,8 +1,11 @@
-//! Windmühle als Live-Hintergrundbild für Windows: zeichnet hinter die Desktop-Symbole, ohne
-//! Ton. Die Simulation und die Stile kommen unverändert aus `windmill-core`.
+//! Windmühle: eine kleine, sparsame Wallpaper-Engine für Windows. Zeichnet hinter die
+//! Desktop-Symbole: die Windmühle (aus `windmill-core`) und andere Simulationen, Shader,
+//! Videos, Bilder und GIFs, auf jedem Monitor, auf Wunsch mit Ton.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg_attr(not(windows), allow(dead_code))]
+mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod library;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -31,7 +34,15 @@ mod launcher;
 #[cfg(windows)]
 mod picture;
 #[cfg(windows)]
-mod render;
+mod gpu;
+#[cfg(windows)]
+mod scene;
+#[cfg(windows)]
+mod scenes;
+#[cfg(windows)]
+mod sound;
+#[cfg(windows)]
+mod update;
 #[cfg(windows)]
 mod vblank;
 #[cfg(windows)]

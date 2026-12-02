@@ -20,20 +20,10 @@ const MAX_BYTES: usize = 1 << 30;
 pub struct Picture {
     pub width: u32,
     pub height: u32,
-    /// The pixels; emptied once they are on the GPU (the delays stay).
+    /// The pixels of every frame.
     pub frames: Vec<Vec<u8>>,
     /// Display time of each frame in milliseconds (one entry per frame).
     pub delays: Vec<u32>,
-}
-
-impl Picture {
-    pub fn animated(&self) -> bool {
-        self.delays.len() > 1
-    }
-
-    pub fn frame_count(&self) -> usize {
-        self.delays.len()
-    }
 }
 
 /// # Safety
