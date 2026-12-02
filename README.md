@@ -1,64 +1,38 @@
-# Windmühle
+# Windmühle – Wallpaper Engine für Windows
 
-Animation des Windmühlen-Prozesses aus der IMO 2011, Aufgabe 2. Wenn die Linie einen Punkt
-trifft, ertönt ein Klang. Die gesamte Logik steckt in einem plattformunabhängigen Rust-Kern.
-Die Browser-Seite dient nur zum Debuggen. Derselbe Kern soll später auch andere Oberflächen
-antreiben, etwa ein Desktop-Programm oder ein Hintergrundbild.
+Ein natives Live-Hintergrundbild für Windows, geschrieben in Rust: Es zeichnet hinter die
+Desktop-Symbole, ohne Ton, ohne Browser und ohne Fremdbibliotheken. Es zeigt Simulationen
+(zuerst die Windmühle aus der IMO 2011, Aufgabe 2), Videos, Bilder und GIFs. Wallpapers
+aus Wallpaper Alive werden automatisch gefunden und abgespielt.
+
+Dieser Branch enthält nur die Wallpaper-Engine (`core/` und `wallpaper/`). Die
+Browser-Debug-Ansicht, die C-Schnittstelle und die alte Maschinencode-Version liegen auf
+`main`.
+
+**Herunterladen:** `Windmuehle.exe` aus den
+[Releases](https://github.com/TeaAge/windmill/releases/latest) laden, doppelklicken,
+„Starten“.
+
+```
+core/       windmill-core       reines Rust: Simulation, Stile (keine Abhängigkeiten, kein unsafe)
+wallpaper/  windmill-wallpaper  das Programm: Hintergrund-Fenster, Szenen, Launcher, Installation
+            app.rs        Hintergrund-Ebene, Bildtakt, Tray-Menü, Szenenwechsel
+            video.rs      Videos: Media Foundation + D3D11 (Hardware-Dekodierung)
+            picture.rs    Bilder und GIFs: WIC
+            render.rs     OpenGL-Zeichnen (Windmühle, Bilder)
+            library.rs    Hintergründe finden (Wallpaper Alive über Steam, eigene Dateien)
+            launcher.rs   Einstellungsfenster
+            install.rs    Einrichten, Autostart, Deinstallieren
+            progress.rs   Fortschrittsanzeige der Windmühle
+```
+
+## Die Windmühle
 
 | | | |
 |---|---|---|
 | ![Klassik](docs/stile/1-klassik.jpg) **1 Klassik** | ![Aurora](docs/stile/2-aurora.jpg) **2 Aurora** | ![Tinte](docs/stile/3-tinte.jpg) **3 Tinte** |
 | ![Neon](docs/stile/4-neon.jpg) **4 Neon** | ![Minimal](docs/stile/5-minimal.jpg) **5 Minimal** | ![Fadenkunst](docs/stile/6-fadenkunst.jpg) **6 Fadenkunst** *(exp.)* |
 | ![Kosmos](docs/stile/7-kosmos.jpg) **7 Kosmos** *(exp.)* | ![Kaleidoskop](docs/stile/8-kaleidoskop.jpg) **8 Kaleidoskop** *(exp.)* | ![Oszilloskop](docs/stile/9-oszilloskop.jpg) **9 Oszilloskop** *(exp.)* |
-
-**Als Hintergrundbild für Windows:** `Windmuehle.exe` aus den
-[Releases](https://github.com/TeaAge/windmill/releases/latest) laden, doppelklicken,
-„Starten“. Mehr dazu unter [Hintergrundbild für Windows](#hintergrundbild-für-windows).
-
-> Die frühere Version in handgeschriebenem x86-64-Maschinencode liegt jetzt in
-> [`maschinencode/`](maschinencode/). Der alte Stand des Repos ist außerdem mit dem Tag
-> `maschinencode-v1` markiert.
-
-```
-core/   windmill-core  reines Rust: keine Abhängigkeiten, kein unsafe, kein I/O
-        sim.rs    exakte, ereignisgesteuerte Simulation, Startmodi, Spur, Treffer-Ereignisse
-        audio.rs  Pentatonik-Notenzuordnung und additiver Synthesizer (Pluck/Glocke/Marimba/Klick)
-        style.rs  die 9 Stile als Daten (Farben, Größen, Effekte)
-ffi/    windmill-ffi   C-ABI (cdylib) für die wasm-Ansicht und für native Hosts ohne Rust
-        windmill.h     C-Header
-web/    Debug-Ansicht (Canvas 2D + WebAudio), zeichnet nur, was der Kern liefert
-wallpaper/  windmill-wallpaper  Live-Hintergrundbild für Windows (Win32 + OpenGL, ohne Ton)
-tools/  run-wasi-tests.mjs  führt die Kern-Tests unter Node aus (ohne nativen Linker)
-maschinencode/  die alte Version in reinem x86-64-Maschinencode (Linux-Terminal)
-```
-
-## Debug-Ansicht starten
-
-`web/index.html` per Doppelklick öffnen. Das wasm ist base64-kodiert in `web/windmill_wasm.js`
-eingebettet. Deshalb funktioniert `file://`, und es wird kein Server gebraucht.
-
-Nach Änderungen am Rust-Code neu bauen:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File build_web.ps1
-```
-
-Tasten: `1`–`9` oder `←` `→` Stil · `Leertaste` Pause · `N` zum nächsten Drehpunktwechsel ·
-`R` neuer Seed · `H` Einstellungen ein/aus · `M` Ton aus · `Shift`+Klick fügt einen Punkt hinzu.
-
-Im Einstellungsmenü:
-
-| Regler | Bereich | Schritt |
-|---|---|---|
-| Punkte | 2–80 | 1 |
-| Tempo | 1–90 °/s | 0,5 |
-| Lautstärke | 0–100 % | 1 |
-| Max. Töne | 1–20 pro s | 1 |
-| Spur | 0–3 s | 0,05 |
-| Leuchtkraft | 0–150 % | 5 % |
-
-Dazu kommen Stil, Drehrichtung, Startlinie, Seed, Instrument und Debug-Overlays: Punkte nach
-Seite einfärben, Drehpunkt-Zähler und Statistik (mit Zeichenzeit pro Frame).
 
 ### Stile
 
@@ -81,34 +55,14 @@ aus.
 
 Beim Wechsel blenden die Stile weich ineinander über.
 
-### Leistung
-
-`windmillBench()` in der Browser-Konsole misst die Zeichenzeit pro Frame für jeden Stil,
-einschließlich der GPU-Arbeit. Gemessen bei 1024×768:
-
-| | Klassik | Aurora | Tinte | Neon | Minimal | Fadenkunst | Kosmos | Kaleidoskop | Oszilloskop |
-|---|---|---|---|---|---|---|---|---|---|
-| Standard (24 Punkte, 30 °/s) | 0,32 ms | 0,62 ms | 0,43 ms | 0,47 ms | 0,38 ms | 0,32 ms | 0,62 ms | 5,2 ms | 0,42 ms |
-| Maximum (80 Punkte, 60 °/s) | 0,62 ms | 1,07 ms | 1,07 ms | 0,69 ms | 0,48 ms | 0,39 ms | 0,93 ms | 12,8 ms | 0,68 ms |
-
-Damit das so schnell bleibt:
-- Die Geometrie wird pro Frame nach Farbe und Helligkeit in wenige Pfade gebündelt.
-- Hintergrund, Raster, Vignette, Scanlines und das Leuchten sind vorgerendert.
-- Kaleidoskop zeichnet alles zwölfmal und rendert deshalb mit 1× Pixeldichte.
-
 Startlinien:
 - **Balanced (Beweis)**: die Konstruktion aus dem Beweis. Jeder Punkt wird in jeder halben
-  Umdrehung Drehpunkt, und die L/R-Zählung in der Statistik ändert sich nie.
+  Umdrehung Drehpunkt.
 - **Random**: zufälliger Drehpunkt und zufällige Richtung.
 - **Hull edge**: eine Stützgerade der konvexen Hülle. Nur die Ecken der Hülle werden je
   besucht. Das zeigt, warum die Wahl der Startlinie wichtig ist.
 
-## Hintergrundbild für Windows
-
-`wallpaper/` ist ein natives Windows-Programm, das die Windmühle als Live-Hintergrundbild auf
-den Hauptbildschirm zeichnet: hinter die Desktop-Symbole, ohne Ton. Es benutzt den Rust-Kern
-direkt (kein Browser, keine Fremdprogramme wie Wallpaper Engine). Eine einzige Datei, etwa
-1 MB, ohne Installer und ohne Admin-Rechte.
+## Das Hintergrundbild
 
 ### Einrichten
 
@@ -141,6 +95,28 @@ jetzt“ und Beenden.
 Deinstallieren, oder im Einstellungsfenster „Deinstallieren …“. Das beendet das
 Hintergrundbild und löscht Programm, Autostart, Startmenü-Eintrag und Einstellungen.
 
+### Hintergründe: Simulation, Videos, Bilder, GIFs
+
+Unter „Hintergrund“ (Einstellungsfenster und Tray-Menü) steht neben der Windmühle alles, was
+die Engine findet:
+
+- **Wallpaper Alive**: Die Wallpapers aus dem Steam Workshop werden automatisch gefunden
+  (Steam-Bibliotheken aus `libraryfolders.vdf`, Ordner `workshop/content/2003310`, Titel aus
+  `info.json`). Sie werden dort abgespielt, wo sie liegen, nichts wird kopiert.
+- **Andere Datei …**: jedes Video, Bild oder GIF auf dem Rechner.
+
+| Art | Weg | Gemessen bei 2560×1440 (CPU eines Kerns) |
+|---|---|---|
+| Video (MP4/H.264, WebM/VP9, …) | Media Foundation, Hardware-Dekodierung über D3D11, Bild bleibt auf der GPU bis in die Swapchain | 1080p ~2 %, 4K60 ~9–14 % |
+| GIF | WIC dekodiert einmal, jedes Einzelbild liegt als Textur auf der GPU, ein hochauflösender Timer weckt nur zum nächsten Bild | ~0,8 % |
+| Bild (PNG, JPEG, …) | WIC, einmal gezeichnet | ~0,2 % |
+| Windmühle | Rust-Kern, OpenGL | ~5 % |
+
+Videos laufen immer ohne Ton und pausieren, solange der Desktop verdeckt ist. „Füllen“
+schneidet Ränder ab, „Einpassen“ zeigt das ganze Bild mit schwarzen Balken. HEVC/H.265-Videos
+brauchen die HEVC-Erweiterung von Windows; ohne sie zeigt die Engine stattdessen die Windmühle
+und nennt den Grund im Tooltip.
+
 ### Selbst bauen
 
 ```powershell
@@ -159,13 +135,14 @@ ein Resource-Compiler ist nicht nötig. Die Einstellungen liegen in
 | *(keine)* | Einstellungsfenster öffnen |
 | `--hintergrund` | als Hintergrundbild starten (so startet sie der Autostart) |
 | `--deinstallieren` | Windmühle entfernen (nach Rückfrage) |
+| `--szene X` | X zeigen statt des eingestellten Hintergrunds: `windmuehle` oder eine Video-, Bild- oder GIF-Datei (mit `--fenster` zum Testen) |
 | `--fenster` | in einem normalen Fenster statt als Hintergrund (Tasten `1`–`9`, `←` `→`, Leertaste, `R`, `Esc`, Rechtsklick = Menü) |
 | `--beenden` | laufendes Hintergrundbild beenden, das normale Hintergrundbild kommt zurück |
 | `--stil N` | mit Stil N starten |
 | `--screenshot DATEI --frames N --vorlauf S` | S Sekunden vorsimulieren, nach N Bildern als BMP speichern und beenden |
 | `--diagnose` | ins Protokoll schreiben, welche Fenster den Desktop verdecken würden |
 
-### Fortschritt (Branch `wallpaper-fortschritt`)
+### Fortschritt der Windmühle
 
 Die Punkte zeigen, wie lange die Windmühle schon läuft. Alles hängt nur an den Treffern der
 Linie (`wallpaper/src/progress.rs`):
@@ -224,7 +201,7 @@ So funktioniert es:
   der ersten. Nach einem Neustart des Explorers bindet es sich selbst wieder an.
 - **Zeichnen**: `wallpaper/src/mesh.rs` macht aus Simulation und Stil Dreiecke (reines Rust,
   für andere Grafik-APIs wiederverwendbar), `render.rs` zeichnet sie mit OpenGL 1.1 und 4x
-  MSAA. Alle 9 Stile sehen aus wie in der Debug-Ansicht.
+  MSAA. Alle 9 Stile kommen unverändert aus dem Kern.
 - **Sparsam**: Der Takt wartet in einem Hilfsthread im Kernel auf jeden n-ten Bildaufbau des
   Monitors (`D3DKMTWaitForVerticalBlankEvent`) statt im Treiber-V-Sync, der bei NVIDIA die CPU
   belastet. Gemessen auf einer GTX 1080 Ti bei 2560×1440 und 200 Hz (66,7 fps): rund 4 % eines
@@ -247,36 +224,6 @@ Die Unit-Tests des Kerns prüfen die Invarianten aus dem Beweis:
 - Alle Stile erzeugen gültiges JSON und haben eindeutige Namen.
 
 ```powershell
-cargo test -p windmill-core                     # braucht einen nativen Linker (MSVC Build Tools)
+cargo +stable-x86_64-pc-windows-gnu test -p windmill-core -p windmill-wallpaper --release
 ```
 
-Ohne MSVC Build Tools lassen sich die Tests als WASI-wasm unter Node ausführen:
-
-```powershell
-rustup target add wasm32-wasip1
-cargo test -p windmill-core --release --target wasm32-wasip1 --no-run
-node tools/run-wasi-tests.mjs <Pfad aus der Ausgabe des vorigen Befehls>
-```
-
-## Auf andere Plattformen übertragen
-
-Eine Oberfläche hat vier Aufgaben:
-
-1. Jeden Frame `step(dt)` aufrufen (`dt = 0` während der Pause).
-2. Spur-Keile, Sehnen, Ringe, Linie, Punkte mit Aufleuchten und den Drehpunkt zeichnen.
-   Farben, Größen und Effekte kommen aus dem gewählten `Style` (`STYLES`). Eine Oberfläche
-   setzt jede Effekt-Art einmal um. `web/app.js` ist die Referenz-Umsetzung.
-3. Für jedes hörbare `HitEvent` den Klang `render_note(instrument, note, sample_rate)`
-   abspielen. Die Samples pro (Instrument, Note) zwischenspeichern, zum Zeitpunkt
-   `event.time` innerhalb des Frames einplanen und mit `event.pan` im Stereobild platzieren.
-4. Bei Größenänderung von Fenster oder Hintergrundbild `resize` aufrufen.
-
-- **Rust-Hosts** (z. B. winit + wgpu/softbuffer oder macroquad für ein eigenständiges
-  Programm, ein natives Hintergrundbild): direkt von `windmill-core` abhängen.
-- **Hosts ohne Rust** (C, C++, C#, …): `windmill-ffi` als native Bibliothek bauen und
-  `ffi/windmill.h` verwenden. Unter Windows braucht das die MSVC Build Tools.
-- **Web-basierte Hintergrundbild-Programme**: können den Ordner `web/` unverändert
-  übernehmen.
-
-Die Koordinaten sind bildschirmartig (y zeigt nach unten), in der Einheit, die der Host
-übergibt (meist Pixel).

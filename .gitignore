@@ -1,4 +1,4 @@
 /target/
-# Raw build output copied by build_web.ps1 (web/windmill_wasm.js is committed so the viewer works without building)
-/web/windmill_ffi.wasm
 /dist/
+# Build output of the web viewer on other branches
+/web/
