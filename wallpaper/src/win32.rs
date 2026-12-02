@@ -256,6 +256,7 @@ pub const SS_LEFT: u32 = 0x0000;
 pub const SS_RIGHT: u32 = 0x0002;
 pub const SS_CENTERIMAGE: u32 = 0x0200;
 pub const COLOR_WINDOW: i32 = 5;
+pub const COLOR_HIGHLIGHT: i32 = 13;
 pub const COLOR_GRAYTEXT: i32 = 17;
 pub const TRANSPARENT: i32 = 1;
 pub const FW_NORMAL: i32 = 400;
@@ -459,6 +460,7 @@ extern "system" {
     pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: BOOL, ex_style: u32) -> BOOL;
     pub fn GetSysColor(index: i32) -> u32;
     pub fn GetSysColorBrush(index: i32) -> HBRUSH;
+    pub fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
     pub fn SetFocus(hwnd: HWND) -> HWND;
     pub fn GetDlgItem(hwnd: HWND, id: i32) -> HWND;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
@@ -864,6 +866,12 @@ pub const LVIF_PARAM: u32 = 0x4;
 pub const LVIS_SELECTED: u32 = 0x2;
 pub const LVIS_FOCUSED: u32 = 0x1;
 pub const LVIS_STATEIMAGEMASK: u32 = 0xF000;
+pub const NM_CUSTOMDRAW: i32 = -12;
+pub const CDDS_PREPAINT: u32 = 0x1;
+pub const CDDS_ITEMPREPAINT: u32 = 0x10001;
+pub const CDDS_ITEMPOSTPAINT: u32 = 0x10002;
+pub const CDRF_NOTIFYPOSTPAINT: isize = 0x10;
+pub const CDRF_NOTIFYITEMDRAW: isize = 0x20;
 pub const LVNI_SELECTED: u32 = 0x2;
 pub const LVN_ITEMCHANGED: i32 = -101;
 pub const TCM_INSERTITEMW: u32 = 0x133E;
@@ -901,6 +909,17 @@ pub struct NMHDR {
     pub hwndFrom: HWND,
     pub idFrom: usize,
     pub code: i32,
+}
+
+#[repr(C)]
+pub struct NMCUSTOMDRAW {
+    pub hdr: NMHDR,
+    pub dwDrawStage: u32,
+    pub hdc: HDC,
+    pub rc: RECT,
+    pub dwItemSpec: usize,
+    pub uItemState: u32,
+    pub lItemlParam: isize,
 }
 
 #[repr(C)]

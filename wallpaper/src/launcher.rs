@@ -230,6 +230,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_NOTIFY => {
             let hdr = &*(lp as *const NMHDR);
+            if hdr.code == NM_CUSTOMDRAW && hdr.idFrom == ID_LIST as usize {
+                return draw_list_item(&*(lp as *const NMCUSTOMDRAW));
+            }
             // Changes made by code (FILLING) are not the user's: queued, they would only be seen
             // after the code is done, and select_current would answer them forever.
             if hdr.code == LVN_ITEMCHANGED && hdr.idFrom == ID_LIST as usize && !FILLING.get() {
@@ -320,6 +323,33 @@ struct Controls {
     language: HWND,
     updates: HWND,
     autostart: HWND,
+}
+
+/// The list draws its items itself; afterwards the picked one gets a frame in the system's
+/// highlight colour, so it stays plain to see while the focus is elsewhere in the window.
+unsafe fn draw_list_item(cd: &NMCUSTOMDRAW) -> LRESULT {
+    match cd.dwDrawStage {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => CDRF_NOTIFYPOSTPAINT,
+        CDDS_ITEMPOSTPAINT => {
+            let state = SendMessageW(cd.hdr.hwndFrom, LVM_GETITEMSTATE, cd.dwItemSpec, LVIS_SELECTED as LPARAM) as u32;
+            if state & LVIS_SELECTED != 0 {
+                let r = cd.rc;
+                let t = 4;
+                let brush = GetSysColorBrush(COLOR_HIGHLIGHT);
+                for side in [
+                    RECT { left: r.left, top: r.top, right: r.right, bottom: r.top + t },
+                    RECT { left: r.left, top: r.bottom - t, right: r.right, bottom: r.bottom },
+                    RECT { left: r.left, top: r.top, right: r.left + t, bottom: r.bottom },
+                    RECT { left: r.right - t, top: r.top, right: r.right, bottom: r.bottom },
+                ] {
+                    FillRect(cd.hdc, &side, brush);
+                }
+            }
+            0
+        }
+        _ => 0,
+    }
 }
 
 struct Launcher {
@@ -582,6 +612,12 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
             self.c.combos.push((*f, c, Vec::new()));
         }
         self.c.show_progress = self.row_check(0, FIELDS.len() as i32, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER);
+        self.note_text(
+            0,
+            FIELDS.len() as i32 + 1,
+            tr("Gilt, wenn die Windmühle gezeigt wird – auch in Playlist und Zeitplan.", "Applies whenever the windmill is shown, also in the playlist and schedule."),
+            2,
+        );
 
         // Tab 1: sound.
         self.c.sound = self.row_check(1, 0, tr("Ton an (Videos mit Tonspur, Töne der Windmühle)", "Sound on (videos with sound, the windmill's notes)"), ID_SOUND);
@@ -721,7 +757,6 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         self.set_state(i as i32, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         SendMessageW(self.list, LVM_ENSUREVISIBLE, i, 0);
         FILLING.set(false);
-        self.enable_windmill();
     }
 
     fn monitor_index(&self) -> usize {
@@ -785,15 +820,6 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
             self.picks[m] = e.value.clone();
             self.select_current();
         }
-    }
-
-    /// The windmill's own options only matter while the windmill is chosen somewhere.
-    unsafe fn enable_windmill(&self) {
-        let on = self.picks.iter().any(|p| p == library::WINDMILL) || self.playlist.iter().any(|p| p == library::WINDMILL);
-        for (_, c, _) in &self.c.combos {
-            EnableWindow(*c, on as BOOL);
-        }
-        EnableWindow(self.c.show_progress, on as BOOL);
     }
 
     unsafe fn enable_dependent(&self) {
@@ -893,7 +919,6 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
         check(self.c.updates, s.update_check);
         check(self.c.autostart, autostart);
         self.enable_dependent();
-        self.enable_windmill();
     }
 
     unsafe fn read(&self) -> Settings {
@@ -1011,10 +1036,14 @@ Drop files here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
                             if !self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&v)) {
                                 self.playlist.push(v);
                             }
+                            // A playlist that never changes would be no playlist: show what will apply.
+                            if SendMessageW(self.c.playlist_minutes, CB_GETCURSEL, 0, 0) <= 0 {
+                                let k = PLAYLIST_MINUTES.iter().position(|&m| m == 15).unwrap_or(0);
+                                SendMessageW(self.c.playlist_minutes, CB_SETCURSEL, k, 0);
+                            }
                         } else {
                             self.playlist.retain(|p| !p.eq_ignore_ascii_case(&v));
                         }
-                        self.enable_windmill();
                     }
                 }
             }

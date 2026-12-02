@@ -421,6 +421,8 @@ struct App {
     loopback: Option<Loopback>,
     spectrum: Spectrum,
     playlist_pos: usize,
+    /// The picked wallpaper is shown until the playlist moves on.
+    pick_first: bool,
     playlist_next: Option<Instant>,
     menu_scenes: Vec<(usize, String)>,
     timer: HANDLE,
@@ -564,6 +566,7 @@ impl App {
         let now = Instant::now();
         let mut status = SYSTEM_POWER_STATUS::default();
         unsafe { GetSystemPowerStatus(&mut status) };
+        let (playlist_pos, pick_first) = playlist_start(&settings);
         let mut app = App {
             args,
             wallpaper,
@@ -600,7 +603,8 @@ impl App {
             others_playing: false,
             loopback: None,
             spectrum: Spectrum::default(),
-            playlist_pos: 0,
+            playlist_pos,
+            pick_first,
             playlist_next: None,
             menu_scenes: Vec::new(),
             timer: 0,
@@ -680,7 +684,7 @@ impl App {
                 return v.to_string();
             }
         }
-        if !s.playlist.is_empty() && s.playlist_minutes > 0 {
+        if !s.playlist.is_empty() && s.playlist_minutes > 0 && !self.pick_first {
             let offset = if s.monitor_mode == 1 { i } else { 0 };
             return s.playlist[(self.playlist_pos + offset) % s.playlist.len()].clone();
         }
@@ -1432,7 +1436,8 @@ impl App {
             } else {
                 new.set_wallpaper_for(monitor, &value);
             }
-            // Picking one by hand ends the playlist rotation for now.
+            // Picking one by hand shows it; the playlist goes on from there later.
+            self.pick_first = true;
             self.playlist_next = None;
         } else if let Some(k) = index(ID_FIT, 2) {
             new.fit = k as u32;
@@ -1554,8 +1559,12 @@ impl App {
         if new.pause_when_covered != old.pause_when_covered {
             self.next_cover_check = Instant::now();
         }
-        if new.playlist != old.playlist || new.playlist_minutes != old.playlist_minutes {
-            self.playlist_pos = 0;
+        if new.playlist != old.playlist
+            || new.playlist_minutes != old.playlist_minutes
+            || new.wallpaper != old.wallpaper
+            || new.monitor_wallpapers != old.monitor_wallpapers
+        {
+            (self.playlist_pos, self.pick_first) = playlist_start(&new);
             self.playlist_next = None;
         }
         if new.monitor_mode != old.monitor_mode && self.wallpaper {
@@ -1613,7 +1622,11 @@ impl App {
             }
         }
         if !self.settings.playlist.is_empty() {
-            self.playlist_pos = (self.playlist_pos + 1) % self.settings.playlist.len();
+            if self.pick_first {
+                self.pick_first = false;
+            } else {
+                self.playlist_pos = (self.playlist_pos + 1) % self.settings.playlist.len();
+            }
             self.playlist_next = None;
             any = true;
         }
@@ -2087,6 +2100,14 @@ impl App {
         if !s.playlist.is_empty() && s.playlist_minutes > 0 && s.schedule.is_empty() {
             match self.playlist_next {
                 None => self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60)),
+                Some(t) if now >= t && self.pick_first => {
+                    // The picked wallpaper had its turn: on to the playlist.
+                    self.pick_first = false;
+                    if s.shuffle && s.playlist.len() > 1 {
+                        self.playlist_pos = crate::scenes::windmill::random_seed() as usize % s.playlist.len();
+                    }
+                    self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60));
+                }
                 Some(t) if now >= t => {
                     self.playlist_pos = if s.shuffle && s.playlist.len() > 1 {
                         let r = crate::scenes::windmill::random_seed() as usize % (s.playlist.len() - 1);
@@ -2374,4 +2395,16 @@ fn running_program(programs: &[String]) -> Option<String> {
 
 fn wait(ms: u32) {
     unsafe { MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+}
+
+/// Where the playlist starts after the settings changed, and whether the picked wallpaper
+/// comes first: a pick that is in the playlist starts it there, any other is shown first.
+fn playlist_start(s: &Settings) -> (usize, bool) {
+    let Some(pos) = s.playlist.iter().position(|p| *p == s.wallpaper) else {
+        return (0, true);
+    };
+    let n = s.playlist.len();
+    let fits = s.monitor_mode != 1
+        || (1..=s.monitor_wallpapers.len()).all(|i| s.wallpaper_for(i) == s.playlist[(pos + i) % n]);
+    (pos, !fits)
 }
