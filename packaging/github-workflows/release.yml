@@ -1,0 +1,63 @@
+# On a version tag (v1.2.0, ...): build Windmuehle.exe on GitHub's runners and attach it with
+# its SHA-256 to a draft release. The notes come from packaging/release-notes/<tag>.md if that
+# file exists. Publishing the draft stays a manual step.
+#
+# Optional code signing through SignPath (free for open source): set the secrets
+# SIGNPATH_API_TOKEN and SIGNPATH_ORGANIZATION_ID and the variables SIGNPATH_PROJECT and
+# SIGNPATH_POLICY (see packaging/SIGNING.md). Without them the exe is unsigned.
+name: Release
+
+on:
+  push:
+    # Previews (v1.2.0-preview.1, ...) are published by hand from a tested local build.
+    tags: ["v*", "!v*-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      SIGN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Build
+        shell: pwsh
+        run: |
+          cargo build --release -p windmill-wallpaper --locked
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/windmill-wallpaper.exe dist/Windmuehle.exe
+      - name: Upload unsigned exe
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windmuehle-unsigned
+          path: dist/Windmuehle.exe
+      - name: Sign with SignPath
+        if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist
+      - name: Checksum and draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $hash = (Get-FileHash dist/Windmuehle.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Windmuehle.exe" | Out-File -Encoding ascii dist/Windmuehle.exe.sha256
+          $notes = "packaging/release-notes/$tag.md"
+          if (-not (Test-Path $notes)) { "Windmühle $tag" | Out-File -Encoding utf8 $notes }
+          # The in-app updater checks the download against this line.
+          Add-Content -Encoding utf8 $notes "`nSHA-256 von ``Windmuehle.exe``: ``$hash``"
+          gh release create $tag dist/Windmuehle.exe dist/Windmuehle.exe.sha256 --draft --title "Windmühle $($tag.TrimStart('v'))" --notes-file $notes
