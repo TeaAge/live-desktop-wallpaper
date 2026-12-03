@@ -64,6 +64,7 @@ const ID_HOTKEY: u32 = 182;
 const ID_AUTOSTART: u32 = 183;
 const ID_OPEN_INI: u32 = 184;
 const ID_NEW_CAT: u32 = 185;
+const ID_DESIGN: u32 = 190;
 pub const ID_KI: u32 = 300;
 const ID_QUIT: u32 = 999;
 
@@ -112,6 +113,8 @@ enum Ev {
     EndSession,
     DisplayPower(bool),
     Ki,
+    /// Windows changed its theme or colours.
+    Theme,
 }
 
 thread_local! {
@@ -149,7 +152,20 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             0
         }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
+        WM_SETTINGCHANGE => {
+            // Windows says "ImmersiveColorSet" when the user switches between light and dark.
+            // The look is read again, and only a real change repaints anything.
+            if crate::theme::is_theme_change(wp, lp) {
+                push(Ev::Theme);
+            }
+            push(Ev::Display);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            push(Ev::Theme);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
             push(Ev::Display);
             DefWindowProcW(hwnd, msg, wp, lp)
         }
@@ -509,6 +525,8 @@ struct App {
     cfg: Config,
     cfg_path: PathBuf,
     cfg_stamp: Option<SystemTime>,
+    /// When wallpaper.ini (which holds the shared `design`) was last read.
+    design_stamp: Option<SystemTime>,
     mem_path: PathBuf,
     cat: Cat,
     watch: DeskWatch,
@@ -554,7 +572,9 @@ struct App {
 }
 
 pub fn run() {
-    crate::i18n::set_language(crate::settings::Settings::load(&settings::path()).language);
+    // The look is shared with the wallpaper: one setting (`design` in wallpaper.ini).
+    let shared = crate::settings::Settings::load(&settings::path());
+    crate::i18n::set_language(shared.language);
     let args: Vec<String> = std::env::args().skip(2).collect();
     if args.iter().any(|a| a == "--beenden" || a == "--quit") {
         stop();
@@ -573,6 +593,7 @@ pub fn run() {
         // The mutex lives as long as the process.
         CoInitializeEx(std::ptr::null_mut(), 0);
     }
+    crate::theme::init(shared.design);
     if !per_monitor_dpi() {
         unsafe { SetProcessDPIAware() };
     }
@@ -680,6 +701,7 @@ impl App {
             cfg,
             cfg_path,
             cfg_stamp,
+            design_stamp: std::fs::metadata(settings::path()).and_then(|m| m.modified()).ok(),
             mem_path,
             cat,
             watch,
@@ -824,6 +846,11 @@ impl App {
                 }
             }
             Ev::Display => self.desk_dirty = true,
+            Ev::Theme => {
+                if crate::theme::refresh() {
+                    self.retheme();
+                }
+            }
             Ev::Call => {
                 if self.cat.event(Event::Call, &input) == Reply::Ignored {
                     log("Rufen: sie ignoriert es (beleidigt)");
@@ -891,6 +918,7 @@ impl App {
             self.input.fullscreen = self.fullscreen;
             self.input.away = self.away || self.display_off;
             self.check_config_file();
+            self.check_design_file();
         }
         let visible = self.cat.opacity() > 0.0 || !(self.input.fullscreen || self.input.away || self.cat.hidden);
         let since = self.last_sense.elapsed();
@@ -1176,6 +1204,44 @@ impl App {
         }
     }
 
+    /// The settings window or the wallpaper's menu changed `design` in wallpaper.ini.
+    fn check_design_file(&mut self) {
+        let stamp = std::fs::metadata(settings::path()).and_then(|m| m.modified()).ok();
+        if stamp.is_some() && stamp != self.design_stamp {
+            self.design_stamp = stamp;
+            let design = settings::Settings::load(&settings::path()).design;
+            if crate::theme::set_choice(design) {
+                self.retheme();
+            }
+        }
+    }
+
+    /// The look changed: her windows follow.
+    fn retheme(&mut self) {
+        log(&format!("Design: {}", if crate::theme::dark() { "dunkel" } else { "hell" }));
+        chat::retheme();
+    }
+
+    /// Menu: the user picked a look. It is stored in wallpaper.ini for both processes.
+    fn set_design(&mut self, choice: crate::theme::Choice) {
+        let path = settings::path();
+        let mut shared = settings::Settings::load(&path);
+        if shared.design != choice {
+            shared.design = choice;
+            match shared.save(&path) {
+                Ok(()) => {
+                    // A running wallpaper picks the change up from the file.
+                    crate::install::reload_settings();
+                }
+                Err(e) => log(&format!("wallpaper.ini: {e}")),
+            }
+        }
+        self.design_stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if crate::theme::set_choice(choice) {
+            self.retheme();
+        }
+    }
+
     fn save_memory(&mut self) {
         self.last_save = Instant::now();
         let text = self.cat.memory();
@@ -1374,6 +1440,12 @@ impl App {
         set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
         set.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart(), false);
         set.separator();
+        let design = Menu::new();
+        let current = crate::theme::choice();
+        for (k, name) in [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
+            design.item(ID_DESIGN + k as u32, name, current.index() == k, true);
+        }
+        set.submenu(tr("Design", "Theme"), design);
         set.item(ID_OPEN_INI, tr("Einstellungsdatei öffnen", "Open the settings file"), false, false);
         set.item(ID_NEW_CAT, tr("Eine andere Katze …", "A different cat …"), false, false);
         root.submenu(tr("Einstellungen", "Settings"), set);
@@ -1477,6 +1549,7 @@ impl App {
                     crate::app::message_box(tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), true);
                 }
             }
+            x if (ID_DESIGN..ID_DESIGN + 3).contains(&x) => self.set_design(crate::theme::Choice::from_index((x - ID_DESIGN) as usize)),
             ID_OPEN_INI => {
                 let _ = self.cfg.save(&self.cfg_path);
                 self.cfg_stamp = std::fs::metadata(&self.cfg_path).and_then(|m| m.modified()).ok();

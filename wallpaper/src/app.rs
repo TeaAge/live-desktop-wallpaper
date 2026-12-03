@@ -57,6 +57,8 @@ enum Event {
     PowerSource(bool),
     Resumed,
     UpdateFound,
+    /// Windows changed its theme or colours.
+    ThemeChanged,
 }
 
 thread_local! {
@@ -84,6 +86,12 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             push(Event::DisplayChanged);
             0
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            if msg != WM_SETTINGCHANGE || crate::theme::is_theme_change(wp, lp) {
+                push(Event::ThemeChanged);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_CLOSE => {
             push(Event::Quit);
@@ -365,6 +373,7 @@ const ID_UPDATE: u32 = 607;
 const ID_CAT: u32 = 608;
 const ID_FIT: u32 = 610;
 const ID_MONITORS: u32 = 620;
+const ID_DESIGN: u32 = 630;
 const ID_QUIT: u32 = 699;
 const ID_SCENE: u32 = 1000;
 
@@ -555,6 +564,7 @@ impl App {
         if let Some(s) = args.style {
             settings.style = s;
         }
+        crate::theme::init(settings.design);
         let hinst = unsafe { GetModuleHandleW(std::ptr::null()) };
         unsafe {
             let cursor = LoadCursorW(0, 32512 as *const u16);
@@ -1425,6 +1435,11 @@ impl App {
             root.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart_here(), false);
         }
         root.item(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), crate::katze::running() != 0, false);
+        let design = Menu::new();
+        for (k, name) in [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
+            design.item(ID_DESIGN + k as u32, name, s.design.index() == k, true);
+        }
+        root.submenu(tr("Design", "Theme"), design);
         if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
             root.separator();
             root.item(ID_UPDATE, &format!("{} {} …", tr("Update installieren:", "Install update:"), u.version), false, false);
@@ -1467,6 +1482,8 @@ impl App {
             new.fit = k as u32;
         } else if let Some(k) = index(ID_MONITORS, 3) {
             new.monitor_mode = k as u32;
+        } else if let Some(k) = index(ID_DESIGN, 3) {
+            new.design = crate::theme::Choice::from_index(k);
         } else if let Some(i) = index(ID_STYLE, STYLES.len()) {
             new.style = i;
         } else if let Some(k) = index(ID_POINTS, POINT_CHOICES.len()) {
@@ -1569,6 +1586,9 @@ impl App {
     fn apply_settings(&mut self, old: Settings, new: Settings) {
         self.settings = new.clone();
         crate::i18n::set_language(new.language);
+        if new.design != old.design {
+            crate::theme::set_choice(new.design);
+        }
         for s in &mut self.screens {
             if let Some(sc) = s.scene.as_mut() {
                 sc.settings_changed(&old, &new);
@@ -1957,6 +1977,11 @@ impl App {
                 Event::Redraw => self.screens.iter_mut().for_each(|s| s.redraw = true),
                 Event::Key(k) => self.key(k),
                 Event::ReloadSettings => self.reload_settings(),
+                Event::ThemeChanged => {
+                    // Popup menus pick the look up each time they open; this keeps the
+                    // process's idea of Windows' theme current.
+                    crate::theme::refresh();
+                }
                 Event::Recheck => {
                     let soon = Instant::now() + Duration::from_millis(100);
                     if self.next_cover_check > soon {

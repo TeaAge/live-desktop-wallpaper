@@ -18,9 +18,13 @@ pub fn render(text: &str, s: f32, img: &mut Image) -> (i32, i32) {
     let (w, h) = (bw as usize + 2, (bh + tail) as usize + 2);
     *img = Image::new(w, h);
     let r = 14.0 * s;
-    let fill = [246.0, 250.0, 252.0]; // BGR, warm white
-    let ink = [70.0, 50.0, 52.0];
-    let line = [150.0, 140.0, 140.0];
+    // BGR. Light: warm white with dark ink. Dark: the shared dark palette.
+    let (fill, ink, line) = if crate::theme::dark() {
+        let bgr = |c: crate::theme::Rgb| [c[2] as f32, c[1] as f32, c[0] as f32];
+        (bgr(crate::theme::DARK.bubble_fill), bgr(crate::theme::DARK.bubble_ink), bgr(crate::theme::DARK.bubble_rim))
+    } else {
+        ([246.0, 250.0, 252.0], [70.0, 50.0, 52.0], [150.0, 140.0, 140.0])
+    };
     let c1 = (pad as f32 + 10.0 * s, bh as f32 + 8.0 * s, 5.5 * s);
     let c2 = (pad as f32 + 3.0 * s, bh as f32 + 18.0 * s, 3.2 * s);
     for y in 0..h {

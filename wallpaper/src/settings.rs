@@ -101,6 +101,8 @@ pub struct Settings {
     pub hotkeys: bool,
     /// 0 system language, 1 German, 2 English.
     pub language: u32,
+    /// Light or dark look: like Windows (default), light or dark. Shared with the cat.
+    pub design: crate::theme::Choice,
     /// Look for a new version once a day.
     pub update_check: bool,
     /// Unix seconds of the last check.
@@ -151,6 +153,7 @@ impl Default for Settings {
             static_native: false,
             hotkeys: true,
             language: 0,
+            design: crate::theme::Choice::System,
             update_check: false,
             update_checked: 0,
             mouse: true,
@@ -282,6 +285,7 @@ impl Settings {
                     _ => 0,
                 }
             }
+            "design" => self.design = crate::theme::Choice::parse(v),
             "updates" => self.update_check = flag(v),
             "updates_geprueft" => self.update_checked = v.parse().unwrap_or(0),
             "maus" => self.mouse = flag(v),
@@ -422,6 +426,8 @@ impl Settings {
         let _ = writeln!(t, "tastenkuerzel = {}", yes(self.hotkeys));
         let _ = writeln!(t, "# auto, de oder en");
         let _ = writeln!(t, "sprache = {}", ["auto", "de", "en"][self.language as usize]);
+        let _ = writeln!(t, "# system (wie Windows), hell oder dunkel");
+        let _ = writeln!(t, "design = {}", self.design.key());
         let _ = writeln!(t, "# Einmal am Tag auf GitHub nach einer neuen Version sehen");
         let _ = writeln!(t, "updates = {}", yes(self.update_check));
         let _ = writeln!(t, "updates_geprueft = {}", self.update_checked);
@@ -484,6 +490,7 @@ mod tests {
             static_native: true,
             hotkeys: false,
             language: 2,
+            design: crate::theme::Choice::Dark,
             update_check: true,
             update_checked: 1_700_000_000,
             mouse: false,
@@ -510,6 +517,24 @@ mod tests {
         assert_eq!(s.points, MIN_POINTS);
         assert_eq!(s.speed, Settings::default().speed);
         assert_eq!(s.glow, 1.5);
+    }
+
+    #[test]
+    fn design_defaults_to_windows_and_reads_both_languages() {
+        assert_eq!(Settings::default().design, crate::theme::Choice::System);
+        for (word, want) in [("dunkel", crate::theme::Choice::Dark), ("hell", crate::theme::Choice::Light), ("system", crate::theme::Choice::System), ("dark", crate::theme::Choice::Dark), ("?", crate::theme::Choice::System)] {
+            let mut s = Settings::default();
+            s.set("design", word);
+            assert_eq!(s.design, want, "{word}");
+        }
+        // An old file without the key keeps the default.
+        let dir = std::env::temp_dir().join(format!("windmill-settings-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallpaper.ini");
+        std::fs::write(&path, "punkte = 12\n").unwrap();
+        let s = Settings::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(s.design, crate::theme::Choice::System);
     }
 
     #[test]

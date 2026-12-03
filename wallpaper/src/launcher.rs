@@ -41,6 +41,7 @@ const ID_TARGET: u32 = 330; // 330 all, 331.. monitors, then spanned
 const ID_AUTOSTART: u32 = 313;
 const ID_LANGUAGE: u32 = 314;
 const ID_CAT: u32 = 315;
+const ID_DESIGN: u32 = 316;
 const ID_TAB: u32 = 302;
 const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
@@ -201,6 +202,8 @@ enum Msg {
     Thumb(usize),
     Dropped(Vec<PathBuf>),
     Timer(usize),
+    /// Windows changed its theme or colours.
+    Theme,
 }
 
 thread_local! {
@@ -298,8 +301,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             push(Msg::Timer(wp));
             0
         }
+        WM_ERASEBKGND => {
+            if crate::theme::erase_background(hwnd, wp as HDC) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => match crate::theme::ctl_color(msg, wp as HDC, false, false) {
+            Some(brush) => brush,
+            None => DefWindowProcW(hwnd, msg, wp, lp),
+        },
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            if msg != WM_SETTINGCHANGE || crate::theme::is_theme_change(wp, lp) {
+                push(Msg::Theme);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_CTLCOLORSTATIC => {
             let hdc = wp as HDC;
+            let dim = GRAY.lock().is_ok_and(|g| g.contains(&lp));
+            let ok = lp == STATUS.load(Ordering::Relaxed) && RUNNING.load(Ordering::Relaxed);
+            if let Some(brush) = crate::theme::ctl_color(msg, hdc, dim, ok) {
+                return brush;
+            }
             SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
             if GRAY.lock().is_ok_and(|g| g.contains(&lp)) {
                 SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT));
@@ -355,6 +380,7 @@ struct Controls {
     mouse: HWND,
     hotkeys: HWND,
     language: HWND,
+    design: HWND,
     updates: HWND,
     autostart: HWND,
     /// The desktop cat (her own process): on and off at once, not with "Apply".
@@ -530,6 +556,7 @@ impl Launcher {
         let face = wide("Segoe UI");
         let font = |pt: i32, weight: i32| CreateFontW(-(pt * dpi + 36) / 72, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
         let settings = Settings::load(&settings::path());
+        crate::theme::init(settings.design);
         let entries = library::scan(&settings);
         let mut l = Launcher {
             hwnd,
@@ -570,6 +597,7 @@ impl Launcher {
         let autostart = !install::is_installed() || install::autostart_for(&install::installed_exe());
         let s = l.settings.clone();
         l.show(&s, autostart);
+        crate::theme::style_tree(hwnd);
         l.refresh_status();
         // For screenshots of the other tabs: WINDMILL_TAB=1..3.
         let tab = std::env::var("WINDMILL_TAB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(3);
@@ -693,6 +721,7 @@ impl Launcher {
 
         // Right: tabs.
         self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS | WS_GROUP, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
+        crate::theme::subclass_tab(self.tab);
         for (i, name) in [tr("Darstellung", "Look"), tr("Ton", "Sound"), tr("Wechsel", "Changing"), "System"].iter().enumerate() {
             let mut text = wide(name);
             let item = TCITEMW { mask: TCIF_TEXT, dwState: 0, dwStateMask: 0, pszText: text.as_mut_ptr(), cchTextMax: 0, iImage: -1, lParam: 0 };
@@ -777,9 +806,11 @@ impl Launcher {
         self.c.hotkeys = self.row_check(3, 6, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER);
         let langs: Vec<String> = [tr("Wie Windows", "Like Windows"), "Deutsch", "English"].iter().map(|s| s.to_string()).collect();
         self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
-        self.c.updates = self.row_check(3, 8, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
-        self.c.autostart = self.row_check(3, 9, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
-        self.c.cat = self.row_check(3, 10, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
+        let looks: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
+        self.c.design = self.row_combo(3, 8, tr("Design", "Theme"), &looks, ID_DESIGN);
+        self.c.updates = self.row_check(3, 9, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
+        self.c.autostart = self.row_check(3, 10, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
+        self.c.cat = self.row_check(3, 11, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
 
         // The tab control goes below its pages (the first child is on top otherwise).
         SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1104,9 +1135,14 @@ impl Launcher {
         check(self.c.mouse, s.mouse);
         check(self.c.hotkeys, s.hotkeys);
         set_sel(self.c.language, s.language as usize);
+        set_sel(self.c.design, s.design.index());
         check(self.c.updates, s.update_check);
         check(self.c.autostart, autostart);
         self.update_mode();
+        // "Defaults …" puts the theme back to "like Windows" too.
+        if crate::theme::set_choice(s.design) {
+            crate::theme::style_tree(self.hwnd);
+        }
     }
 
     unsafe fn read(&self) -> Settings {
@@ -1159,6 +1195,7 @@ impl Launcher {
         s.mouse = self.checked(self.c.mouse);
         s.hotkeys = self.checked(self.c.hotkeys);
         s.language = sel(self.c.language) as u32;
+        s.design = crate::theme::Choice::from_index(sel(self.c.design));
         s.update_check = self.checked(self.c.updates);
         s.clamp();
         s
@@ -1325,6 +1362,18 @@ impl Launcher {
                 self.note = Some(tr("Die Sprache gilt beim nächsten Öffnen.", "The language applies the next time this opens."));
                 self.refresh_status();
                 self.changed();
+            }
+            Msg::ComboChanged(ID_DESIGN) => {
+                // Shown at once, and (while the wallpaper runs) handed on like any other setting.
+                if crate::theme::set_choice(self.read().design) {
+                    crate::theme::style_tree(self.hwnd);
+                }
+                self.changed();
+            }
+            Msg::Theme => {
+                if crate::theme::refresh() {
+                    crate::theme::style_tree(self.hwnd);
+                }
             }
             Msg::ComboChanged(_) | Msg::Edited => self.changed(),
             Msg::Dropped(files) => {

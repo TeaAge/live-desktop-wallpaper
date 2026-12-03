@@ -1014,3 +1014,77 @@ extern "system" {
     pub fn SHBrowseForFolderW(bi: *const BROWSEINFOW) -> *mut c_void;
     pub fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> BOOL;
 }
+
+// ---- dark mode: colours, brushes, painting, tab control (see `theme.rs`) ----------------------
+// The APIs that only newer Windows versions have (DwmSetWindowAttribute, SetWindowTheme, the
+// uxtheme ordinals 135/136, RtlGetVersion) are looked up at run time in `theme.rs`.
+
+pub const WM_CTLCOLOREDIT: u32 = 0x0133;
+pub const WM_CTLCOLORLISTBOX: u32 = 0x0134;
+pub const WM_GETFONT: u32 = 0x0031;
+pub const WM_SYSCOLORCHANGE: u32 = 0x0015;
+pub const WM_THEMECHANGED: u32 = 0x031A;
+pub const GWLP_WNDPROC: i32 = -4;
+
+pub const COLOR_WINDOWTEXT: i32 = 8;
+pub const CLR_NONE: u32 = 0xFFFF_FFFF;
+
+pub const LVM_SETBKCOLOR: u32 = 0x1001;
+pub const LVM_SETTEXTCOLOR: u32 = 0x1024;
+pub const LVM_SETTEXTBKCOLOR: u32 = 0x1026;
+pub const TCM_GETITEMCOUNT: u32 = 0x1304;
+pub const TCM_GETITEMRECT: u32 = 0x130A;
+pub const TCM_GETITEMW: u32 = 0x133C;
+
+pub const DT_CENTER: u32 = 0x1;
+pub const DT_VCENTER: u32 = 0x4;
+pub const DT_WORDBREAK: u32 = 0x10;
+pub const DT_SINGLELINE: u32 = 0x20;
+pub const DT_CALCRECT: u32 = 0x400;
+pub const DT_NOPREFIX: u32 = 0x800;
+
+pub const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+pub const SPI_SETHIGHCONTRAST: u32 = 0x0043;
+pub const HCF_HIGHCONTRASTON: u32 = 0x1;
+
+#[repr(C)]
+pub struct HIGHCONTRASTW {
+    pub cbSize: u32,
+    pub dwFlags: u32,
+    pub lpszDefaultScheme: *mut u16,
+}
+
+#[repr(C)]
+pub struct OSVERSIONINFOW {
+    pub dwOSVersionInfoSize: u32,
+    pub dwMajorVersion: u32,
+    pub dwMinorVersion: u32,
+    pub dwBuildNumber: u32,
+    pub dwPlatformId: u32,
+    pub szCSDVersion: [u16; 128],
+}
+
+#[repr(C)]
+pub struct PAINTSTRUCT {
+    pub hdc: HDC,
+    pub fErase: BOOL,
+    pub rcPaint: RECT,
+    pub fRestore: BOOL,
+    pub fIncUpdate: BOOL,
+    pub rgbReserved: [u8; 32],
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
+    pub fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> BOOL;
+    pub fn CallWindowProcW(prev: isize, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT;
+    pub fn EnumChildWindows(parent: HWND, f: WNDENUMPROC, lp: LPARAM) -> BOOL;
+    pub fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateSolidBrush(color: u32) -> HBRUSH;
+    pub fn SelectObject(hdc: HDC, obj: isize) -> isize;
+}

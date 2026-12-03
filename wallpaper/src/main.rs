@@ -18,6 +18,8 @@ mod mp4;
 mod progress;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod theme;
 
 #[cfg(windows)]
 mod app;

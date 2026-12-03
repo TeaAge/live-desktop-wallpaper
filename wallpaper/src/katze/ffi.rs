@@ -109,10 +109,7 @@ pub const TIMER_ALL_ACCESS: u32 = 0x1F_0003;
 
 pub const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
-pub const DT_CENTER: u32 = 0x1;
-pub const DT_WORDBREAK: u32 = 0x10;
-pub const DT_CALCRECT: u32 = 0x400;
-pub const DT_NOPREFIX: u32 = 0x800;
+// (DrawTextW, SelectObject and the DT_ flags live in crate::win32 now.)
 pub const SRCCOPY: u32 = 0x00CC_0020;
 
 pub const ES_MULTILINE: u32 = 0x4;
@@ -152,13 +149,11 @@ extern "system" {
     pub fn GetCapture() -> HWND;
     pub fn SetWindowDisplayAffinity(hwnd: HWND, affinity: u32) -> BOOL;
     pub fn GetTickCount() -> u32;
-    pub fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
 }
 
 #[link(name = "gdi32")]
 extern "system" {
     pub fn CreateCompatibleDC(hdc: HDC) -> HDC;
-    pub fn SelectObject(hdc: HDC, obj: isize) -> isize;
     pub fn BitBlt(dst: HDC, x: i32, y: i32, w: i32, h: i32, src: HDC, sx: i32, sy: i32, rop: u32) -> BOOL;
     pub fn CreateDIBSection(hdc: HDC, info: *const BITMAPINFO, usage: u32, bits: *mut *mut c_void, section: HANDLE, offset: u32) -> HBITMAP;
 }

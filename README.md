@@ -130,11 +130,18 @@ You can drag files and folders into the window. On the right are four tabs:
   o'clock), own folders.
 - **System**: battery operation, resting while the desktop is covered, with remote access and
   with certain programs, handing still images to Windows, mouse, hotkeys, language
-  (German/English), update check, autostart.
+  (German/English), theme (like Windows, light or dark), update check, autostart.
 
 While the wallpaper is running, every change takes effect immediately, without a restart. The
 menu on the tray icon has the most important settings, plus pause, next wallpaper, sound and
 quit.
+
+**Theme**: by default the settings window, its title bar, the tray menus and the cat's menu,
+chat window and thought bubble follow the Windows setting for apps (light or dark) and switch
+live when it changes. "Theme" in the System tab, in the tray menu and in the cat's settings menu
+forces light or dark; the choice is stored as `design = system|hell|dunkel` in `wallpaper.ini`
+and shared by the wallpaper and the cat. Windows' high contrast mode always wins. Dark popup
+menus need Windows 10 1903 or later; older versions keep the light menus.
 
 **Hotkeys** (can be switched off): Ctrl+Alt+P pause, Ctrl+Alt+N next wallpaper, Ctrl+Alt+M
 sound on/off. If a hotkey is already taken, the log says so.

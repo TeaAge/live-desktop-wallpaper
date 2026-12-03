@@ -147,6 +147,10 @@ settings file" in the menu).
 | `tastenkuerzel` | `an`, `aus` | Ctrl+Alt+K |
 | `ki_…` | | see below |
 
+The look (light or dark) is not a `katze.ini` setting: it is `design` in `wallpaper.ini`, shared
+with the wallpaper (Settings → Theme in her menu, or the settings window). By default she follows
+Windows' light/dark setting live; it applies to her menu, chat window and thought bubble.
+
 Further files in the same folder: `katze-gedaechtnis.txt` (mood, needs, preferences),
 `katze.log` (log of the last start) and, only with AI, `ki.log`, `katze-ki.txt` and
 `katze-schluessel.bin`.

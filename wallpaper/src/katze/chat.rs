@@ -73,9 +73,25 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
+        WM_ERASEBKGND => {
+            if crate::theme::erase_background(hwnd, wp as HDC) {
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN => match crate::theme::ctl_color(msg, wp as HDC, false, false) {
+            Some(brush) => brush,
+            None => DefWindowProcW(hwnd, msg, wp, lp),
+        },
         WM_CTLCOLORSTATIC => {
-            // The read-only conversation on a white background.
-            if lp == item(ID_LOG) {
+            // The read-only conversation sits on the edit boxes' background (dark), or on
+            // white as always (light).
+            let is_log = lp == item(ID_LOG);
+            if let Some(brush) = crate::theme::ctl_color(if is_log { WM_CTLCOLOREDIT } else { msg }, wp as HDC, false, false) {
+                return brush;
+            }
+            if is_log {
                 SetBkColor(wp as HDC, GetSysColor(COLOR_WINDOW));
                 return GetSysColorBrush(COLOR_WINDOW);
             }
@@ -178,9 +194,18 @@ pub fn open(notify: HWND, title: &str, intro: &str, mode: Mode, history: &[(bool
         for (user, text) in history {
             append(if *user { tr("Du", "You") } else { name }, text);
         }
+        crate::theme::style_tree(hwnd);
         ShowWindow(hwnd, SW_SHOWNORMAL);
         SetForegroundWindow(hwnd);
         SetFocus(input);
+    }
+}
+
+/// The look changed while the window is open.
+pub fn retheme() {
+    let w = window();
+    if w != 0 {
+        crate::theme::style_tree(w);
     }
 }
 
