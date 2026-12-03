@@ -62,7 +62,7 @@ const TAB_H: i32 = 462;
 const PAGE_X: i32 = TAB_X + 14;
 const PAGE_Y: i32 = TAB_Y + 38;
 const ROW_H: i32 = 30;
-const LABEL_W: i32 = 130;
+const LABEL_W: i32 = 150;
 
 // ---- the windmill's fields ----------------------------------------------------------------------
 
@@ -702,16 +702,25 @@ impl Launcher {
         // Tab 0: the look. Videos and pictures, then the windmill (only while it is chosen).
         let fits: Vec<String> = [tr("Füllen (Ränder abschneiden)", "Fill (crop the edges)"), tr("Einpassen (ganzes Bild)", "Fit (whole picture)")].iter().map(|s| s.to_string()).collect();
         self.c.fit = self.row_combo(0, 0, tr("Videos und Bilder", "Videos and pictures"), &fits, ID_OTHER);
+        // The frame rate is for every animation (windmill, simulations, shaders); videos keep their own.
+        let fps_index = FIELDS.iter().position(|f| *f == Field::Fps).unwrap_or(0);
+        let c = self.row_combo(0, 1, tr("Bildrate (Animationen)", "Frame rate (animations)"), &[], ID_FIELD + fps_index as u32);
+        self.c.combos.push((Field::Fps, c, Vec::new()));
         let before = self.pages[0].len();
-        for (row, f) in FIELDS.iter().enumerate() {
-            let c = self.row_combo(0, row as i32 + 1, f.label(), &[], ID_FIELD + row as u32);
+        let mut row = 2;
+        for (k, f) in FIELDS.iter().enumerate() {
+            if *f == Field::Fps {
+                continue;
+            }
+            let c = self.row_combo(0, row, f.label(), &[], ID_FIELD + k as u32);
             self.c.combos.push((*f, c, Vec::new()));
+            row += 1;
         }
-        self.c.show_progress = self.row_check(0, FIELDS.len() as i32 + 1, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER);
+        self.c.show_progress = self.row_check(0, row, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER);
         self.windmill_rows = self.pages[0][before..].to_vec();
         self.note_text(
             0,
-            1,
+            2,
             tr(
                 "Die Windmühle hat hier viele eigene Einstellungen. Sie erscheinen, sobald du sie links wählst.",
                 "The windmill has many settings of its own here. They appear as soon as you choose it on the left.",

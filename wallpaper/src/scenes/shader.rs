@@ -70,11 +70,13 @@ pub struct ShaderScene {
 
 impl ShaderScene {
     pub fn builtin(gpu: &Rc<Gpu>, name: &str, settings: &Settings) -> Result<Self, String> {
+        // 0: as the frame rate setting says (60 unless changed). The sky moves too slowly to
+        // need more than 20.
         let (body, fps) = match name {
-            "mandelbrot" => (MANDELBROT, 30),
+            "mandelbrot" => (MANDELBROT, 0),
             "himmel" => (SKY, 20),
-            "polarlicht" => (AURORA, 30),
-            _ => (PLASMA, 30),
+            "polarlicht" => (AURORA, 0),
+            _ => (PLASMA, 0),
         };
         let mut s = Self::compile(gpu, body, crate::library::builtin_title(name).unwrap_or_default(), fps)?;
         s.name = name.to_string();
@@ -170,7 +172,10 @@ impl Scene for ShaderScene {
         let target = small.unwrap_or(full);
         let t = &target;
         let mut g = Globals { resolution: [t.w as f32, t.h as f32, 1.0], ..Default::default() };
-        g.time = (ctx.now - self.start).as_secs_f32();
+        // Seconds as f32 get coarse after days (8 ms steps after one): the Mandelbrot zoom, which
+        // repeats every 20 s, gets its time wrapped here in f64 (12 repeats).
+        let secs = (ctx.now - self.start).as_secs_f64();
+        g.time = if self.name == "mandelbrot" { secs.rem_euclid(240.0) as f32 } else { secs as f32 };
         g.time_delta = (ctx.now - self.last).as_secs_f32();
         self.last = ctx.now;
         g.frame = self.frame;
@@ -245,28 +250,88 @@ float4 mainImage(float2 fc) {
 "#;
 
 const MANDELBROT: &str = r#"
-float4 mainImage(float2 fc) {
-    // Slow zoom into the seahorse valley, then start over (float precision ends ~1e4).
-    float cycle = 75.0;
-    float t = fmod(iTime, cycle);
-    float zoom = exp(t * 0.105);
-    float2 center = float2(-0.743643887, 0.131825904);
+// An endless zoom that really loops. Around a Misiurewicz point (here preperiod 24, period 3,
+// at c0 = -0.74891505487567 + 0.13620635392537i in the seahorse valley) the set repeats itself:
+// magnified by |lambda| = 8.735 and turned by 49.35 degrees it looks the same. So the view zooms
+// by exactly that much in LOOP seconds and starts over, and nobody can tell. (A tighter spiral
+// nearby repeats every 1.15x, but needs four times the iterations: too much for a wallpaper.)
+//
+// Deep enough for that (1e-6) is far below what float can address directly. Each pixel computes
+// only its small difference d from the orbit of c0 (perturbation): z = REF[m] + d, with
+// d' = 2 REF[m] d + d^2 + dc. The orbit of c0 is exactly periodic after 24 steps, so REF holds
+// its 27 points and the index wraps; where z comes closer to 0 than d is big, d restarts from z
+// (rebasing), which keeps the floats exact everywhere.
+static const int PRE = 24;
+static const int PERIOD = 3;
+static const int LEN = 27;
+static const float2 REF[27] = {
+    float2(0.000000000, 0.000000000), float2(-0.748915055, 0.136206354), float2(-0.206593466, -0.067807624),
+    float2(-0.710832068, 0.164223578), float2(-0.270602209, -0.097264418), float2(-0.685149866, 0.188846286),
+    float2(-0.315147635, -0.122569662), float2(-0.664620345, 0.213461432), float2(-0.352760635, -0.147535267),
+    float2(-0.646241644, 0.240295623), float2(-0.389028779, -0.174371723), float2(-0.627977162, 0.271877591),
+    float2(-0.428477163, -0.205259482), float2(-0.607453830, 0.312104355), float2(-0.477324027, -0.242971618),
+    float2(-0.580112035, 0.368158737), float2(-0.547925937, -0.290940274), float2(-0.533338466, 0.455033798),
+    float2(-0.671520894, -0.349167702), float2(-0.419892828, 0.605153168), float2(-0.938815425, -0.371992596),
+    float2(-0.005919145, 0.834671129), float2(-1.445555912, 0.126325275), float2(1.324758764, -0.229014141),
+    float2(0.953623250, -0.470570627), float2(-0.060954467, -0.761287827), float2(-1.324758764, 0.229014141),
+};
+static const float LOOP = 20.0;           // seconds per repeat (the time comes in wrapped to 240 s)
+static const float LAM_LOG = 2.167324538; // ln |lambda|
+static const float LAM_ARG = 0.861320412; // arg lambda
+static const float DEPTH = 1e-6;          // height of the view at the start of a repeat
+static const int MAX_IT = 600;
+
+float2 cmul(float2 a, float2 b) { return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
+
+// One pixel at loop position u (0..1). The colour depends on the distance to the set in pixels
+// and on the iteration count modulo the period: both are the same one repeat deeper. Close to
+// the set, where a pixel holds more detail than it can show, it is darkened smoothly instead of
+// flipping between black and bright from frame to frame.
+float3 shade(float2 fc, float u) {
+    float height = DEPTH * exp(-u * LAM_LOG);
+    float turn = -u * LAM_ARG;
     float2 p = (fc - 0.5 * iResolution.xy) / iResolution.y;
-    float2 c = center + p * 3.0 / zoom;
-    float2 z = 0;
-    int maxIt = 90 + int(t * 4.0);
+    float2 dc = cmul(p, float2(cos(turn), sin(turn))) * height;
+    float2 d = 0;
+    float2 dz = 0;
+    float2 zf = 0;
+    int m = 0;
     int i;
-    for (i = 0; i < 400; i++) {
-        if (i >= maxIt) break;
-        z = float2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) + c;
-        if (dot(z, z) > 256.0) break;
+    for (i = 0; i < MAX_IT; i++) {
+        float2 Z = REF[m];
+        zf = Z + d;
+        dz = 2.0 * cmul(zf, dz) + float2(1.0, 0.0);
+        d = 2.0 * cmul(Z, d) + cmul(d, d) + dc;
+        m++;
+        if (m >= LEN) m = PRE;
+        zf = REF[m] + d;
+        float r2 = dot(zf, zf);
+        if (r2 > 256.0) break;
+        if (r2 < dot(d, d)) { d = zf; m = 0; }
     }
-    float3 col = 0;
-    if (i < maxIt) {
-        float sm = float(i) - log2(log2(dot(z, z))) + 4.0;
-        col = 0.5 + 0.5 * cos(3.0 + sm * 0.12 + float3(0.0, 0.6, 1.0) + iTime * 0.05);
+    if (i >= MAX_IT) return 0;
+    float r2 = dot(zf, zf);
+    float r = sqrt(r2);
+    float sm = float(i + 1) - log2(log2(r2));
+    float pixel = height / iResolution.y;
+    float dist = 0.5 * r * log(r) / max(length(dz), 1e-30);
+    float q = log2(max(dist / pixel, 1e-6));
+    float ph = 3.0 + q * 0.45 + 0.9 * sin(6.2831853 * sm / float(PERIOD));
+    float3 col = 0.5 + 0.5 * cos(ph + float3(0.0, 0.6, 1.0));
+    // Black closer than half a pixel, full colour from three pixels away.
+    return col * smoothstep(0.5, 3.0, dist / pixel);
+}
+
+float4 mainImage(float2 fc) {
+    float u = frac(iTime / LOOP);
+    float3 col = shade(fc, u);
+    // Fine filaments shimmer while zooming: one more sample, half a pixel off, where neighbours
+    // differ a lot (the distance shading has already calmed most of them).
+    float3 dd = fwidth(col);
+    if (max(dd.r, max(dd.g, dd.b)) > 0.25) {
+        col = 0.5 * (col + shade(fc + float2(0.5, 0.5), u));
     }
-    float fade = smoothstep(0.0, 2.0, t) * smoothstep(cycle, cycle - 2.0, t);
+    float fade = saturate(float(iFrame) / 60.0);
     return float4(col * fade, 1.0);
 }
 "#;
