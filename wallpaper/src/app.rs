@@ -1756,6 +1756,14 @@ impl App {
         Some(if self.on_battery && self.settings.battery == 1 { (cap / 2).max(5) } else { cap })
     }
 
+    /// Shortest time between two presents of a screen whose scene sets its own time (video, GIF):
+    /// None without an active cap. Only the frame rate setting and battery saving count here;
+    /// a medium that is not faster than the cap keeps running as before.
+    fn timed_min_interval(&self, s: &Screen) -> Option<Duration> {
+        let media = s.scene.as_ref().and_then(|sc| sc.frame_rate());
+        timed_min_interval(self.settings.fps, self.refresh, self.on_battery && self.settings.battery == 1, media)
+    }
+
     fn run(&mut self) {
         while !self.quit {
             let turn = Instant::now();
@@ -1857,7 +1865,12 @@ impl App {
                 }
                 match pace {
                     Pace::Vsync(_) => vsync_fps = vsync_fps.max(self.fps_cap(pace).unwrap_or(60)),
-                    Pace::At(t) => next_at = Some(next_at.map_or(t, |n: Instant| n.min(t))),
+                    Pace::At(t) => {
+                        // Not before the cap allows the next present (the clock keeps running).
+                        let s = &self.screens[i];
+                        let t = self.timed_min_interval(s).map_or(t, |gap| t.max(s.last_frame + gap));
+                        next_at = Some(next_at.map_or(t, |n: Instant| n.min(t)));
+                    }
                     Pace::Idle => {}
                 }
             }
@@ -2275,7 +2288,9 @@ impl App {
                         now.duration_since(s.last_frame).as_secs_f64() >= 1.0 / cap as f64 - tick / 2.0
                     }
                     // Compared with the time now: scenes may answer "right now" with Instant::now().
-                    Pace::At(t) => t <= Instant::now(),
+                    // The scene's own time, but not faster than a cap allows: frames in between
+                    // are skipped (video shows the newest due frame, GIF catches up).
+                    Pace::At(t) => t <= Instant::now() && self.timed_min_interval(s).is_none_or(|gap| now.saturating_duration_since(s.last_frame) >= gap),
                     Pace::Idle => false,
                 };
             if !due {
@@ -2575,4 +2590,57 @@ fn playlist_start(s: &Settings) -> (usize, bool) {
     let fits = s.monitor_mode != 1
         || (1..=s.monitor_wallpapers.len()).all(|i| s.wallpaper_for(i) == s.playlist[(pos + i) % n]);
     (pos, !fits)
+}
+
+/// Shortest time between two presents for scenes with their own time (video, GIF), or None when
+/// no cap applies: the frame rate setting (0 = none) and the half rate on battery. A medium
+/// with `media_fps` that is not faster than the cap is left alone (None), so its pacing
+/// (vertical blank phase lock) stays exactly as without a cap. A tenth is taken off the
+/// interval, or timer jitter would drop every other frame of a medium at the cap.
+fn timed_min_interval(setting_fps: u32, refresh: u32, battery_half: bool, media_fps: Option<f64>) -> Option<Duration> {
+    if setting_fps == 0 && !battery_half {
+        return None;
+    }
+    let limit = if setting_fps == 0 { refresh } else { setting_fps.min(refresh) }.max(1);
+    let cap = if battery_half { (limit / 2).max(5) } else { limit };
+    if media_fps.is_some_and(|m| m <= cap as f64 * 1.03) {
+        return None;
+    }
+    Some(Duration::from_secs_f64(0.9 / cap as f64))
+}
+
+#[cfg(test)]
+mod timed_cap_tests {
+    use super::timed_min_interval as gap;
+
+    #[test]
+    fn no_cap_changes_nothing() {
+        assert_eq!(gap(0, 60, false, Some(60.0)), None);
+        assert_eq!(gap(0, 144, false, None), None);
+    }
+
+    #[test]
+    fn battery_halves_fast_media_only() {
+        // 60 fps video on 60 Hz: 30 on battery.
+        let g = gap(0, 60, true, Some(60.0)).unwrap().as_secs_f64();
+        assert!((g - 0.9 / 30.0).abs() < 1e-9);
+        // 30 and 24 fps videos are not slowed down.
+        assert_eq!(gap(0, 60, true, Some(30.0)), None);
+        assert_eq!(gap(0, 60, true, Some(24.0)), None);
+        // Unknown rate (GIF): the cap applies.
+        assert!(gap(0, 60, true, None).is_some());
+    }
+
+    #[test]
+    fn fps_setting_limits_and_combines_with_battery() {
+        assert!(gap(30, 60, false, Some(60.0)).is_some());
+        assert_eq!(gap(30, 60, false, Some(30.0)), None);
+        // 30 setting, battery: 15.
+        let g = gap(30, 60, true, Some(24.0)).unwrap().as_secs_f64();
+        assert!((g - 0.9 / 15.0).abs() < 1e-9);
+        // Setting above the refresh rate is no cap below the media rate.
+        assert_eq!(gap(120, 60, false, Some(60.0)), None);
+        // Lower bound of 5 on battery.
+        assert!((gap(8, 60, true, None).unwrap().as_secs_f64() - 0.9 / 5.0).abs() < 1e-9);
+    }
 }
