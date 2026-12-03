@@ -499,22 +499,24 @@ impl NativeWallpaper {
         }
     }
 
-    /// Windows can address the monitor at `rect` on its own.
-    pub fn knows(&self, rect: RECT) -> bool {
-        self.monitor_id(rect).is_some()
+    /// The id (device path) Windows names the monitor at `rect` with; it stays the same when
+    /// other monitors come or go.
+    pub fn id_of(&self, rect: RECT) -> Option<String> {
+        let id = self.monitor_id(rect)?;
+        Some(String::from_utf16_lossy(&id[..id.len() - 1]))
     }
 
-    pub fn get(&self, rect: RECT) -> Option<String> {
-        let id = self.monitor_id(rect)?;
-        self.get_id(id.as_ptr())
+    /// The picture of the monitor with the id `id`.
+    pub fn get_monitor(&self, id: &str) -> Option<String> {
+        self.get_raw(wide(id).as_ptr())
     }
 
     /// The picture of all monitors (when they show the same).
     pub fn get_all(&self) -> Option<String> {
-        self.get_id(std::ptr::null())
+        self.get_raw(std::ptr::null())
     }
 
-    fn get_id(&self, id: *const u16) -> Option<String> {
+    fn get_raw(&self, id: *const u16) -> Option<String> {
         unsafe {
             let mut p: *mut u16 = std::ptr::null_mut();
             if crate::vcall!(self.dw, 4, fn(*const u16, *mut *mut u16) -> i32, id, &mut p) < 0 || p.is_null() {
@@ -536,6 +538,11 @@ impl NativeWallpaper {
         unsafe { crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, id.as_ptr(), wide(path).as_ptr()) >= 0 }
     }
 
+    /// Show `path` on the monitor with the id `id` (fails when that monitor is not attached).
+    pub fn set_monitor(&self, id: &str, path: &str) -> bool {
+        unsafe { crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, wide(id).as_ptr(), wide(path).as_ptr()) >= 0 }
+    }
+
     /// Show `path` on every monitor.
     pub fn set_all(&self, path: &str) -> bool {
         unsafe { crate::vcall!(self.dw, 3, fn(*const u16, *const u16) -> i32, std::ptr::null(), wide(path).as_ptr()) >= 0 }
@@ -547,8 +554,8 @@ impl NativeWallpaper {
         (unsafe { crate::vcall!(self.dw, 11, fn(*mut u32) -> i32, &mut p) } >= 0).then_some(p)
     }
 
-    pub fn set_position(&self, p: u32) {
-        unsafe { crate::vcall!(self.dw, 10, fn(u32) -> i32, p) };
+    pub fn set_position(&self, p: u32) -> bool {
+        unsafe { crate::vcall!(self.dw, 10, fn(u32) -> i32, p) >= 0 }
     }
 }
 

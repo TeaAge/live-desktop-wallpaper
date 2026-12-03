@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use windmill_core::STYLES;
 
 use crate::desktop::{self, Cover, CoverCheck, Monitor, NativeWallpaper};
+use originals::{Originals, Target};
 use crate::gpu::{write_bmp, Gpu, SwapChain, Texture, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, FMT_BGRA8};
 use crate::i18n::tr;
 use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
@@ -167,11 +168,6 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, _: u32, _: HWND, object: i
 
 static LOG: OnceLock<(PathBuf, Instant)> = OnceLock::new();
 
-/// Line of original-hintergrund.txt with Windows' own fit setting (DWPOS_*).
-const POSITION_KEY: &str = "position|";
-/// Line of original-hintergrund.txt with the picture of all monitors (no monitor ids known).
-const ALL_KEY: &str = "alle|";
-
 pub fn log(msg: &str) {
     let Some((path, start)) = LOG.get() else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -282,6 +278,8 @@ struct Screen {
     playing: bool,
     /// A still image handed to Windows' own wallpaper: no window of ours.
     native: bool,
+    /// Which of Windows' wallpapers that changed (their originals are in the file).
+    native_targets: Vec<Target>,
     /// Slide show of a folder: its items and where we are.
     folder: Vec<String>,
     folder_pos: usize,
@@ -319,6 +317,7 @@ impl Screen {
             redraw: true,
             playing: false,
             native: false,
+            native_targets: Vec::new(),
             folder: Vec::new(),
             folder_pos: 0,
             folder_next: None,
@@ -731,11 +730,20 @@ impl App {
             let (w, h) = self.args.size.unwrap_or((1280, 720));
             vec![RECT { left: 0, top: 0, right: w, bottom: h }]
         };
+        let covers: Vec<Vec<RECT>> = rects
+            .iter()
+            .map(|rect| if self.settings.monitor_mode == 2 && self.wallpaper { monitors.iter().map(|m| m.rect).collect() } else { vec![*rect] })
+            .collect();
+        // Still images handed to Windows on monitors that changed: put Windows' originals back
+        // first (by monitor id, so this works after the change too); they are handed over anew.
+        if self.wallpaper && self.screens.iter().any(|s| s.native) && !self.natives_fit(&rects, &covers) {
+            log("Monitore geändert: Windows-Hintergründe zurückgesetzt");
+            self.restore_all_native();
+        }
         // Keep the scenes of screens that stay (same count): the windmill keeps its state.
         let mut old: Vec<Screen> = std::mem::take(&mut self.screens);
         let keep = old.len() == rects.len();
-        for (i, rect) in rects.iter().enumerate() {
-            let covers = if self.settings.monitor_mode == 2 && self.wallpaper { monitors.iter().map(|m| m.rect).collect() } else { vec![*rect] };
+        for (i, (rect, covers)) in rects.iter().zip(covers).enumerate() {
             let mut s = Screen::new(*rect, covers);
             if keep {
                 let o = &mut old[i];
@@ -743,6 +751,7 @@ impl App {
                 s.value = std::mem::take(&mut o.value);
                 s.title = std::mem::take(&mut o.title);
                 s.native = o.native;
+                s.native_targets = std::mem::take(&mut o.native_targets);
                 s.folder = std::mem::take(&mut o.folder);
                 s.folder_pos = o.folder_pos;
                 s.folder_next = o.folder_next;
@@ -909,7 +918,6 @@ impl App {
         let fade_seconds = self.settings.fade;
         let snap = if fade && fade_seconds > 0.0 { self.snapshot(i) } else { None };
         let was_native = self.screens[i].native;
-        let rect = self.screens[i].rect;
         self.screens[i].scene = None;
         self.screens[i].error = None;
         let (w, h) = self.screens[i].size();
@@ -956,7 +964,7 @@ impl App {
             }
         }
         if was_native {
-            self.restore_native(rect);
+            self.restore_native(i);
             self.screens[i].native = false;
             if self.screens[i].swap.is_none() {
                 if let Err(e) = self.create_window(i) {
@@ -993,107 +1001,205 @@ impl App {
     }
 
     // ---- Windows' own wallpaper for still images ----------------------------------------------
-    // original-hintergrund.txt: "left,top,right,bottom|path" per monitor (or "alle|path"),
-    // "position|n" once.
+    // original-hintergrund.txt keeps what Windows showed before (see `originals`). Windows'
+    // wallpaper is only changed once its original is safely in that file; an original leaves
+    // the file only once it is back.
 
     fn originals_path() -> PathBuf {
         settings::dir().join("original-hintergrund.txt")
     }
 
-    fn set_native(&mut self, i: usize, path: &Path) -> bool {
+    /// The saved originals; None when the file is there but cannot be read (then nothing may
+    /// be written over it).
+    fn load_originals() -> Option<Originals> {
+        match std::fs::read_to_string(Self::originals_path()) {
+            Ok(text) => Some(Originals::parse(&text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Originals::default()),
+            Err(e) => {
+                log(&format!("original-hintergrund.txt nicht lesbar: {e}"));
+                None
+            }
+        }
+    }
+
+    fn store_originals(o: &Originals) -> bool {
+        let file = Self::originals_path();
+        let result = if o.is_empty() {
+            std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+        } else {
+            std::fs::write(&file, o.serialize())
+        };
+        if let Err(e) = &result {
+            log(&format!("original-hintergrund.txt nicht schreibbar: {e}"));
+        }
+        result.is_ok()
+    }
+
+    fn ensure_native(&mut self) -> bool {
         if self.native.is_none() {
             self.native = NativeWallpaper::new();
         }
-        let Some(nw) = &self.native else { return false };
-        let monitors = self.screens[i].monitors.clone();
-        // Some systems give no usable monitor ids: then only "all monitors" can be set, which
-        // is right as long as every monitor shows the same picture anyway.
-        let per_monitor = monitors.iter().all(|m| nw.knows(*m));
-        if !per_monitor && self.settings.monitor_mode == 1 {
-            log(&format!("Monitor {}: Windows nennt keine Monitor-Kennungen, Standbild wird selbst gezeigt", i + 1));
+        self.native.is_some()
+    }
+
+    /// Windows' fit for our settings: DWPOS_FIT or DWPOS_FILL.
+    fn native_position(&self) -> u32 {
+        if self.settings.fit == 1 {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// Which of Windows' wallpapers show a still image on `monitors`: each monitor by its id,
+    /// or all at once where Windows names no ids (only right when all show the same picture).
+    fn native_targets(&mut self, monitors: &[RECT]) -> Option<Vec<Target>> {
+        if !self.ensure_native() {
+            return None;
+        }
+        let nw = self.native.as_ref()?;
+        let ids: Option<Vec<Target>> = monitors.iter().map(|m| nw.id_of(*m).map(Target::Monitor)).collect();
+        match ids {
+            Some(ids) if !ids.is_empty() => Some(ids),
+            _ if self.settings.monitor_mode != 1 => Some(vec![Target::All]),
+            _ => None,
+        }
+    }
+
+    /// The screens handed to Windows would stay the same with the screens at `rects`.
+    fn natives_fit(&mut self, rects: &[RECT], covers: &[Vec<RECT>]) -> bool {
+        if self.screens.len() != rects.len() {
             return false;
         }
-        // Remember what Windows showed before (once, in a file: survives a crash).
-        let file = Self::originals_path();
-        let mut saved = std::fs::read_to_string(&file).unwrap_or_default();
-        if !saved.lines().any(|l| l.starts_with(POSITION_KEY)) {
-            if let Some(p) = nw.position() {
-                saved.push_str(&format!("{POSITION_KEY}{p}\n"));
+        for i in 0..rects.len() {
+            let s = &self.screens[i];
+            if s.rect != rects[i] || s.monitors != covers[i] {
+                return false;
             }
-        }
-        let keys: Vec<(String, Option<RECT>)> = if per_monitor {
-            monitors.iter().map(|m| (format!("{},{},{},{}|", m.left, m.top, m.right, m.bottom), Some(*m))).collect()
-        } else {
-            vec![(ALL_KEY.to_string(), None)]
-        };
-        for (key, m) in &keys {
-            if !saved.lines().any(|l| l.starts_with(key.as_str())) {
-                let orig = match m {
-                    Some(m) => nw.get(*m),
-                    None => nw.get_all(),
-                };
-                if let Some(orig) = orig {
-                    saved.push_str(&format!("{key}{orig}\n"));
+            if s.native {
+                let had = s.native_targets.clone();
+                if self.native_targets(&covers[i]) != Some(had) {
+                    return false;
                 }
             }
         }
-        let _ = std::fs::write(&file, &saved);
-        nw.set_position(if self.settings.fit == 1 { 3 } else { 4 });
+        true
+    }
+
+    /// Hand the still image `path` of screen `i` to Windows. False: Windows' wallpaper is as
+    /// before and our own renderer shows the picture.
+    fn set_native(&mut self, i: usize, path: &Path) -> bool {
+        let monitors = self.screens[i].monitors.clone();
+        let Some(targets) = self.native_targets(&monitors) else {
+            log(&format!("Monitor {}: Windows nennt keine Monitor-Kennungen, Standbild wird selbst gezeigt", i + 1));
+            return false;
+        };
+        let Some(nw) = self.native.as_ref() else { return false };
+        // Remember what Windows showed before (once, in a file: survives a crash). Without it
+        // nothing of Windows' is touched.
+        let Some(mut orig) = Self::load_originals() else { return false };
+        if orig.position.is_none() {
+            orig.position = nw.position();
+            if orig.position.is_none() {
+                log(&format!("Monitor {}: Windows-Anpassung nicht lesbar, Standbild wird selbst gezeigt", i + 1));
+                return false;
+            }
+        }
+        for t in &targets {
+            if orig.has(t) {
+                continue;
+            }
+            let before = match t {
+                Target::All => nw.get_all(),
+                Target::Monitor(id) => nw.get_monitor(id),
+                Target::Legacy(_) => None,
+            };
+            if !before.is_some_and(|p| orig.remember(t.clone(), p)) {
+                log(&format!("Monitor {}: bisheriger Windows-Hintergrund nicht lesbar, Standbild wird selbst gezeigt", i + 1));
+                return false;
+            }
+        }
+        if !Self::store_originals(&orig) {
+            return false;
+        }
+        if !nw.set_position(self.native_position()) {
+            log(&format!("Monitor {}: Windows-Anpassung nicht gesetzt", i + 1));
+        }
         let picture = path.display().to_string();
-        let ok = if per_monitor { monitors.iter().fold(true, |ok, m| nw.set(*m, &picture) && ok) } else { nw.set_all(&picture) };
+        let ok = targets.iter().fold(true, |ok, t| {
+            let set = match t {
+                Target::All => nw.set_all(&picture),
+                Target::Monitor(id) => nw.set_monitor(id, &picture),
+                Target::Legacy(_) => false,
+            };
+            set && ok
+        });
         log(&format!(
             "Monitor {}: Standbild an Windows übergeben{} ({})",
             i + 1,
-            if per_monitor { "" } else { " (für alle Monitore)" },
+            if targets == [Target::All] { " (für alle Monitore)" } else { "" },
             if ok { "ok" } else { "fehlgeschlagen" }
         ));
+        if ok {
+            self.screens[i].native_targets = targets;
+        } else {
+            // Partly done: put back what this changed, our own renderer takes over.
+            let last = self.screens.iter().enumerate().all(|(j, s)| j == i || !s.native);
+            self.restore_originals(|t| targets.contains(t), last);
+        }
         ok
     }
 
-    /// Put Windows' previous wallpaper back on the monitors of `rect`.
-    fn restore_native(&mut self, rect: RECT) {
-        let file = Self::originals_path();
-        let Ok(saved) = std::fs::read_to_string(&file) else { return };
-        if self.native.is_none() {
-            self.native = NativeWallpaper::new();
-        }
-        let Some(nw) = &self.native else { return };
-        let mut rest = String::new();
-        let mut position = None;
-        for line in saved.lines() {
-            if let Some(p) = line.strip_prefix(POSITION_KEY) {
-                position = p.trim().parse::<u32>().ok();
-                continue;
-            }
-            if let Some(p) = line.strip_prefix(ALL_KEY) {
-                nw.set_all(p);
-                continue;
-            }
-            let Some((key, path)) = line.split_once('|') else { continue };
-            let v: Vec<i32> = key.split(',').filter_map(|x| x.parse().ok()).collect();
-            if v.len() == 4 {
-                let m = RECT { left: v[0], top: v[1], right: v[2], bottom: v[3] };
-                let inside = m.left >= rect.left && m.top >= rect.top && m.right <= rect.right && m.bottom <= rect.bottom;
-                if inside {
-                    nw.set(m, path);
-                    continue;
-                }
-            }
-            rest.push_str(line);
-            rest.push('\n');
-        }
-        if rest.is_empty() {
-            // Every monitor has its own picture back: now the fit too (it is shared).
-            if let Some(p) = position {
-                nw.set_position(p);
-            }
-            let _ = std::fs::remove_file(&file);
+    /// Put Windows' previous wallpaper back on the monitors of screen `i`; when no other
+    /// screen is handed to Windows, everything still saved and the fit too.
+    fn restore_native(&mut self, i: usize) {
+        let targets = std::mem::take(&mut self.screens[i].native_targets);
+        let last = self.screens.iter().enumerate().all(|(j, s)| j == i || !s.native);
+        if last {
+            self.restore_originals(|_| true, true);
         } else {
-            if let Some(p) = position {
-                rest.push_str(&format!("{POSITION_KEY}{p}\n"));
-            }
-            let _ = std::fs::write(&file, rest);
+            self.restore_originals(|t| targets.contains(t), false);
         }
+    }
+
+    /// Put back everything saved (monitor changes, exit); no screen is handed to Windows after.
+    fn restore_all_native(&mut self) {
+        self.restore_originals(|_| true, true);
+        for s in &mut self.screens {
+            if s.native {
+                s.native = false;
+                s.native_targets.clear();
+                // Shown anew by the next attach.
+                s.value.clear();
+            }
+        }
+    }
+
+    /// Put back the saved originals `pick` chooses (and the fit with `position`). Only what
+    /// Windows took leaves the file; the rest is tried again later (at the latest on exit).
+    fn restore_originals(&mut self, pick: impl Fn(&Target) -> bool, position: bool) {
+        let Some(mut orig) = Self::load_originals() else { return };
+        if orig.is_empty() {
+            return;
+        }
+        if !self.ensure_native() {
+            log("Windows-Hintergrund nicht erreichbar, Wiederherstellen später");
+            return;
+        }
+        let Some(nw) = self.native.as_ref() else { return };
+        let failed = orig.restore(pick, |t, p| match t {
+            Target::All => nw.set_all(p),
+            Target::Monitor(id) => nw.set_monitor(id, p),
+            Target::Legacy([left, top, right, bottom]) => nw.set(RECT { left: *left, top: *top, right: *right, bottom: *bottom }, p),
+        });
+        if failed > 0 {
+            log(&format!("{failed} Windows-Hintergrund/-gründe nicht zurückgesetzt, später erneut"));
+        }
+        // The fit is shared by all monitors: back once nothing of ours is shown.
+        if position && !orig.restore_position(|p| nw.set_position(p)) {
+            log("Windows-Anpassung nicht zurückgesetzt, später erneut");
+        }
+        Self::store_originals(&orig);
     }
 
     // ---- device loss, display changes ---------------------------------------------------------
@@ -1574,6 +1680,17 @@ impl App {
                 sc.settings_changed(&old, &new);
             }
             s.redraw = true;
+        }
+        if new.fit != old.fit && self.screens.iter().any(|s| s.native) {
+            // Still images shown by Windows: its fit is one setting for all monitors. Its
+            // original stays saved (set_native saved it) for the restore.
+            let saved = Self::load_originals().is_some_and(|o| o.position.is_some());
+            if saved && self.ensure_native() {
+                let p = self.native_position();
+                if !self.native.as_ref().is_some_and(|nw| nw.set_position(p)) {
+                    log("Windows-Anpassung nicht gesetzt");
+                }
+            }
         }
         if new.sound != old.sound {
             self.apply_sound_setting();
@@ -2468,16 +2585,15 @@ impl App {
         self.loopback = None;
         self.sound = None;
         let parents: Vec<HWND> = self.screens.iter().map(|s| s.parent).collect();
-        let natives: Vec<RECT> = self.screens.iter().filter(|s| s.native).map(|s| s.rect).collect();
         self.pacer = None;
         self.detach_windows();
         for s in &mut self.screens {
             s.scene = None;
         }
         if self.wallpaper {
-            for r in natives {
-                self.restore_native(r);
-            }
+            // Every original still saved, also of screens no longer handed over and of monitors
+            // that changed; what fails stays in the file for the next exit.
+            self.restore_all_native();
             for p in parents {
                 desktop::restore_wallpaper(p);
             }
@@ -2575,4 +2691,207 @@ fn playlist_start(s: &Settings) -> (usize, bool) {
     let fits = s.monitor_mode != 1
         || (1..=s.monitor_wallpapers.len()).all(|i| s.wallpaper_for(i) == s.playlist[(pos + i) % n]);
     (pos, !fits)
+}
+
+/// What Windows showed before still images were handed to it, as kept in
+/// original-hintergrund.txt (survives a crash). Pure bookkeeping, no Windows calls: an entry
+/// leaves only once putting it back worked, so a failed restore is tried again later.
+mod originals {
+    /// Line with Windows' own fit setting (DWPOS_*), shared by all monitors.
+    const POSITION_KEY: &str = "position|";
+    /// Line with the picture of all monitors (no monitor ids known).
+    const ALL_KEY: &str = "alle|";
+    /// Line "monitor|<IDesktopWallpaper monitor id>|<picture>".
+    const MONITOR_KEY: &str = "monitor|";
+
+    /// Which of Windows' wallpapers an entry belongs to.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Target {
+        /// All monitors at once.
+        All,
+        /// One monitor, by the device path IDesktopWallpaper names it with: stays the same
+        /// when monitors are added, removed or rearranged.
+        Monitor(String),
+        /// Written by older versions: a monitor by its rectangle (left, top, right, bottom).
+        Legacy([i32; 4]),
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Originals {
+        pub position: Option<u32>,
+        entries: Vec<(Target, String)>,
+    }
+
+    impl Originals {
+        pub fn parse(text: &str) -> Self {
+            let mut o = Originals::default();
+            for line in text.lines() {
+                if let Some(p) = line.strip_prefix(POSITION_KEY) {
+                    if let Ok(p) = p.trim().parse() {
+                        o.position.get_or_insert(p);
+                    }
+                } else if let Some(p) = line.strip_prefix(ALL_KEY) {
+                    o.remember(Target::All, p.to_string());
+                } else if let Some(rest) = line.strip_prefix(MONITOR_KEY) {
+                    if let Some((id, p)) = rest.split_once('|') {
+                        o.remember(Target::Monitor(id.to_string()), p.to_string());
+                    }
+                } else if let Some((key, p)) = line.split_once('|') {
+                    let v: Vec<i32> = key.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if let [l, t, r, b] = v[..] {
+                        o.remember(Target::Legacy([l, t, r, b]), p.to_string());
+                    }
+                }
+            }
+            o
+        }
+
+        pub fn serialize(&self) -> String {
+            let mut s = String::new();
+            if let Some(p) = self.position {
+                s.push_str(&format!("{POSITION_KEY}{p}\n"));
+            }
+            for (t, p) in &self.entries {
+                match t {
+                    Target::All => s.push_str(&format!("{ALL_KEY}{p}\n")),
+                    Target::Monitor(id) => s.push_str(&format!("{MONITOR_KEY}{id}|{p}\n")),
+                    Target::Legacy([l, t, r, b]) => s.push_str(&format!("{l},{t},{r},{b}|{p}\n")),
+                }
+            }
+            s
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.position.is_none() && self.entries.is_empty()
+        }
+
+        pub fn has(&self, t: &Target) -> bool {
+            self.entries.iter().any(|(e, _)| e == t)
+        }
+
+        /// Keep `picture` as the original of `t`, unless one is kept already (that one is older,
+        /// so it is the real original). False when it cannot be written down safely.
+        pub fn remember(&mut self, t: Target, picture: String) -> bool {
+            if self.has(&t) {
+                return true;
+            }
+            let bad = |s: &str| s.contains('\n') || s.contains('\r');
+            if bad(&picture) || matches!(&t, Target::Monitor(id) if id.is_empty() || id.contains('|') || bad(id)) {
+                return false;
+            }
+            self.entries.push((t, picture));
+            true
+        }
+
+        /// Put back the entries `pick` chooses with `put`; an entry leaves only when `put`
+        /// worked. Returns how many failed.
+        pub fn restore(&mut self, pick: impl Fn(&Target) -> bool, mut put: impl FnMut(&Target, &str) -> bool) -> usize {
+            let mut failed = 0;
+            self.entries.retain(|(t, p)| {
+                if !pick(t) {
+                    return true;
+                }
+                let ok = put(t, p);
+                failed += usize::from(!ok);
+                !ok
+            });
+            failed
+        }
+
+        /// Put the fit setting back; it leaves only when `put` worked.
+        pub fn restore_position(&mut self, put: impl FnOnce(u32) -> bool) -> bool {
+            match self.position {
+                Some(p) if put(p) => {
+                    self.position = None;
+                    true
+                }
+                Some(_) => false,
+                None => true,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn id(s: &str) -> Target {
+            Target::Monitor(s.into())
+        }
+
+        #[test]
+        fn round_trip() {
+            let mut o = Originals { position: Some(10), ..Default::default() };
+            assert!(o.remember(id(r"\\?\DISPLAY#GSM5B09#5&1&UID4352#{e6f07b5f}"), r"C:\Bilder\a b.jpg".into()));
+            assert!(o.remember(Target::All, String::new()));
+            assert!(o.remember(Target::Legacy([0, 0, 1920, 1080]), r"C:\x.png".into()));
+            assert_eq!(Originals::parse(&o.serialize()), o);
+        }
+
+        #[test]
+        fn reads_the_old_format() {
+            let o = Originals::parse("position|4\n0,0,1920,1080|C:\\a.jpg\n-1920,0,0,1080|C:\\b.jpg\nalle|C:\\c.jpg\nmüll\n");
+            assert_eq!(o.position, Some(4));
+            assert!(o.has(&Target::Legacy([0, 0, 1920, 1080])));
+            assert!(o.has(&Target::Legacy([-1920, 0, 0, 1080])));
+            assert!(o.has(&Target::All));
+        }
+
+        #[test]
+        fn first_original_wins() {
+            let mut o = Originals::default();
+            assert!(o.remember(id("A"), "orig.jpg".into()));
+            // Our own picture, read back later (e.g. after a crash), must not replace it.
+            assert!(o.remember(id("A"), "ours.jpg".into()));
+            let mut put = Vec::new();
+            o.restore(|_| true, |t, p| {
+                put.push((t.clone(), p.to_string()));
+                true
+            });
+            assert_eq!(put, vec![(id("A"), "orig.jpg".to_string())]);
+        }
+
+        #[test]
+        fn refuses_what_cannot_be_written() {
+            let mut o = Originals::default();
+            assert!(!o.remember(id("a|b"), "x".into()));
+            assert!(!o.remember(id(""), "x".into()));
+            assert!(!o.remember(id("A"), "x\ny".into()));
+            assert!(o.is_empty());
+        }
+
+        #[test]
+        fn failed_restores_stay() {
+            let mut o = Originals { position: Some(3), ..Default::default() };
+            o.remember(id("laptop"), "l.jpg".into());
+            o.remember(id("dock"), "d.jpg".into());
+            // The docked monitor is gone: Windows refuses it.
+            let failed = o.restore(|_| true, |t, _| *t != id("dock"));
+            assert_eq!(failed, 1);
+            assert!(!o.has(&id("laptop")));
+            assert!(o.has(&id("dock")));
+            assert!(!o.restore_position(|_| false));
+            assert_eq!(o.position, Some(3));
+            // Back at the dock: now it works and everything is gone.
+            assert_eq!(o.restore(|_| true, |_, _| true), 0);
+            assert!(o.restore_position(|p| p == 3));
+            assert!(o.is_empty());
+            assert_eq!(o.serialize(), "");
+        }
+
+        #[test]
+        fn restores_only_the_picked() {
+            let mut o = Originals::default();
+            o.remember(id("A"), "a".into());
+            o.remember(id("B"), "b".into());
+            let mine = [id("B")];
+            let mut seen = Vec::new();
+            assert_eq!(o.restore(|t| mine.contains(t), |t, _| {
+                seen.push(t.clone());
+                true
+            }), 0);
+            assert_eq!(seen, vec![id("B")]);
+            assert!(o.has(&id("A")) && !o.has(&id("B")));
+        }
+    }
 }
