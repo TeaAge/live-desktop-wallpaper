@@ -36,6 +36,19 @@ pub fn project(pl: &Placement, r: &M3, p: V3) -> (V2, f32) {
     (v2(pl.pos.x + q.x * pl.scale, pl.pos.y - q.y * pl.scale), q.z)
 }
 
+/// The point of the cat frame that projects to the screen point `p` at view depth `depth`
+/// (cm, towards the viewer).
+pub fn unproject(pl: &Placement, r: &M3, p: V2, depth: f32) -> V3 {
+    let q = v3((p.x - pl.pos.x) / pl.scale, -(p.y - pl.pos.y) / pl.scale, depth) - PIVOT;
+    // Inverse rotation: the transpose.
+    r.r[0] * q.x + r.r[1] * q.y + r.r[2] * q.z + PIVOT
+}
+
+/// Direction to the viewer in the cat frame.
+pub fn camera_dir(r: &M3) -> V3 {
+    r.r[2]
+}
+
 /// Head geometry in head coordinates (cm, x forward, y up, z right).
 mod face {
     use crate::math::*;

@@ -1,0 +1,894 @@
+//! The whole cat: give it the desktop, the person's input and the time; get back pictures,
+//! sounds and how often she wants to be drawn.
+
+use crate::anim::{Animator, Drive, EarMode};
+use crate::body::{Body, Motion};
+use crate::brain::{Act, Brain, Ctx, Kind, Out, Part, Senses, Startle, User};
+use crate::coat::COATS;
+use crate::math::*;
+use crate::model::{self, camera_dir, project, unproject, view_rot, Placement};
+use crate::mood::{Mood, Needs, Personality, Sensitivity, Stage};
+use crate::nav::Graph;
+use crate::play::{Eat, Held, Petted, Play};
+use crate::raster::{Image, Raster};
+use crate::rig::{Anatomy, Pose, Skeleton};
+use crate::rng::Rng;
+use crate::toys::{Toy, ToyKind};
+use crate::voice::{synth, Purr};
+use crate::world::{Desk, World};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// Size factor (1 = normal).
+    pub size: f32,
+    pub coat: usize,
+    /// Her individual seed: personality, markings, proportions.
+    pub seed: u64,
+    pub sensitivity: Sensitivity,
+    /// Sounds outside play (off by default: she stays in the background).
+    pub sounds: bool,
+    /// Sounds while playing.
+    pub play_sounds: bool,
+    /// 0 low, 1 medium, 2 high.
+    pub quality: u8,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { size: 1.0, coat: 0, seed: 1, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1 }
+    }
+}
+
+/// What the person does, sampled every frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Input {
+    /// Unix seconds.
+    pub now: f64,
+    /// Local hour of the day (0..24) and local day number.
+    pub hour: f32,
+    pub day: i64,
+    pub cursor: V2,
+    /// Left mouse button held (anywhere).
+    pub button: bool,
+    /// Seconds since the last keyboard or mouse input.
+    pub idle: f32,
+    /// Seconds since the last key press.
+    pub keys: f32,
+    /// A full-screen program (game, video) is in front.
+    pub fullscreen: bool,
+    /// Locked, screen off, or a remote session.
+    pub away: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// The pointer pressed / released on the cat.
+    Press(V2),
+    Release(V2),
+    /// The pointer pressed / released on a toy (the ball).
+    ToyPress(u32),
+    ToyRelease(u32),
+    Play(ToyKind),
+    StopPlay,
+    Treat,
+    Call,
+    /// Send her to sleep out of sight (hotkey), or bring her back.
+    Hide,
+    Show,
+}
+
+/// What became of an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Ok,
+    /// No more treats today.
+    NoTreats,
+    /// She ignores it (offended).
+    Ignored,
+}
+
+pub struct Cat {
+    pub settings: Settings,
+    an: Anatomy,
+    world: World,
+    graph: Graph,
+    pub body: Body,
+    anim: Animator,
+    brain: Brain,
+    rng: Rng,
+    pub mood: Mood,
+    pub needs: Needs,
+    pub me: Personality,
+    pub toys: Vec<Toy>,
+    next_toy: u32,
+    play_toy: Option<u32>,
+    // Perception state.
+    last_cursor: V2,
+    cursor_speed: f32,
+    cursor_still: f32,
+    last_click: f64,
+    button_was: bool,
+    stroke: f32,
+    over: Option<Part>,
+    press: Option<(V2, f64)>,
+    dragging: bool,
+    grabbed_toy: Option<u32>,
+    news: Option<(u64, V2, f32)>,
+    avoid_cd: f32,
+    // Presence.
+    pub hidden: bool,
+    fade: f32,
+    paused: bool,
+    // Sound.
+    purr: Purr,
+    purr_level: f32,
+    calls: Vec<(Vec<f32>, usize)>,
+    last_call: f64,
+    // Drawing.
+    raster: Raster,
+    img: Image,
+    img_at: (i32, i32),
+    pl: Placement,
+    sk: Skeleton,
+    pose: Pose,
+    lively: f32,
+    inviting: bool,
+    time: f64,
+    asleep: bool,
+}
+
+impl Cat {
+    /// A new cat on `desk`, with remembered feelings from `memory` (the saved text).
+    pub fn new(settings: Settings, desk: &Desk, memory: Option<&str>, now: f64) -> Cat {
+        let mut rng = Rng::new(settings.seed ^ (now as u64).wrapping_mul(0x9E37));
+        let me = Personality::roll(settings.seed);
+        let (mut mood, needs) = match memory {
+            Some(t) => Mood::load(t),
+            None => (Mood::default(), Needs::default()),
+        };
+        mood.arrive(now);
+        let world = World::build(desk, headroom(&settings));
+        let graph = Graph::build(&world, Default::default());
+        // Start on the floor of the first monitor, towards the right.
+        let start = world
+            .desk
+            .monitors
+            .first()
+            .map(|m| v2(m.rect.l + m.rect.w() * rng.range(0.55, 0.85), m.work.b))
+            .unwrap_or(v2(400.0, 400.0));
+        let scale = world.scale_at(start);
+        let mut body = Body::new(start, scale);
+        body.surface = world.platform_at(start).map(|i| world.platforms[i].surface);
+        let an = anatomy(settings.seed);
+        let pose = Pose::sit();
+        let anim = Animator::new(pose, settings.seed as u32);
+        let brain = Brain::new(&mut rng);
+        let pl = body.placement(&world);
+        let sk = Skeleton::build(&pose, &an);
+        Cat {
+            purr: Purr::new(settings.seed as u32),
+            settings,
+            an,
+            world,
+            graph,
+            body,
+            anim,
+            brain,
+            rng,
+            mood,
+            needs,
+            me,
+            toys: Vec::new(),
+            next_toy: 1,
+            play_toy: None,
+            last_cursor: v2(0.0, 0.0),
+            cursor_speed: 0.0,
+            cursor_still: 0.0,
+            last_click: 0.0,
+            button_was: false,
+            stroke: 0.0,
+            over: None,
+            press: None,
+            dragging: false,
+            grabbed_toy: None,
+            news: None,
+            avoid_cd: 0.0,
+            hidden: false,
+            fade: 0.0,
+            paused: false,
+            purr_level: 0.0,
+            calls: Vec::new(),
+            last_call: 0.0,
+            raster: Raster::default(),
+            img: Image::default(),
+            img_at: (0, 0),
+            pl,
+            sk,
+            pose,
+            lively: 0.0,
+            inviting: false,
+            time: now,
+            asleep: false,
+        }
+    }
+
+    /// The saved memory (feelings, needs, stats).
+    pub fn memory(&self) -> String {
+        let mut m = self.mood.clone();
+        m.last_seen = self.time;
+        m.save(&self.needs)
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn activity(&self) -> Kind {
+        self.brain.act.kind()
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.mood.stage(self.settings.sensitivity)
+    }
+
+    pub fn playing(&self) -> bool {
+        self.play_toy.is_some()
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
+    /// The desktop changed (windows moved, opened, closed; monitors).
+    pub fn set_desk(&mut self, desk: &Desk) {
+        if *desk == self.world.desk {
+            return;
+        }
+        let new = World::build(desk, headroom(&self.settings));
+        // A window that is new, or moved a lot: something to look at.
+        for w in &desk.windows {
+            match self.world.desk.windows.iter().find(|o| o.id == w.id) {
+                None => self.news = Some((w.id, v2(w.rect.center().x, w.rect.t), 12.0)),
+                Some(o) if (o.rect.center() - w.rect.center()).len() > 200.0 => self.news = Some((w.id, v2(w.rect.center().x, w.rect.t), 8.0)),
+                _ => {}
+            }
+        }
+        self.body.rehome(&self.world, &new);
+        self.graph = Graph::build(&new, Default::default());
+        self.world = new;
+    }
+
+    pub fn event(&mut self, e: Event, input: &Input) -> Reply {
+        match e {
+            Event::Press(p) => {
+                self.press = Some((p, input.now));
+                Reply::Ok
+            }
+            Event::Release(_) => {
+                let was_drag = self.dragging;
+                self.dragging = false;
+                if was_drag {
+                    self.body.release();
+                    return Reply::Ok;
+                }
+                if self.press.take().is_some() {
+                    return self.clicked(input);
+                }
+                Reply::Ok
+            }
+            Event::ToyPress(id) => {
+                if let Some(t) = self.toys.iter_mut().find(|t| t.id == id) {
+                    t.grab();
+                    self.grabbed_toy = Some(id);
+                }
+                Reply::Ok
+            }
+            Event::ToyRelease(id) => {
+                let s = self.body.scale.x;
+                if let Some(t) = self.toys.iter_mut().find(|t| t.id == id) {
+                    t.throw(s);
+                }
+                self.grabbed_toy = None;
+                Reply::Ok
+            }
+            Event::Play(kind) => self.start_play(kind, input),
+            Event::StopPlay => {
+                self.end_play();
+                Reply::Ok
+            }
+            Event::Treat => {
+                if !self.mood.treat(input.day) {
+                    return Reply::NoTreats;
+                }
+                let s = self.body.scale.x;
+                // Dropped from the pointer, or next to her if the pointer is far off.
+                let mut at = input.cursor;
+                if self.world.platform_below(at, 1e6).is_none() || (at - self.body.pos).len() > 900.0 * s / 2.4 {
+                    at = self.body.pos + v2(self.body.dir * 40.0 * s, -60.0 * s);
+                }
+                let id = self.spawn(ToyKind::Treat, at);
+                self.end_play();
+                self.set_act(Box::new(Eat::new(id)), input.now);
+                Reply::Ok
+            }
+            Event::Call => {
+                if self.hidden {
+                    self.hidden = false;
+                    self.mood.welcome = true;
+                    return Reply::Ok;
+                }
+                if self.stage() >= Stage::Offended && self.mood.cold_shoulder > 0 {
+                    self.mood.cold_shoulder -= 1;
+                    return Reply::Ignored;
+                }
+                // Come over (the brain plans the way).
+                self.mood.welcome = true;
+                self.brain.want = Some(Kind::Greet);
+                Reply::Ok
+            }
+            Event::Hide => {
+                self.end_play();
+                self.hidden = true;
+                Reply::Ok
+            }
+            Event::Show => {
+                self.hidden = false;
+                Reply::Ok
+            }
+        }
+    }
+
+    fn clicked(&mut self, input: &Input) -> Reply {
+        if self.playing() {
+            return Reply::Ok;
+        }
+        if self.inviting {
+            self.mood.invite_accepted();
+        }
+        if self.asleep && self.needs.energy < 0.3 {
+            // Too sleepy: an ear flick, a look, back to sleep.
+            self.anim.slow_blink();
+            return Reply::Ok;
+        }
+        let fav = self.mood.favourite();
+        let kind = if self.rng.chance(0.55) { [ToyKind::Feather, ToyKind::Laser, ToyKind::Ball][fav] } else { ToyKind::Feather };
+        self.start_play(kind, input)
+    }
+
+    fn start_play(&mut self, kind: ToyKind, input: &Input) -> Reply {
+        if kind == ToyKind::Treat {
+            return self.event(Event::Treat, input);
+        }
+        self.end_play();
+        self.hidden = false;
+        let s = self.body.scale.x;
+        let at = match kind {
+            ToyKind::Ball => {
+                // Drops near her (from the pointer if it is close).
+                if (input.cursor - self.body.pos).len() < 500.0 * s / 2.4 {
+                    input.cursor
+                } else {
+                    self.body.pos + v2(self.body.dir * 50.0 * s, -80.0 * s)
+                }
+            }
+            _ => input.cursor,
+        };
+        let id = self.spawn(kind, at);
+        self.play_toy = Some(id);
+        if self.inviting {
+            self.inviting = false;
+        }
+        self.set_act(Box::new(Play::new(id, kind)), input.now);
+        Reply::Ok
+    }
+
+    fn end_play(&mut self) {
+        if let Some(id) = self.play_toy.take() {
+            for t in self.toys.iter_mut() {
+                if t.id == id {
+                    t.alive = false;
+                }
+            }
+        }
+    }
+
+    fn spawn(&mut self, kind: ToyKind, at: V2) -> u32 {
+        let id = self.next_toy;
+        self.next_toy += 1;
+        self.toys.push(Toy::new(id, kind, at));
+        id
+    }
+
+    fn set_act(&mut self, a: Box<dyn Act>, now: f64) {
+        self.brain.set(a, now);
+    }
+
+    /// Advance the simulation by `dt` seconds.
+    pub fn update(&mut self, dt: f32, input: &Input) {
+        let dt = dt.clamp(0.0, 0.25);
+        self.time = input.now;
+        // Not visible: nothing to draw, she just sleeps (and time is counted as sleep).
+        let invisible = input.fullscreen || input.away || self.hidden;
+        self.fade = approach(self.fade, if invisible { 0.0 } else { 1.0 }, dt * 2.5);
+        if invisible && self.fade <= 0.0 {
+            self.paused = true;
+            self.needs.tick(dt, &self.me, true, 0.0, input.hour);
+            self.purr_level = 0.0;
+            if self.playing() {
+                self.end_play();
+            }
+            return;
+        }
+        if self.paused {
+            self.paused = false;
+            self.anim.snap(&self.anim.pose.clone());
+        }
+        let s = self.body.scale.x;
+
+        // ---- perception ----------------------------------------------------------------------
+        let moved = (input.cursor - self.last_cursor).len();
+        let inst = moved / dt.max(1e-3) / s;
+        self.cursor_speed += (inst - self.cursor_speed) * (1.0 - (-dt * 8.0).exp());
+        self.cursor_still = if moved > 0.5 { 0.0 } else { self.cursor_still + dt };
+        self.last_cursor = input.cursor;
+        if input.button && !self.button_was && self.press.is_none() && self.grabbed_toy.is_none() {
+            self.last_click = input.now;
+            // A click somewhere else ends play (unless it's on the toy).
+            if self.playing() && !self.hit(input.cursor) {
+                self.end_play();
+            }
+        }
+        self.button_was = input.button;
+        let typing = input.keys < 2.0;
+        if typing && self.playing() {
+            self.end_play();
+        }
+        let user = if input.idle > 300.0 {
+            User::Away
+        } else if typing || input.now - self.last_click < 2.5 {
+            User::Working
+        } else {
+            User::Pause
+        };
+        self.over = if self.hit(input.cursor) { Some(self.part_at(input.cursor)) } else { None };
+        let gentle = self.over.is_some() && self.cursor_speed > 3.0 && self.cursor_speed < 160.0 && !input.button && !self.playing();
+        self.stroke = if gentle { (self.stroke + dt * 2.2).min(1.0) } else { (self.stroke - dt * 1.2).max(0.0) };
+        // Press and drag: pick her up.
+        if let Some((p, _)) = self.press {
+            if input.button && (input.cursor - p).len() > 8.0 && !self.dragging {
+                self.dragging = true;
+                self.end_play();
+                self.body.grab(input.cursor);
+                self.set_act(Box::new(Held::new()), input.now);
+            }
+            if !input.button && !self.dragging {
+                self.press = None;
+            }
+        }
+        if self.dragging {
+            self.body.hold_at(input.cursor);
+        }
+        if let Some(n) = self.news.as_mut() {
+            n.2 -= dt;
+            if n.2 <= 0.0 {
+                self.news = None;
+            }
+        }
+        if user != User::Away {
+            self.mood.present(dt, self.settings.sensitivity);
+        }
+
+        // ---- interruptions ---------------------------------------------------------------------
+        let kind = self.brain.act.kind();
+        if self.body.fell {
+            self.body.fell = false;
+            let a = Box::new(Startle::new(&mut self.rng));
+            self.set_act(a, input.now);
+        }
+        let kind_now = self.brain.act.kind();
+        if self.stroke > 0.35 && !matches!(kind_now, Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::Startle) && self.body.on_ground() {
+            if self.inviting {
+                self.mood.invite_accepted();
+                self.inviting = false;
+            }
+            let asleep = self.asleep;
+            let mut ctx_rng = Rng::new(self.rng.u32() as u64);
+            let _ = &mut ctx_rng;
+            let p = {
+                let mut out = Out::default();
+                let senses = self.senses(input, user);
+                let mut last_call = self.last_call;
+                let mut c = Ctx {
+                    dt,
+                    w: &self.world,
+                    g: &self.graph,
+                    body: &mut self.body,
+                    anim: &mut self.anim,
+                    d: Drive::new(Pose::sit()),
+                    rng: &mut self.rng,
+                    mood: &mut self.mood,
+                    needs: &mut self.needs,
+                    me: &self.me,
+                    s: &senses,
+                    toys: &mut self.toys,
+                    out: &mut out,
+                    sens: self.settings.sensitivity,
+                    chatty: self.settings.sounds,
+                    play_sounds: self.settings.play_sounds,
+                    size: self.settings.size,
+                    last_call: &mut last_call,
+                };
+                Petted::new(&mut c, asleep)
+            };
+            self.set_act(Box::new(p), input.now);
+        }
+        // Out of the way while someone works close by.
+        self.avoid_cd -= dt;
+        if user == User::Working && self.avoid_cd <= 0.0 && self.brain.act.calm() && self.body.on_ground() && !self.body.busy_moving() && !self.asleep {
+            let near = (input.cursor - self.body.pos).len() / s < 35.0;
+            let on_busy = self.body.platform(&self.world).is_some_and(|i| self.world.platforms[i].busy);
+            if near || on_busy {
+                self.avoid_cd = 20.0;
+                self.set_act(Box::new(crate::brain::Avoid::new()), input.now);
+            }
+        }
+        let _ = kind;
+
+        // ---- think and move ---------------------------------------------------------------------
+        let senses = self.senses(input, user);
+        let mut out = Out::default();
+        let mut last_call = self.last_call;
+        let ov;
+        {
+            let mut c = Ctx {
+                dt,
+                w: &self.world,
+                g: &self.graph,
+                body: &mut self.body,
+                anim: &mut self.anim,
+                d: Drive::new(Pose::sit()),
+                rng: &mut self.rng,
+                mood: &mut self.mood,
+                needs: &mut self.needs,
+                me: &self.me,
+                s: &senses,
+                toys: &mut self.toys,
+                out: &mut out,
+                sens: self.settings.sensitivity,
+                chatty: self.settings.sounds,
+                play_sounds: self.settings.play_sounds,
+                size: self.settings.size,
+                last_call: &mut last_call,
+            };
+            self.brain.update(&mut c);
+            let mut d = c.d;
+            ov = self.body.update(dt, &self.world, &mut self.rng);
+            if let Some(p) = ov.pose {
+                d.pose = p;
+                d.speed = if matches!(self.body.motion, Motion::Climb { .. }) { self.body.speed } else { 0.0 };
+                d.gait = self.body.gait;
+            }
+            if let Some(st) = ov.settle {
+                d.settle = st;
+            }
+            if ov.startled {
+                d.ears = EarMode::Flat;
+                d.arousal = 1.0;
+            }
+            if self.body.held() {
+                d.speed = 0.0;
+            }
+            self.asleep = self.brain.act.asleep();
+            self.pose = self.anim.update(dt, &d);
+        }
+        self.last_call = last_call;
+        if out.play_over {
+            self.end_play();
+        }
+        self.inviting = out.inviting;
+        self.lively = out.lively.max(if self.body.busy_moving() { 0.6 } else { 0.0 });
+        self.purr_level = out.purr;
+        for call in out.calls {
+            let samples = synth(call, &mut self.rng, self.settings.size);
+            self.calls.push((samples, 0));
+        }
+        let active = if self.playing() || self.body.gait == crate::anim::Gait::Run && self.body.busy_moving() { 1.0 } else { 0.0 };
+        self.needs.tick(dt, &self.me, self.asleep, active, input.hour);
+
+        // ---- toys ------------------------------------------------------------------------------
+        let mouth = self.mouth();
+        for t in self.toys.iter_mut() {
+            if t.in_mouth {
+                t.pos = mouth;
+            }
+            t.update(dt, &self.world, input.cursor, s);
+        }
+        // Treats and balls nobody plays with fade away eventually.
+        self.toys.retain(|t| t.alive && !(t.kind == ToyKind::Ball && t.idle > 120.0 && !t.grabbed));
+        if let Some(id) = self.play_toy {
+            if !self.toys.iter().any(|t| t.id == id) {
+                self.play_toy = None;
+            }
+        }
+
+        // ---- the picture's geometry ------------------------------------------------------------
+        self.pl = self.body.placement(&self.world);
+        self.sk = Skeleton::build(&self.pose, &self.an);
+    }
+
+    fn senses(&self, input: &Input, user: User) -> Senses {
+        let s = self.body.scale.x;
+        let r = view_rot(&self.pl);
+        let cursor_cat = unproject(&self.pl, &r, input.cursor, 25.0);
+        Senses {
+            now: input.now,
+            hour: input.hour,
+            day: input.day,
+            cursor: input.cursor,
+            cursor_cat,
+            cursor_dist: (input.cursor - (self.body.pos - v2(0.0, 15.0 * s))).len() / s,
+            cursor_speed: self.cursor_speed,
+            cursor_still: self.cursor_still,
+            user,
+            typing: input.keys < 2.0,
+            idle: input.idle,
+            over: self.over,
+            stroke: self.stroke,
+            camera: camera_dir(&r),
+            head: self.sk.head,
+            news: self.news.map(|n| (n.0, n.1)),
+        }
+    }
+
+    /// Mouth position on the screen (for carrying the ball).
+    fn mouth(&self) -> V2 {
+        let r = view_rot(&self.pl);
+        let p = self.sk.head + self.sk.head_rot.apply(v3(4.2, -2.4, 0.0) * self.sk.head_scale);
+        project(&self.pl, &r, p).0
+    }
+
+    /// Which part of her is at screen point `p`.
+    fn part_at(&self, p: V2) -> Part {
+        let r = view_rot(&self.pl);
+        let pj = |q: V3| project(&self.pl, &r, q).0;
+        let s = self.pl.scale;
+        let mut best = (f32::MAX, Part::Back);
+        let mut consider = |d: f32, part: Part| {
+            if d < best.0 {
+                best = (d, part);
+            }
+        };
+        consider((pj(self.sk.head) - p).len() / (5.0 * s), Part::Head);
+        for t in self.sk.tail.iter().skip(2) {
+            consider((pj(*t) - p).len() / (2.5 * s), Part::Tail);
+        }
+        for leg in self.sk.legs.iter() {
+            for j in leg.iter().skip(1) {
+                consider((pj(*j) - p).len() / (2.6 * s), Part::Legs);
+            }
+        }
+        let up = {
+            let a = pj(self.sk.body[2].0);
+            let b = pj(self.sk.body[2].0 + self.sk.up * 5.0);
+            (b - a).norm()
+        };
+        for (i, (c, rad)) in self.sk.body.iter().enumerate() {
+            let cp = pj(*c);
+            let d = (cp - p).len() / (rad * s);
+            let dorsal = (p - cp).dot(up) > -rad * s * 0.15;
+            let part = if !dorsal { Part::Belly } else if i == 0 { Part::Rump } else { Part::Back };
+            consider(d * 0.9, part);
+        }
+        best.1
+    }
+
+    /// Is the pointer on her (not on the shadow)?
+    pub fn hit(&self, p: V2) -> bool {
+        if self.fade < 0.5 || self.img.w == 0 {
+            return false;
+        }
+        let x = p.x as i32 - self.img_at.0;
+        let y = p.y as i32 - self.img_at.1;
+        if x < 0 || y < 0 || x >= self.img.w as i32 || y >= self.img.h as i32 {
+            return false;
+        }
+        self.img.alpha(x as usize, y as usize) > 150
+    }
+
+    /// Should clicks on her body go to her (instead of through to the window below)?
+    pub fn clickable(&self, input: &Input) -> bool {
+        // While working, she never catches a click; resting the pointer on her makes her
+        // clickable for petting, picking up and starting play.
+        let working = input.keys < 2.0 || input.now - self.last_click < 1.0 && !self.dragging && self.press.is_none();
+        (self.dragging || self.press.is_some() || self.inviting || self.playing() || (self.cursor_still > 0.25 || self.stroke > 0.1)) && !working
+    }
+
+    /// Draw her. Returns the image and its top-left screen position, or `None` when hidden.
+    pub fn render(&mut self) -> Option<(&Image, (i32, i32))> {
+        if self.fade <= 0.0 {
+            return None;
+        }
+        let coat = &COATS[self.settings.coat % COATS.len()];
+        let mut scene = model::build(&self.pose, &self.sk, &self.an, coat, &self.pl, self.settings.seed as u32);
+        let (lo, hi) = model::bounds(&scene);
+        let lo = v2(lo.x.floor(), lo.y.floor());
+        model::translate(&mut scene, -lo);
+        let (w, h) = ((hi.x - lo.x).ceil().max(1.0) as usize + 1, (hi.y - lo.y).ceil().max(1.0) as usize + 1);
+        if w > 4000 || h > 4000 {
+            return None;
+        }
+        self.raster.render(&scene, &mut self.img, w, h);
+        self.img_at = (lo.x as i32, lo.y as i32);
+        Some((&self.img, self.img_at))
+    }
+
+    /// Overall opacity (fading in and out), 0..1.
+    pub fn opacity(&self) -> f32 {
+        self.fade
+    }
+
+    /// Frames per second she needs right now (0 = nothing to draw).
+    pub fn fps(&self) -> f32 {
+        if self.fade <= 0.0 {
+            return 2.0;
+        }
+        let q = self.settings.quality;
+        let top = [30.0, 50.0, 60.0][q.min(2) as usize];
+        if self.fade < 1.0 || self.lively > 0.5 || self.dragging || !self.body.on_ground() {
+            top
+        } else if self.body.busy_moving() {
+            top * 0.8
+        } else if self.asleep {
+            [8.0, 12.0, 15.0][q.min(2) as usize]
+        } else {
+            [15.0, 24.0, 30.0][q.min(2) as usize]
+        }
+    }
+
+    /// Mix her voice into `out` (mono, 48 kHz), `out.len()` samples.
+    pub fn audio(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let target = if self.purr_level > 0.01 && (self.settings.sounds || self.playing()) { self.purr_level } else { 0.0 };
+        if target > 0.0 || self.purr.active() {
+            self.purr.fill(out, target);
+        }
+        for (s, pos) in self.calls.iter_mut() {
+            for o in out.iter_mut() {
+                if *pos >= s.len() {
+                    break;
+                }
+                *o += s[*pos];
+                *pos += 1;
+            }
+        }
+        self.calls.retain(|(s, p)| *p < s.len());
+    }
+
+    pub fn pos(&self) -> V2 {
+        self.body.pos
+    }
+
+    /// Drawing position of the screen, for tests and previews.
+    pub fn placement(&self) -> Placement {
+        self.pl
+    }
+}
+
+fn headroom(s: &Settings) -> f32 {
+    let _ = s;
+    34.0
+}
+
+/// Her proportions, from her seed.
+pub fn anatomy(seed: u64) -> Anatomy {
+    let mut r = Rng::new(seed ^ 0xA7A7);
+    let mut a = Anatomy::default();
+    a.chubby = r.range(0.0, 0.7);
+    a.legs = r.range(0.95, 1.06);
+    a.head = r.range(1.05, 1.16);
+    a.tail = r.range(0.9, 1.1);
+    a.ears = r.range(0.92, 1.1);
+    a.eyes = r.range(1.02, 1.16);
+    a.fluff = r.range(0.85, 1.3);
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::*;
+
+    fn desk() -> Desk {
+        Desk {
+            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
+            windows: vec![
+                Window { id: 1, rect: Rect::new(200.0, 700.0, 900.0, 1040.0), foreground: false, caption: 31.0, still: 500.0 },
+                Window { id: 2, rect: Rect::new(1000.0, 300.0, 1700.0, 900.0), foreground: true, caption: 31.0, still: 20.0 },
+            ],
+        }
+    }
+
+    /// A whole simulated day in fast motion: she must stay on surfaces, keep her needs in
+    /// range, do many different things and never panic.
+    #[test]
+    fn a_day_in_the_life() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        let mut input = Input { now: 1_700_000_000.0, hour: 8.0, day: 1, cursor: v2(800.0, 500.0), ..Default::default() };
+        let mut kinds = std::collections::HashSet::new();
+        let dt = 1.0 / 20.0;
+        let mut r = Rng::new(5);
+        for i in 0..(20 * 60 * 40) {
+            input.now += dt as f64;
+            input.hour = 8.0 + (i as f32 * dt) / 3600.0 * 6.0;
+            // Someone moves the mouse now and then, types sometimes, takes breaks.
+            let phase = (i / (20 * 120)) % 3;
+            if phase == 0 {
+                input.cursor = input.cursor + v2(r.range(-6.0, 6.0), r.range(-4.0, 4.0));
+                input.cursor = v2(input.cursor.x.clamp(0.0, 1919.0), input.cursor.y.clamp(0.0, 1079.0));
+                input.idle = 0.0;
+                input.keys = 100.0;
+            } else if phase == 1 {
+                input.keys = 0.5;
+                input.idle = 0.0;
+            } else {
+                input.keys = 1000.0;
+                input.idle += dt;
+            }
+            cat.update(dt, &input);
+            if i % 2000 == 0 {
+                let _ = cat.render();
+            }
+            kinds.insert(format!("{:?}", cat.activity()));
+            assert!(cat.pos().x.is_finite() && cat.pos().y.is_finite());
+        }
+        assert!(kinds.len() >= 5, "{kinds:?}");
+        assert!(cat.body.on_ground() || !cat.body.busy_moving());
+    }
+
+    #[test]
+    fn knows_where_she_is_touched() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        cat.pose = Pose::stand();
+        cat.body.yaw = Spring::new(0.0);
+        cat.pl = cat.body.placement(&cat.world);
+        cat.pl.yaw = 0.0;
+        cat.sk = Skeleton::build(&cat.pose, &cat.an);
+        let s = cat.pl.scale;
+        let at = |x: f32, y: f32| cat.body.pos + v2(x * s, -y * s);
+        assert_eq!(cat.part_at(at(0.0, 27.0)), Part::Back);
+        assert_eq!(cat.part_at(at(0.0, 12.5)), Part::Belly);
+        assert_eq!(cat.part_at(at(-15.0, 26.0)), Part::Rump);
+        let head = project(&cat.pl, &view_rot(&cat.pl), cat.sk.head).0;
+        assert_eq!(cat.part_at(head), Part::Head);
+        assert_eq!(cat.part_at(at(-40.0, 30.0)), Part::Tail);
+    }
+
+    #[test]
+    fn play_treats_and_petting() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        let mut input = Input { now: 1_700_000_000.0, hour: 18.0, day: 3, cursor: v2(600.0, 600.0), keys: 1000.0, idle: 3.0, ..Default::default() };
+        let dt = 1.0 / 30.0;
+        assert_eq!(cat.event(Event::Play(ToyKind::Feather), &input), Reply::Ok);
+        assert!(cat.playing());
+        let mut moved = 0.0;
+        for i in 0..(30 * 40) {
+            input.now += dt as f64;
+            input.cursor = v2(600.0 + (i as f32 * 0.05).sin() * 300.0, 950.0 + (i as f32 * 0.13).sin() * 60.0);
+            let before = cat.pos();
+            cat.update(dt, &input);
+            moved += (cat.pos() - before).len();
+            let _ = cat.render();
+        }
+        assert!(moved > 200.0, "she chased the feather: {moved}");
+        // Treats.
+        for _ in 0..crate::mood::TREATS_PER_DAY {
+            assert_eq!(cat.event(Event::Treat, &input), Reply::Ok);
+        }
+        assert_eq!(cat.event(Event::Treat, &input), Reply::NoTreats);
+        assert_eq!(cat.activity(), Kind::Eat);
+        assert!(!cat.playing());
+    }
+}

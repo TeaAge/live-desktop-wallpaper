@@ -225,19 +225,25 @@ impl World {
         best.1
     }
 
-    /// The platform under a point: the closest surface at or below `p` within `tol` pixels
-    /// above.
+    /// The platform under a point: the nearest surface at or below `p`; if there is none, the
+    /// nearest one at most `tol` pixels above it.
     pub fn platform_below(&self, p: V2, tol: f32) -> Option<usize> {
-        let mut best: Option<(f32, usize)> = None;
+        let mut below: Option<(f32, usize)> = None;
+        let mut above: Option<(f32, usize)> = None;
         for (i, pl) in self.platforms.iter().enumerate() {
-            if p.x >= pl.x0 - 1.0 && p.x <= pl.x1 + 1.0 && pl.y >= p.y - tol {
-                let d = pl.y - p.y;
-                if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, i));
+            if p.x < pl.x0 - 1.0 || p.x > pl.x1 + 1.0 {
+                continue;
+            }
+            let d = pl.y - p.y;
+            if d >= 0.0 {
+                if below.is_none_or(|b| d < b.0) {
+                    below = Some((d, i));
                 }
+            } else if d >= -tol && above.is_none_or(|b| d > b.0) {
+                above = Some((d, i));
             }
         }
-        best.map(|b| b.1)
+        below.or(above).map(|b| b.1)
     }
 
     /// The platform the cat stands on at `p` (feet within a few pixels).

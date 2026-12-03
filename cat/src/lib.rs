@@ -12,16 +12,19 @@
 
 pub mod anim;
 pub mod body;
+pub mod brain;
 pub mod coat;
 pub mod gif;
 pub mod math;
 pub mod model;
 pub mod mood;
 pub mod nav;
+pub mod play;
 pub mod png;
 pub mod raster;
 pub mod rig;
 pub mod rng;
+pub mod sim;
 pub mod toys;
 pub mod voice;
 pub mod world;

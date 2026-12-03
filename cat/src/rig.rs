@@ -299,6 +299,26 @@ impl Pose {
         Pose::from_array(&c)
     }
 
+    /// The same pose mirrored left/right (curling the other way, the other paw first).
+    pub fn mirrored(&self) -> Pose {
+        let mut p = *self;
+        p.bend = -p.bend;
+        p.head_yaw = -p.head_yaw;
+        p.head_roll = -p.head_roll;
+        p.tail_wrap = -p.tail_wrap;
+        p.roll = -p.roll;
+        p.gaze.z = -p.gaze.z;
+        p.feet = [self.feet[FR], self.feet[FL], self.feet[HR], self.feet[HL]];
+        p.foot_angle = [self.foot_angle[FR], self.foot_angle[FL], self.foot_angle[HR], self.foot_angle[HL]];
+        p.paw_curl = [self.paw_curl[FR], self.paw_curl[FL], self.paw_curl[HR], self.paw_curl[HL]];
+        for f in p.feet.iter_mut() {
+            f.z = -f.z;
+        }
+        p.ears = [self.ears[1], self.ears[0]];
+        p.eyes = [self.eyes[1], self.eyes[0]];
+        p
+    }
+
     /// Low hunting crouch: belly near the ground, head forward, weight on the hind legs.
     pub fn crouch() -> Pose {
         let mut p = Pose::stand();

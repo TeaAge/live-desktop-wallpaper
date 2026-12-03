@@ -230,7 +230,7 @@ impl Animator {
             springs[i] = Spring::new(a[i]);
         }
         let mut rng = Rng::new(seed as u64 ^ 0xA11A);
-        let mut twitch = |mean: f32, rng: &mut Rng| Twitch { t: 9.0, len: 0.1, amp: 0.0, next: wait(rng, mean) };
+        let twitch = |mean: f32, rng: &mut Rng| Twitch { t: 9.0, len: 0.1, amp: 0.0, next: wait(rng, mean) };
         Animator {
             springs,
             pose,

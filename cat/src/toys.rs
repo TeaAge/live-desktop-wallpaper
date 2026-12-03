@@ -192,33 +192,37 @@ impl Toy {
                     return;
                 }
                 let r = self.radius_cm() * scale;
-                self.vel.y += g * dt;
-                let next = self.pos + self.vel * dt;
-                // Surfaces stop it from above.
-                let mut on = None;
-                for p in &w.platforms {
-                    if next.x >= p.x0 && next.x <= p.x1 && self.pos.y + r <= p.y + 1.0 && next.y + r >= p.y {
-                        on = Some(p.y);
-                        break;
-                    }
-                }
-                if let Some(y) = on {
-                    self.pos = v2(next.x, y - r);
-                    let bounce = if self.kind == ToyKind::Ball { 0.55 } else { 0.2 };
-                    if self.vel.y > 120.0 * scale * 0.2 {
-                        self.vel.y = -self.vel.y * bounce;
-                    } else {
-                        self.vel.y = 0.0;
-                    }
-                    // Rolling friction.
-                    let fr = if self.kind == ToyKind::Ball { 0.55 } else { 6.0 };
+                let fr = if self.kind == ToyKind::Ball { 0.55 } else { 6.0 };
+                let support = w.platforms.iter().find(|p| self.pos.x >= p.x0 && self.pos.x <= p.x1 && (self.pos.y + r - p.y).abs() < 1.5).map(|p| p.y);
+                if let (Some(y), true) = (support, self.vel.y.abs() < 25.0 * scale) {
+                    // Lying or rolling on a surface.
+                    self.vel.y = 0.0;
                     self.vel.x *= (-fr * dt).exp();
-                    self.resting = self.vel.len() < 4.0 * scale;
+                    self.pos.x += self.vel.x * dt;
+                    self.pos.y = y - r;
+                    self.resting = self.vel.x.abs() < 4.0 * scale;
                     if self.resting {
-                        self.vel = v2(0.0, 0.0);
+                        self.vel.x = 0.0;
                     }
                 } else {
-                    self.pos = next;
+                    self.vel.y += g * dt;
+                    let next = self.pos + self.vel * dt;
+                    // Surfaces stop it from above.
+                    let mut on = None;
+                    for p in &w.platforms {
+                        if next.x >= p.x0 && next.x <= p.x1 && self.pos.y + r <= p.y + 1.0 && next.y + r >= p.y {
+                            on = Some(p.y);
+                            break;
+                        }
+                    }
+                    if let Some(y) = on {
+                        self.pos = v2(next.x, y - r);
+                        let bounce = if self.kind == ToyKind::Ball { 0.55 } else { 0.2 };
+                        self.vel.y = if self.vel.y > 60.0 * scale { -self.vel.y * bounce } else { 0.0 };
+                        self.vel.x *= 0.85;
+                    } else {
+                        self.pos = next;
+                    }
                     self.resting = false;
                 }
                 // Walls: the desktop's edges.
