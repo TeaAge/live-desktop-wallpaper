@@ -111,7 +111,8 @@ impl Config {
             }
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
-            let num = |v: &str| v.replace(',', ".").parse::<f32>().ok();
+            // Only finite numbers: "NaN" and "inf" parse as f32 but would poison clamp and scaling.
+            let num = |v: &str| v.replace(',', ".").parse::<f32>().ok().filter(|x| x.is_finite());
             match k {
                 "name" => c.name = v.chars().take(24).collect(),
                 "groesse" => c.size = num(v).unwrap_or(1.0).clamp(0.5, 2.5),
@@ -217,6 +218,22 @@ mod tests {
         assert_eq!(c.quality, 1);
         assert_eq!(c.ai_per_hour, 120);
         assert!(!c.ai_local && !c.ai_vision && !c.ai_cloud, "AI is off unless switched on");
+    }
+
+    #[test]
+    fn non_finite_numbers_fall_back() {
+        for bad in ["NaN", "nan", "inf", "-inf", "infinity"] {
+            let c = Config::parse(&format!("groesse={bad}\nlautstaerke={bad}"));
+            assert_eq!(c.size, 1.0, "groesse={bad}");
+            assert_eq!(c.volume, 0.6, "lautstaerke={bad}");
+            assert!(c.size.is_finite() && c.volume.is_finite());
+        }
+        let c = Config::parse("groesse=NaN,5\nlautstaerke=inf");
+        assert_eq!(c.size, 1.0);
+        assert_eq!(c.volume, 0.6);
+        let ok = Config::parse("groesse=1,35\nlautstaerke=0,2");
+        assert_eq!(ok.size, 1.35);
+        assert_eq!(ok.volume, 0.2);
     }
 
     #[test]

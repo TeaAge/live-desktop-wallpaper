@@ -679,7 +679,7 @@ impl CatHouse {
         if self.next_swap <= 0.0 {
             self.next_swap = self.rng.range(25.0, 70.0);
             let out = self.pets.iter().filter(|p| p.out()).count();
-            if out <= want {
+            if out < want {
                 let waiting: Vec<usize> = self.pets.iter().enumerate().filter(|(_, p)| matches!(p.st, St::Inside(t) if t <= 0.0)).map(|(i, _)| i).collect();
                 let busy: Vec<usize> = self.pets.iter().filter_map(|q| q.behind).collect();
                 let free: Vec<usize> = (0..room.houses.len()).filter(|h| !busy.contains(h)).collect();
@@ -954,5 +954,28 @@ impl Scene for CatHouse {
     fn gpu_changed(&mut self, _gpu: &Rc<Gpu>) -> Result<(), String> {
         self.tex = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_cat_emerges_once_the_wanted_number_is_out() {
+        let mut s = CatHouse::new(Area { w: 800, h: 300, scale: 1.0, hwnd: 0 }).unwrap();
+        let want = s.wanted();
+        assert!(want < 6, "the test needs cats at home");
+        // `want` cats out and idle, the rest at home with their time up, so they could emerge.
+        for (k, p) in s.pets.iter_mut().enumerate() {
+            p.st = if k < want { St::Idle(1000.0) } else { St::Inside(0.0) };
+            p.behind = None;
+            p.level = None;
+        }
+        s.next_swap = 0.0;
+        s.step(0.0, false, None, None);
+        let out = s.pets.iter().filter(|p| p.out()).count();
+        assert_eq!(out, want, "one more cat came out than the room wants");
+        assert!(!s.pets.iter().any(|p| matches!(p.st, St::Emerge(_))));
     }
 }
