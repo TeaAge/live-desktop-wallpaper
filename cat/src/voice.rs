@@ -1,0 +1,338 @@
+//! The cat's voice, synthesised: a glottal source through moving formant filters for meows
+//! and trills, a pulsed rattle for purring, noise bursts for chattering and the offended
+//! “hmpf”. Every call varies pitch, length and timbre a little, so she never sounds like a
+//! recording. Output: mono f32 at [`RATE`].
+
+use crate::math::*;
+use crate::rng::Rng;
+
+pub const RATE: f32 = 48_000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// Short greeting “mrrp”, rising.
+    Trill,
+    /// A meow: short, asking (rising end), complaining (long, falling), or a tiny silent-ish one.
+    Meow,
+    MeowAsk,
+    MeowComplain,
+    MeowTiny,
+    /// The rapid “ek-ek-ek” at birds (or a fast pointer).
+    Chatter,
+    /// A short chirp while playing.
+    Chirp,
+    /// Offended exhale.
+    Hmpf,
+    /// Eating.
+    Crunch,
+}
+
+/// Two-pole resonator (band-pass).
+#[derive(Clone, Copy, Default)]
+struct Reso {
+    y1: f32,
+    y2: f32,
+}
+
+impl Reso {
+    fn run(&mut self, x: f32, f: f32, bw: f32) -> f32 {
+        let r = (-PI * bw / RATE).exp();
+        let b1 = 2.0 * r * (TAU * f / RATE).cos();
+        let b2 = -r * r;
+        let y = (1.0 - r) * x + b1 * self.y1 + b2 * self.y2;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
+/// Vowel formants (F1, F2, F3) for the meow's mouth shapes.
+const M: [f32; 3] = [300.0, 1150.0, 2600.0];
+const I: [f32; 3] = [420.0, 2100.0, 3100.0];
+const A: [f32; 3] = [950.0, 1600.0, 2900.0];
+const U: [f32; 3] = [450.0, 950.0, 2500.0];
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
+}
+
+/// Vowel path over 0..1: a list of (time, formants).
+fn vowel_at(path: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
+    for w in path.windows(2) {
+        if t <= w[1].0 {
+            let k = smooth01((t - w[0].0) / (w[1].0 - w[0].0).max(1e-4));
+            return mix3(w[0].1, w[1].1, k);
+        }
+    }
+    path.last().map(|p| p.1).unwrap_or(A)
+}
+
+struct Voiced {
+    dur: f32,
+    /// Pitch over normalised time.
+    f0: Box<dyn Fn(f32) -> f32>,
+    amp: Box<dyn Fn(f32) -> f32>,
+    vowels: Vec<(f32, [f32; 3])>,
+    breath: f32,
+    /// Amplitude roll (trill), Hz.
+    roll: f32,
+}
+
+fn voiced(v: Voiced, rng: &mut Rng) -> Vec<f32> {
+    let n = (v.dur * RATE) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut ph = 0.0f32;
+    let mut res = [Reso::default(); 3];
+    let mut noise = rng.u32() | 1;
+    let jitter_seed = rng.u32();
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        let secs = i as f32 / RATE;
+        let f0 = (v.f0)(t) * (1.0 + 0.012 * noise1(secs * 30.0, jitter_seed));
+        ph += f0 / RATE;
+        if ph >= 1.0 {
+            ph -= 1.0;
+        }
+        // Glottal pulse: a soft sawtooth-like wave with a closed phase.
+        let g = if ph < 0.6 { (ph / 0.6 * PI).sin().powi(2) } else { 0.0 };
+        let src = g - 0.35;
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        let x = src + nz * v.breath;
+        let f = vowel_at(&v.vowels, t);
+        let y = res[0].run(x, f[0], 90.0) * 1.0 + res[1].run(x, f[1], 130.0) * 0.6 + res[2].run(x, f[2], 220.0) * 0.25;
+        let roll = if v.roll > 0.0 { 0.55 + 0.45 * (secs * TAU * v.roll).sin() } else { 1.0 };
+        out.push(y * (v.amp)(t) * roll);
+    }
+    normalize(&mut out, 0.5);
+    out
+}
+
+fn normalize(s: &mut [f32], peak: f32) {
+    let m = s.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+    if m > 1e-6 {
+        let k = peak / m;
+        for x in s.iter_mut() {
+            *x *= k;
+        }
+    }
+}
+
+fn env(t: f32, attack: f32, release: f32) -> f32 {
+    smooth01(t / attack) * smooth01((1.0 - t) / release)
+}
+
+/// Synthesise a call. `size` (0.5..1.5) makes the voice lower for bigger cats.
+pub fn synth(call: Call, rng: &mut Rng, size: f32) -> Vec<f32> {
+    let pitch = rng.around(1.0, 0.07) / size.clamp(0.6, 1.6).sqrt();
+    match call {
+        Call::Trill => {
+            let base = 420.0 * pitch;
+            let top = base * rng.range(1.35, 1.7);
+            voiced(
+                Voiced {
+                    dur: rng.range(0.22, 0.38),
+                    f0: Box::new(move |t| lerp(base, top, smooth01(t * 1.4))),
+                    amp: Box::new(|t| env(t, 0.12, 0.25)),
+                    vowels: vec![(0.0, M), (0.6, M), (1.0, mix3(M, I, 0.5))],
+                    breath: 0.05,
+                    roll: rng.range(24.0, 32.0),
+                },
+                rng,
+            )
+        }
+        Call::Meow | Call::MeowAsk | Call::MeowComplain | Call::MeowTiny => {
+            let (dur, base, rise, fall_end, vowels) = match call {
+                Call::Meow => (rng.range(0.45, 0.7), 560.0, 1.35, 0.75, vec![(0.0, M), (0.12, I), (0.45, A), (1.0, U)]),
+                Call::MeowAsk => (rng.range(0.35, 0.5), 540.0, 1.15, 1.35, vec![(0.0, M), (0.15, I), (0.6, A), (1.0, mix3(A, I, 0.6))]),
+                Call::MeowComplain => (rng.range(0.8, 1.2), 480.0, 1.3, 0.65, vec![(0.0, M), (0.1, mix3(M, A, 0.5)), (0.5, A), (0.8, A), (1.0, U)]),
+                _ => (rng.range(0.18, 0.28), 720.0, 1.1, 1.0, vec![(0.0, I), (1.0, mix3(I, A, 0.5))]),
+            };
+            let base = base * pitch;
+            voiced(
+                Voiced {
+                    dur,
+                    f0: Box::new(move |t| {
+                        // Rise to the peak around a third, then the call's own ending.
+                        if t < 0.35 {
+                            base * lerp(1.0, rise, smooth01(t / 0.35))
+                        } else {
+                            base * lerp(rise, fall_end, smooth01((t - 0.35) / 0.65))
+                        }
+                    }),
+                    amp: Box::new(|t| env(t, 0.1, 0.3)),
+                    vowels,
+                    breath: 0.08,
+                    roll: 0.0,
+                },
+                rng,
+            )
+        }
+        Call::Chirp => {
+            let base = 850.0 * pitch;
+            voiced(
+                Voiced {
+                    dur: rng.range(0.08, 0.13),
+                    f0: Box::new(move |t| base * (1.0 + 0.4 * t)),
+                    amp: Box::new(|t| env(t, 0.15, 0.4)),
+                    vowels: vec![(0.0, I), (1.0, A)],
+                    breath: 0.04,
+                    roll: 0.0,
+                },
+                rng,
+            )
+        }
+        Call::Chatter => {
+            // Six to ten tiny clicks with a voiced edge, about eight a second.
+            let k = 6 + rng.below(5);
+            let gap = rng.range(0.1, 0.14);
+            let mut out = vec![0.0f32; ((k as f32 * gap + 0.2) * RATE) as usize];
+            for j in 0..k {
+                let mut c = voiced(
+                    Voiced {
+                        dur: 0.045,
+                        f0: Box::new(move |_| 900.0 * pitch),
+                        amp: Box::new(|t| (1.0 - t).powi(3)),
+                        vowels: vec![(0.0, I), (1.0, I)],
+                        breath: 0.5,
+                        roll: 0.0,
+                    },
+                    rng,
+                );
+                let at = ((j as f32 * gap + rng.range(0.0, 0.02)) * RATE) as usize;
+                let g = 0.7 + 0.3 * rng.f();
+                for (i, s) in c.drain(..).enumerate() {
+                    if at + i < out.len() {
+                        out[at + i] += s * g;
+                    }
+                }
+            }
+            normalize(&mut out, 0.4);
+            out
+        }
+        Call::Hmpf => {
+            // A low grunt, then breath through the nose.
+            let n = (rng.range(0.25, 0.35) * RATE) as usize;
+            let mut out = Vec::with_capacity(n);
+            let mut r1 = Reso::default();
+            let mut r2 = Reso::default();
+            let mut noise = rng.u32() | 1;
+            let f = 170.0 * pitch;
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let secs = i as f32 / RATE;
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                let grunt = (secs * TAU * f).sin() * smooth01((0.3 - t) / 0.2) * 0.6;
+                let breath = r1.run(nz, 900.0, 600.0) * 3.0 + r2.run(nz, 2200.0, 900.0) * 1.5;
+                out.push((grunt + breath * smooth01(t / 0.1)) * (1.0 - t).powf(1.5));
+            }
+            normalize(&mut out, 0.3);
+            out
+        }
+        Call::Crunch => {
+            let n = (0.09 * RATE) as usize;
+            let mut out = Vec::with_capacity(n);
+            let mut noise = rng.u32() | 1;
+            let mut r = Reso::default();
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                let crackle = if (noise >> 7) % 9 == 0 { nz * 2.0 } else { nz * 0.3 };
+                out.push(r.run(crackle, 2500.0, 2500.0) * (1.0 - t).powi(2));
+            }
+            normalize(&mut out, 0.15);
+            out
+        }
+    }
+}
+
+/// A continuous purr: pulses at ~25 Hz, louder on the out-breath, in a slow breathing rhythm.
+pub struct Purr {
+    t: f32,
+    pulse: f32,
+    noise: u32,
+    lp: f32,
+    lp2: f32,
+    res: Reso,
+    level: f32,
+    rate: f32,
+    breath: f32,
+}
+
+impl Purr {
+    pub fn new(seed: u32) -> Purr {
+        let mut r = Rng::new(seed as u64);
+        Purr { t: 0.0, pulse: 0.0, noise: seed | 1, lp: 0.0, lp2: 0.0, res: Reso::default(), level: 0.0, rate: r.range(23.0, 28.0), breath: r.range(2.0, 2.6) }
+    }
+
+    pub fn active(&self) -> bool {
+        self.level > 0.001
+    }
+
+    /// Fill `out` (mono) while easing towards `target` level (0 = silent).
+    pub fn fill(&mut self, out: &mut [f32], target: f32) {
+        for s in out.iter_mut() {
+            self.level += (target - self.level) * (1.0 / (0.3 * RATE));
+            self.t += 1.0 / RATE;
+            let cyc = (self.t / self.breath).fract();
+            // Out-breath 55 %, in-breath 45 %, a tiny pause between.
+            let (out_b, amp, f) = if cyc < 0.55 { (true, (cyc / 0.55 * PI).sin().powf(0.4), self.rate) } else { (false, ((cyc - 0.55) / 0.45 * PI).sin().powf(0.4) * 0.65, self.rate * 1.08) };
+            let _ = out_b;
+            self.pulse += f / RATE;
+            let hit = if self.pulse >= 1.0 {
+                self.pulse -= 1.0;
+                1.0
+            } else {
+                0.0
+            };
+            self.noise ^= self.noise << 13;
+            self.noise ^= self.noise >> 17;
+            self.noise ^= self.noise << 5;
+            let nz = (self.noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            // Each pulse: a decaying burst of low rumble.
+            let burst = (-(self.pulse) * 9.0).exp();
+            self.lp += (nz * burst - self.lp) * 0.02;
+            self.lp2 += (self.lp - self.lp2) * 0.05;
+            let thump = self.res.run(hit * 4.0, 120.0, 60.0);
+            *s = (self.lp2 * 9.0 + thump * 0.6) * amp * self.level * 0.35;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calls_are_clean_and_vary() {
+        let mut r = Rng::new(3);
+        for c in [Call::Trill, Call::Meow, Call::MeowAsk, Call::MeowComplain, Call::MeowTiny, Call::Chatter, Call::Chirp, Call::Hmpf, Call::Crunch] {
+            let a = synth(c, &mut r, 1.0);
+            let b = synth(c, &mut r, 1.0);
+            assert!(a.len() > 1000, "{c:?}");
+            assert!(a.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{c:?}");
+            assert!(a.len() != b.len() || a[a.len() / 2] != b[b.len() / 2], "{c:?} repeats");
+        }
+    }
+
+    #[test]
+    fn purr_fades_in_and_out() {
+        let mut p = Purr::new(9);
+        let mut buf = vec![0.0; 48000];
+        p.fill(&mut buf, 1.0);
+        let loud = buf[24000..].iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+        assert!(loud > 0.01 && loud < 1.0, "{loud}");
+        let mut buf2 = vec![0.0; 96000];
+        p.fill(&mut buf2, 0.0);
+        let tail = buf2[90000..].iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+        assert!(tail < loud * 0.05);
+    }
+}

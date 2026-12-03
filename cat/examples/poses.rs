@@ -10,7 +10,9 @@ fn main() {
     let out = args.get(1).cloned().unwrap_or("poses.png".into());
     let scale: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4.0);
     let coat_i: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let poses = [("stand", Pose::stand()), ("sit", Pose::sit()), ("loaf", Pose::loaf()), ("curl", Pose::curl()), ("side", Pose::side())];
+    let all = [("stand", Pose::stand()), ("sit", Pose::sit()), ("loaf", Pose::loaf()), ("curl", Pose::curl()), ("side", Pose::side()), ("crouch", Pose::crouch()), ("sphinx", Pose::sphinx()), ("belly", Pose::belly_up()), ("stretchf", Pose::stretch_front()), ("stretchb", Pose::stretch_back()), ("rear", Pose::rear_up()), ("scared", Pose::scared()), ("groomleg", Pose::groom_leg())];
+    let pick = std::env::var("POSES").unwrap_or_default();
+    let poses: Vec<_> = all.iter().filter(|(n, _)| pick.is_empty() || pick.split(',').any(|p| p == *n)).cloned().collect();
     let yaws = [0.0f32, 0.55, 1.2, PI / 2.0, PI];
     let cell = (110.0 * scale) as usize;
     let (w, h) = (cell * yaws.len(), cell * poses.len());

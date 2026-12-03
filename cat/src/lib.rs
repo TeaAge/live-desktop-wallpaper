@@ -10,10 +10,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anim;
+pub mod body;
 pub mod coat;
+pub mod gif;
 pub mod math;
 pub mod model;
+pub mod mood;
+pub mod nav;
 pub mod png;
 pub mod raster;
 pub mod rig;
 pub mod rng;
+pub mod toys;
+pub mod voice;
+pub mod world;

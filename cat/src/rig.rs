@@ -10,6 +10,25 @@ use crate::math::*;
 
 pub const TAIL_N: usize = 10;
 
+/// Number of animated values in a [`Pose`].
+pub const POSE_N: usize = 54;
+
+/// Groups of pose values that move at different speeds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Body,
+    Roll,
+    Head,
+    Tail,
+    Foot,
+    Ear,
+    Lid,
+    Pupil,
+    Gaze,
+    Mouth,
+    Puff,
+}
+
 /// Proportions of one individual cat (all factors around 1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anatomy {
@@ -201,6 +220,226 @@ impl Pose {
         p.tail_tip = 0.1;
         p.eyes = [0.0, 0.0];
         p.ears = [Ear { turn: 0.5, flat: 0.15, tilt: -0.1 }; 2];
+        p
+    }
+
+    /// Every animated value, in a fixed order (for springs and blending).
+    pub fn channels(&mut self, f: &mut impl FnMut(Channel, &mut f32)) {
+        use Channel::*;
+        f(Body, &mut self.hip.x);
+        f(Body, &mut self.hip.y);
+        f(Body, &mut self.shoulder.x);
+        f(Body, &mut self.shoulder.y);
+        f(Body, &mut self.arch);
+        f(Body, &mut self.sag);
+        f(Body, &mut self.bend);
+        f(Roll, &mut self.roll);
+        f(Head, &mut self.neck.x);
+        f(Head, &mut self.neck.y);
+        f(Head, &mut self.head_yaw);
+        f(Head, &mut self.head_pitch);
+        f(Head, &mut self.head_roll);
+        f(Tail, &mut self.tail_lift);
+        f(Tail, &mut self.tail_curve);
+        f(Tail, &mut self.tail_wrap);
+        f(Tail, &mut self.tail_tip);
+        f(Puff, &mut self.tail_puff);
+        for i in 0..4 {
+            f(Foot, &mut self.feet[i].x);
+            f(Foot, &mut self.feet[i].y);
+            f(Foot, &mut self.feet[i].z);
+            f(Foot, &mut self.foot_angle[i]);
+            f(Foot, &mut self.paw_curl[i]);
+        }
+        for e in self.ears.iter_mut() {
+            f(Ear, &mut e.turn);
+            f(Ear, &mut e.flat);
+            f(Ear, &mut e.tilt);
+        }
+        f(Lid, &mut self.eyes[0]);
+        f(Lid, &mut self.eyes[1]);
+        f(Pupil, &mut self.pupil);
+        f(Gaze, &mut self.gaze.x);
+        f(Gaze, &mut self.gaze.y);
+        f(Gaze, &mut self.gaze.z);
+        f(Mouth, &mut self.mouth);
+        f(Mouth, &mut self.tongue);
+        f(Ear, &mut self.whiskers);
+        f(Puff, &mut self.puff);
+    }
+
+    pub fn to_array(&self) -> [f32; POSE_N] {
+        let mut out = [0.0; POSE_N];
+        let mut i = 0;
+        let mut p = *self;
+        p.channels(&mut |_, v| {
+            out[i] = *v;
+            i += 1;
+        });
+        out
+    }
+
+    pub fn from_array(a: &[f32; POSE_N]) -> Pose {
+        let mut p = Pose::stand();
+        let mut i = 0;
+        p.channels(&mut |_, v| {
+            *v = a[i];
+            i += 1;
+        });
+        p
+    }
+
+    /// Blend towards `o` by `t` (0 = self, 1 = o).
+    pub fn lerp(&self, o: &Pose, t: f32) -> Pose {
+        let (a, b) = (self.to_array(), o.to_array());
+        let mut c = [0.0; POSE_N];
+        for i in 0..POSE_N {
+            c[i] = a[i] + (b[i] - a[i]) * t;
+        }
+        Pose::from_array(&c)
+    }
+
+    /// Low hunting crouch: belly near the ground, head forward, weight on the hind legs.
+    pub fn crouch() -> Pose {
+        let mut p = Pose::stand();
+        p.hip = v2(-12.5, 11.5);
+        p.shoulder = v2(12.0, 10.5);
+        p.arch = 1.6;
+        p.sag = -1.0;
+        p.neck = v2(9.0, 6.0);
+        p.head_pitch = 0.05;
+        p.feet = [v3(13.5, 1.6, -2.8), v3(14.0, 1.6, 2.8), v3(-9.0, 1.7, -3.6), v3(-9.0, 1.7, 3.6)];
+        p.foot_angle = [0.55, 0.55, 1.15, 1.15];
+        p.tail_lift = -0.25;
+        p.tail_curve = -0.02;
+        p.tail_tip = 0.35;
+        p.ears = [Ear { turn: -0.1, flat: 0.0, tilt: 0.15 }; 2];
+        p.pupil = 0.75;
+        p.whiskers = 0.8;
+        p
+    }
+
+    /// Lying like a sphinx: front legs stretched out in front, head up.
+    pub fn sphinx() -> Pose {
+        let mut p = Pose::loaf();
+        p.shoulder = v2(11.0, 8.2);
+        p.neck = v2(7.5, 10.5);
+        p.feet = [v3(22.5, 1.3, -2.6), v3(21.5, 1.3, 2.6), v3(-6.0, 1.6, -4.5), v3(-6.0, 1.6, 4.5)];
+        p.foot_angle = [1.52, 1.52, 1.5, 1.5];
+        p.paw_curl = [-0.1, -0.1, 0.0, 0.0];
+        p
+    }
+
+    /// Lying on the back, paws in the air (trust, or a trap).
+    pub fn belly_up() -> Pose {
+        let mut p = Pose::side();
+        p.roll = 2.55;
+        p.bend = 0.25;
+        p.hip = v2(-13.0, 9.0);
+        p.shoulder = v2(12.0, 9.0);
+        p.neck = v2(9.0, 3.5);
+        p.head_pitch = 0.2;
+        p.head_roll = 1.7;
+        p.feet = [v3(17.0, 17.0, -4.0), v3(16.0, 18.0, 5.0), v3(-8.0, 18.0, -6.0), v3(-10.0, 17.0, 6.0)];
+        p.foot_angle = [0.9, 1.0, 1.1, 1.0];
+        p.paw_curl = [1.1, 1.1, 0.7, 0.7];
+        p.tail_lift = -0.1;
+        p.tail_curve = 0.1;
+        p.eyes = [0.8, 0.8];
+        p
+    }
+
+    /// The big front stretch: paws far forward, chest down, rear up.
+    pub fn stretch_front() -> Pose {
+        let mut p = Pose::stand();
+        p.hip = v2(-12.0, 20.5);
+        p.shoulder = v2(14.0, 8.5);
+        p.arch = -2.2;
+        p.sag = -1.0;
+        p.neck = v2(8.5, 5.0);
+        p.head_pitch = 0.25;
+        p.feet = [v3(28.0, 1.3, -2.6), v3(27.0, 1.3, 2.6), v3(-12.0, 1.8, -3.4), v3(-12.0, 1.8, 3.4)];
+        p.foot_angle = [1.5, 1.5, 0.5, 0.5];
+        p.paw_curl = [-0.2, -0.2, 0.0, 0.0];
+        p.tail_lift = 0.7;
+        p.tail_curve = 0.06;
+        p.tail_tip = 0.1;
+        p.ears = [Ear { turn: 0.6, flat: 0.25, tilt: -0.1 }; 2];
+        p.eyes = [0.25, 0.25];
+        p
+    }
+
+    /// Stretching the hind legs: front up, one hind leg stretched far back.
+    pub fn stretch_back() -> Pose {
+        let mut p = Pose::stand();
+        p.hip = v2(-13.0, 17.5);
+        p.shoulder = v2(13.0, 21.0);
+        p.arch = -0.6;
+        p.neck = v2(9.5, 9.5);
+        p.head_pitch = 0.2;
+        p.feet = [v3(13.0, 1.8, -3.0), v3(13.0, 1.8, 3.0), v3(-24.0, 3.0, -3.6), v3(-14.0, 1.8, 3.4)];
+        p.foot_angle = [0.05, 0.05, 1.3, 0.5];
+        p.paw_curl = [0.0, 0.0, -0.4, 0.0];
+        p.tail_lift = 0.35;
+        p.eyes = [0.4, 0.4];
+        p
+    }
+
+    /// Up on the hind legs, front paws high (batting at something above).
+    pub fn rear_up() -> Pose {
+        let mut p = Pose::stand();
+        p.hip = v2(-9.0, 15.0);
+        p.shoulder = v2(-1.0, 37.0);
+        p.arch = 1.0;
+        p.neck = v2(6.0, 8.0);
+        p.head_pitch = 0.45;
+        p.feet = [v3(8.0, 42.0, -3.0), v3(6.0, 39.0, 3.0), v3(-4.0, 1.8, -3.6), v3(-4.5, 1.8, 3.6)];
+        p.foot_angle = [0.9, 0.9, 1.0, 1.0];
+        p.paw_curl = [0.6, 0.6, 0.0, 0.0];
+        p.tail_lift = -0.2;
+        p.tail_curve = -0.05;
+        p.pupil = 0.8;
+        p
+    }
+
+    /// Startled “Halloween cat”: tall, back arched high, fur on end.
+    pub fn scared() -> Pose {
+        let mut p = Pose::stand();
+        p.hip = v2(-12.0, 21.0);
+        p.shoulder = v2(11.5, 20.0);
+        p.arch = 5.5;
+        p.neck = v2(7.5, 5.5);
+        p.head_pitch = -0.1;
+        p.feet = [v3(11.0, 1.8, -3.2), v3(11.0, 1.8, 3.2), v3(-10.0, 1.8, -3.4), v3(-10.0, 1.8, 3.4)];
+        p.foot_angle = [0.05, 0.05, 0.25, 0.25];
+        p.tail_lift = 1.1;
+        p.tail_curve = -0.18;
+        p.tail_tip = -0.3;
+        p.tail_puff = 1.0;
+        p.puff = 1.0;
+        p.ears = [Ear { turn: 1.2, flat: 0.85, tilt: -0.2 }; 2];
+        p.pupil = 0.95;
+        p.mouth = 0.35;
+        p.whiskers = -0.7;
+        p
+    }
+
+    /// Sitting with one hind leg raised high (grooming the inside of the leg).
+    pub fn groom_leg() -> Pose {
+        let mut p = Pose::sit();
+        p.hip = v2(-8.0, 6.0);
+        p.shoulder = v2(4.5, 17.0);
+        p.arch = 2.5;
+        p.neck = v2(5.5, 3.0);
+        p.head_pitch = -0.9;
+        p.head_yaw = 0.35;
+        p.feet[HR] = v3(4.0, 24.0, 6.0);
+        p.foot_angle[HR] = 0.4;
+        p.paw_curl[HR] = 0.4;
+        p.feet[FR] = v3(7.0, 1.8, 3.2);
+        p.tail_wrap = 0.05;
+        p.tail_lift = -0.6;
+        p.eyes = [0.35, 0.35];
         p
     }
 
@@ -403,6 +642,17 @@ impl Skeleton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pose_round_trips_through_an_array() {
+        let mut n = 0;
+        Pose::stand().channels(&mut |_, _| n += 1);
+        assert_eq!(n, POSE_N);
+        let p = Pose::curl();
+        assert_eq!(Pose::from_array(&p.to_array()), p);
+        let m = Pose::stand().lerp(&Pose::sit(), 0.5);
+        assert!((m.hip.y - (19.5 + 7.2) / 2.0).abs() < 1e-4);
+    }
 
     #[test]
     fn ik_reaches_and_keeps_lengths() {
