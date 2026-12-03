@@ -11,8 +11,9 @@ use crate::sound::SoundOut;
 use crate::video::{Fit, VideoPlayer};
 
 thread_local! {
-    /// Players by file: monitors showing the same video share one decoder.
-    static PLAYERS: RefCell<Vec<((PathBuf, usize), Weak<RefCell<VideoPlayer>>)>> = const { RefCell::new(Vec::new()) };
+    /// Players by file, GPU and whether they have sound: monitors showing the same video share one
+    /// decoder (a player made without sound must not be reused once sound is on).
+    static PLAYERS: RefCell<Vec<((PathBuf, usize, bool), Weak<RefCell<VideoPlayer>>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct VideoScene {
@@ -28,11 +29,12 @@ pub struct VideoScene {
 
 impl VideoScene {
     pub fn new(gpu: &Rc<Gpu>, area: Area, path: &Path, settings: &Settings, sound: Option<&SoundOut>, title: &str) -> Result<Self, String> {
-        let key = (path.to_path_buf(), Rc::as_ptr(gpu) as usize);
+        let key = (path.to_path_buf(), Rc::as_ptr(gpu) as usize, sound.is_some());
         let shared = PLAYERS.with(|p| {
             let mut p = p.borrow_mut();
             p.retain(|(_, w)| w.strong_count() > 0);
-            p.iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade())
+            // A failed player stays in the cache while old scenes hold it: never hand it out again.
+            p.iter().find(|(k, _)| *k == key).and_then(|(_, w)| w.upgrade()).filter(|p| !p.borrow().has_failed())
         });
         let player = match shared {
             Some(p) => p,

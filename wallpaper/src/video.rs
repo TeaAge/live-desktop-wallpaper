@@ -156,6 +156,8 @@ pub struct VideoPlayer {
     /// H.264 and HEVC files play on our own GPU decoder instead of the Media Engine.
     own: Option<DxvaPlayer>,
     own_error: Option<String>,
+    /// The first terminal error, kept so that every monitor sharing this player sees it.
+    failed: Option<String>,
     /// Sound of our own decoders' videos (the Media Engine plays its sound itself).
     audio: Option<AudioTrack>,
     engine: Com,
@@ -190,6 +192,7 @@ impl VideoPlayer {
             own: None,
             phase_owner: None,
             own_error: None,
+            failed: None,
             audio: None,
             engine: Com::null(),
             notify,
@@ -202,6 +205,7 @@ impl VideoPlayer {
             description: String::new(),
         };
         // H.264/HEVC in MP4: our own decoder (no Windows codec extension, less CPU).
+        let mut own_failure: Option<String> = None;
         if gpu.video_support && std::env::var_os("WINDMILL_MEDIA_ENGINE").is_none() {
             match DxvaPlayer::open(gpu, path, width, height, fit) {
                 Ok(Some(p)) => {
@@ -215,28 +219,33 @@ impl VideoPlayer {
                     return Ok(player);
                 }
                 Ok(None) => {}
-                Err(e) if crate::mp4::is_hevc(path) => return Err(crate::dxva::describe_error(&e)),
-                Err(_) => {} // H.264 the GPU cannot do: the Media Engine may still manage
+                // H.264 or HEVC the GPU cannot do: the Media Engine may still manage.
+                Err(e) => own_failure = Some(crate::dxva::describe_error(&e)),
             }
         }
-        let api = api()?;
-        let manager = gpu.mf_manager()?;
+        // If the Media Engine fails too, keep both messages.
+        let both = |own: &Option<String>, e: String| match own {
+            Some(o) => format!("{o}; Media Foundation: {e}"),
+            None => e,
+        };
+        let api = api().map_err(|e| both(&own_failure, e))?;
+        let manager = gpu.mf_manager().map_err(|e| both(&own_failure, e))?;
         let mut attrs = Com::null();
-        check((api.create_attributes)(&mut attrs.0, 3), "MFCreateAttributes")?;
+        check((api.create_attributes)(&mut attrs.0, 3), "MFCreateAttributes").map_err(|e| both(&own_failure, e))?;
         type SetUnknown = unsafe extern "system" fn(*mut c_void, *const GUID, *mut c_void) -> i32;
         type SetU32 = unsafe extern "system" fn(*mut c_void, *const GUID, u32) -> i32;
-        check(attrs.slot::<SetUnknown>(27)(attrs.0, &MF_MEDIA_ENGINE_CALLBACK, notify as *mut c_void), "SetUnknown(Callback)")?;
-        check(attrs.slot::<SetUnknown>(27)(attrs.0, &MF_MEDIA_ENGINE_DXGI_MANAGER, manager.0), "SetUnknown(DXGI)")?;
-        check(attrs.slot::<SetU32>(21)(attrs.0, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM), "SetUINT32")?;
+        check(attrs.slot::<SetUnknown>(27)(attrs.0, &MF_MEDIA_ENGINE_CALLBACK, notify as *mut c_void), "SetUnknown(Callback)").map_err(|e| both(&own_failure, e))?;
+        check(attrs.slot::<SetUnknown>(27)(attrs.0, &MF_MEDIA_ENGINE_DXGI_MANAGER, manager.0), "SetUnknown(DXGI)").map_err(|e| both(&own_failure, e))?;
+        check(attrs.slot::<SetU32>(21)(attrs.0, &MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM), "SetUINT32").map_err(|e| both(&own_failure, e))?;
 
         let mut class_factory = Com::null();
         check(
             CoCreateInstance(&CLSID_MF_MEDIA_ENGINE_CLASS_FACTORY, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IMF_MEDIA_ENGINE_CLASS_FACTORY, &mut class_factory.0),
             "MediaEngine-Fabrik",
-        )?;
+        ).map_err(|e| both(&own_failure, e))?;
         type CreateEngine = unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
         let flags = if sound.is_some() { 0 } else { MF_MEDIA_ENGINE_FORCEMUTE };
-        check(class_factory.slot::<CreateEngine>(3)(class_factory.0, flags, attrs.0, &mut player.engine.0), "MediaEngine")?;
+        check(class_factory.slot::<CreateEngine>(3)(class_factory.0, flags, attrs.0, &mut player.engine.0), "MediaEngine").map_err(|e| both(&own_failure, e))?;
         player.description = "Media Foundation".into();
         player.engine.slot::<unsafe extern "system" fn(*mut c_void, BOOL) -> i32>(31)(player.engine.0, 1); // SetLoop
         player.set_volume(if sound.is_some() { volume } else { 0.0 });
@@ -244,7 +253,7 @@ impl VideoPlayer {
         let url = SysAllocString(wide(&path.display().to_string()).as_ptr());
         let hr = e.slot::<unsafe extern "system" fn(*mut c_void, *mut u16) -> i32>(6)(e.0, url); // SetSource
         SysFreeString(url);
-        check(hr, "SetSource")?;
+        check(hr, "SetSource").map_err(|e| both(&own_failure, e))?;
         player.set_playing(true);
         Ok(player)
     }
@@ -284,8 +293,21 @@ impl VideoPlayer {
         }
     }
 
-    /// An error the engine reported (file unreadable, codec missing, ...), once.
+    /// Whether the player hit a terminal error (see `take_error`).
+    pub fn has_failed(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// An error the engine reported (file unreadable, codec missing, ...). Sticky: every scene
+    /// sharing this player gets it, so all monitors fall back, not just the first one asking.
     pub fn take_error(&mut self) -> Option<String> {
+        if self.failed.is_none() {
+            self.failed = self.poll_error();
+        }
+        self.failed.clone()
+    }
+
+    fn poll_error(&mut self) -> Option<String> {
         if let Some(e) = self.own_error.take() {
             return Some(crate::dxva::describe_error(&e));
         }
