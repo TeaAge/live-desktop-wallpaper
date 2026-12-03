@@ -16,6 +16,7 @@ use crate::math::*;
 use crate::mood::{day_activity, Mood, Needs, Personality, Sensitivity, Stage};
 use crate::nav::Graph;
 use crate::rig::{Ear, Pose, FL, FR, HL, HR};
+use crate::social::{AnimalId, Bonds, Gesture, Peer};
 use crate::rng::Rng;
 use crate::toys::Toy;
 use crate::voice::Call;
@@ -46,6 +47,10 @@ pub enum Part {
 /// What she perceives this frame (filled by the simulation).
 #[derive(Clone, Debug)]
 pub struct Senses {
+    /// Her own id in a group (0 when she lives alone).
+    pub id: AnimalId,
+    /// The other animals she can see (empty when she lives alone).
+    pub peers: Vec<Peer>,
     pub now: f64,
     pub hour: f32,
     pub day: i64,
@@ -84,6 +89,8 @@ pub struct Out {
     pub next: Option<Box<dyn Act>>,
     /// Arousal, for the frame rate.
     pub lively: f32,
+    /// What she is doing towards another animal this frame (others can see it).
+    pub gesture: Gesture,
 }
 
 pub struct Ctx<'a> {
@@ -107,6 +114,8 @@ pub struct Ctx<'a> {
     pub play_sounds: bool,
     pub size: f32,
     pub last_call: &'a mut f64,
+    /// What she remembers about the other animals.
+    pub bonds: &'a mut Bonds,
 }
 
 impl Ctx<'_> {
@@ -193,9 +202,19 @@ pub enum Kind {
     Eat,
     Play,
     Travel,
+    /// Looks at another animal.
+    Notice,
+    /// Walks up to another animal.
+    Approach,
+    /// Touches noses with another animal.
+    Nose,
+    /// Looks the other way on purpose.
+    Ignore,
+    /// Hisses at another animal and backs off.
+    Hiss,
 }
 
-pub const KINDS: usize = 22;
+pub const KINDS: usize = 27;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -221,6 +240,11 @@ impl Kind {
         Kind::Eat,
         Kind::Play,
         Kind::Travel,
+        Kind::Notice,
+        Kind::Approach,
+        Kind::Nose,
+        Kind::Ignore,
+        Kind::Hiss,
     ];
 
     /// A short lowercase name (for settings, logs and the AI).
@@ -248,6 +272,11 @@ impl Kind {
             Kind::Eat => "eat",
             Kind::Play => "play",
             Kind::Travel => "travel",
+            Kind::Notice => "notice",
+            Kind::Approach => "approach",
+            Kind::Nose => "nose",
+            Kind::Ignore => "ignore",
+            Kind::Hiss => "hiss",
         }
     }
 
@@ -1677,6 +1706,7 @@ impl Brain {
         if c.mood.welcome {
             v.push((Kind::Greet, 2.0));
         }
+        v.extend(crate::social::urges(c, now));
         for e in v.iter_mut() {
             e.1 *= self.novelty(e.0, now) * self.bias[kind_index(e.0)];
         }
@@ -1776,6 +1806,11 @@ impl Brain {
                 Box::new(Poke::new(c.rng, c.body.dir))
             }
             Kind::Avoid => Box::new(Avoid::new()),
+            Kind::Notice | Kind::Approach | Kind::Nose | Kind::Ignore | Kind::Hiss => match crate::social::make(c, k) {
+                Some(a) => a,
+                // Nobody there any more: back to what she was doing.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
             Kind::Startle => Box::new(Startle::new(c.rng)),
             Kind::Recover => Box::new(Recover::new(c.rng)),
             _ => {

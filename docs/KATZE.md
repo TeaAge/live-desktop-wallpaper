@@ -221,3 +221,18 @@ she tries again without them.
 
 "Uninstall …" of the windmill also quits the cat, deletes her autostart entry and, with the
 folder `%APPDATA%\Windmill`, everything she has saved, including the API key.
+
+## Several animals (groundwork, not in the program yet)
+
+The `windmill-cat` crate can hold several animals in one world (`cat/src/group.rs`): every
+animal is a whole cat with her own body, mood, needs, character and memory. Each one is told
+every frame what the others are doing (position, what they do, asleep or not, and what they
+show towards whom), remembers how well she knows each of them (familiarity grows with seeing
+them around, affinity with good meetings, and both are saved in her memory file as
+`bindung_<id>=…` lines) and has a first set of meetings, chosen by her mood, her character and
+that bond, never as a fixed sequence: noticing the other, walking over, touching noses (the other
+answers in kind), looking the other way, and a hiss followed by backing off when someone
+unwelcome comes close. The Windows program still runs one cat per process; the host side of this
+(one process for several animals, menus, settings) is future work.
+`cargo run --release -p windmill-cat --example meet -- out [strangers|friends|grumpy|day]`
+shows two cats meeting (a GIF and a contact sheet as PNG, or a text timeline for `day`).

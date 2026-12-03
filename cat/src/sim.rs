@@ -13,6 +13,7 @@ use crate::play::{Eat, Held, Petted, Play};
 use crate::raster::{Image, Raster};
 use crate::rig::{Anatomy, Pose, Skeleton};
 use crate::rng::Rng;
+use crate::social::{AnimalId, Bonds, Gesture, Peer, NOTICE_RANGE};
 use crate::toys::{Toy, ToyKind};
 use crate::voice::{synth, Purr};
 use crate::world::{Desk, World};
@@ -141,6 +142,12 @@ pub struct Cat {
     inviting: bool,
     time: f64,
     asleep: bool,
+    // Living with others (see `social`). Alone: id 0, no peers, nothing changes.
+    /// Who she is within a group.
+    pub id: AnimalId,
+    peers: Vec<Peer>,
+    bonds: Bonds,
+    gesture: Gesture,
 }
 
 impl Cat {
@@ -152,6 +159,7 @@ impl Cat {
             Some(t) => Mood::load(t),
             None => (Mood::default(), Needs::default()),
         };
+        let bonds = memory.map(Bonds::load).unwrap_or_default();
         mood.arrive(now);
         let world = World::build(desk, headroom(&settings));
         let graph = Graph::build(&world, Default::default());
@@ -218,6 +226,10 @@ impl Cat {
             inviting: false,
             time: now,
             asleep: false,
+            id: 0,
+            peers: Vec::new(),
+            bonds,
+            gesture: Gesture::None,
         }
     }
 
@@ -225,7 +237,46 @@ impl Cat {
     pub fn memory(&self) -> String {
         let mut m = self.mood.clone();
         m.last_seen = self.time;
-        m.save(&self.needs)
+        let mut text = m.save(&self.needs);
+        text.push_str(&self.bonds.save());
+        text
+    }
+
+    /// What she remembers about the other animals.
+    pub fn bonds(&self) -> &Bonds {
+        &self.bonds
+    }
+
+    /// What the others look like to her this frame (set before every `update`; leave empty
+    /// when she lives alone).
+    pub fn set_peers(&mut self, peers: Vec<Peer>) {
+        self.peers = peers;
+    }
+
+    /// The others as she sees them (what [`Cat::set_peers`] last gave her).
+    pub fn peers(&self) -> &[Peer] {
+        &self.peers
+    }
+
+    /// What the others see of her.
+    pub fn peer(&self) -> Peer {
+        Peer {
+            id: self.id,
+            pos: self.body.pos,
+            dir: self.body.dir,
+            scale: self.body.scale.x,
+            kind: self.brain.act.kind(),
+            stage: self.stage(),
+            asleep: self.asleep,
+            playing: self.playing(),
+            moving: self.body.busy_moving(),
+            gesture: self.gesture,
+        }
+    }
+
+    /// Is she there to be seen (not hidden, not gone for a full-screen program)?
+    pub fn visible(&self) -> bool {
+        !self.hidden && self.fade > 0.3
     }
 
     pub fn world(&self) -> &World {
@@ -421,6 +472,7 @@ impl Cat {
         self.fade = approach(self.fade, if invisible { 0.0 } else { 1.0 }, dt * 2.5);
         if invisible && self.fade <= 0.0 {
             self.paused = true;
+            self.gesture = Gesture::None;
             self.needs.tick(dt, &self.me, true, 0.0, input.hour);
             self.purr_level = 0.0;
             if self.playing() {
@@ -530,6 +582,7 @@ impl Cat {
                     play_sounds: self.settings.play_sounds,
                     size: self.settings.size,
                     last_call: &mut last_call,
+                    bonds: &mut self.bonds,
                 };
                 Petted::new(&mut c, asleep)
             };
@@ -547,6 +600,13 @@ impl Cat {
             }
         }
         let _ = kind;
+
+        // Others in sight become familiar over the days.
+        for p in &self.peers {
+            if !p.asleep && (p.pos - self.body.pos).len() / s < NOTICE_RANGE {
+                self.bonds.see(p.id, dt, self.me.curious);
+            }
+        }
 
         // ---- think and move ---------------------------------------------------------------------
         let senses = self.senses(input, user);
@@ -573,6 +633,7 @@ impl Cat {
                 play_sounds: self.settings.play_sounds,
                 size: self.settings.size,
                 last_call: &mut last_call,
+                bonds: &mut self.bonds,
             };
             self.brain.update(&mut c);
             let mut d = c.d;
@@ -596,6 +657,7 @@ impl Cat {
             self.pose = self.anim.update(dt, &d);
         }
         self.last_call = last_call;
+        self.gesture = out.gesture;
         if out.play_over {
             self.end_play();
         }
@@ -675,6 +737,8 @@ impl Cat {
         let r = view_rot(&self.pl);
         let cursor_cat = unproject(&self.pl, &r, input.cursor, 25.0);
         Senses {
+            id: self.id,
+            peers: self.peers.clone(),
             now: input.now,
             hour: input.hour,
             day: input.day,
