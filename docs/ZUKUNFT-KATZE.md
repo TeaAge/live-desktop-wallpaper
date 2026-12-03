@@ -14,7 +14,16 @@ Drei Grundsätze:
   trotzdem nichts.
 - **Man kann mit ihr spielen, und sie merkt sich, wie man sie behandelt** (Abschnitte 5 und 6).
 
-Dieses Dokument ist ein Plan, noch keine Umsetzung.
+Dieses Dokument war der Plan. Umgesetzt ist er inzwischen; wie man die Katze benutzt, steht in
+[KATZE.md](KATZE.md). Abweichungen vom Plan:
+
+- Statt DirectComposition pro Monitor zeichnet ein eigener Software-Renderer (Crate
+  `windmill-cat`, ohne Abhängigkeiten) in ein kleines Fenster genau um die Katze, das mit
+  `UpdateLayeredWindow` gezeigt wird. Die Katze ist ein eigener Prozess (`--katze`), so bleibt
+  das Hintergrundbild so sparsam wie vorher und läuft auch ohne sie.
+- Der Körper ist ein 3D-Skelett aus weichen Formen, gezeichnet mit Fellmuster, Glanz und
+  Schatten, statt eines 2D-Meshes; Skins als Sprite-Sheets gibt es nicht, dafür neun Fellarten
+  und eine individuelle Zeichnung aus ihrem Samen.
 
 ## 1. Wo die Katze lebt
 

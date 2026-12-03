@@ -13,6 +13,11 @@ hinter die Desktop-Symbole, auf jedem Monitor:
   Windows-Erweiterung), alles andere über Media Foundation, auf Wunsch mit Ton.
 - **Bilder und GIFs**.
 
+Dazu, unabhängig vom Hintergrund: **eine Katze, die auf dem Desktop lebt**. Sie läuft über
+Taskleiste und Fensterkanten, schläft auf stillen Fenstern, spielt mit Feder, Laserpunkt und
+Ball, lässt sich streicheln und merkt sich, wie man mit ihr umgeht; auf Wunsch mit KI
+(lokal über Ollama, Gespräche über Claude). Siehe [docs/KATZE.md](docs/KATZE.md).
+
 Gefunden werden die Wallpapers aus **Wallpaper Alive**, die Video-Wallpapers aus **Wallpaper
 Engine**, die Bibliothek von **Lively Wallpaper** und eigene Ordner. Fremdbibliothek ist nur
 der Video-Parser aus [cros-codecs](https://github.com/chromeos/cros-codecs) (BSD-3-Clause).
@@ -27,6 +32,8 @@ Browser-Debug-Ansicht, die C-Schnittstelle und die alte Maschinencode-Version li
 
 ```
 core/       windmill-core       reines Rust: Windmühlen-Simulation, Stile, Klänge (kein unsafe)
+cat/        windmill-cat        reines Rust: die Katze (Körper, Animation, Verhalten, Stimmung,
+                                Spielzeug, Stimme, Software-Renderer; kein unsafe)
 wallpaper/  windmill-wallpaper  das Programm
             app.rs        Monitore, Bildtakt, Pausenregeln, Ton-Bedingungen, Playlist, Tray-Menü
             gpu.rs        ein D3D11-Gerät für alles: Dreiecke, Shader, Swapchains
@@ -42,8 +49,10 @@ wallpaper/  windmill-wallpaper  das Programm
             launcher.rs   Einstellungsfenster mit Vorschaubildern, thumbs.rs macht sie
             update.rs     Update-Prüfung (abschaltbar, SHA-256-geprüft)
             install.rs    Einrichten, Autostart, Deinstallieren
+            katze/        die Katze als eigener Prozess (--katze): Fenster, Desktop-Karte,
+                          Tray-Menü, Ton, katze.ini, optionale KI (ki.rs, chat.rs)
 packaging/  winget-Manifeste, Anleitung zum Signieren
-docs/       Bilder, ZUKUNFT-KATZE.md (Plan für eine interaktive Desktop-Katze)
+docs/       Bilder, KATZE.md (die Desktop-Katze), ZUKUNFT-KATZE.md (ihr ursprünglicher Plan)
 ```
 
 ## Die Windmühle
@@ -326,7 +335,14 @@ Die Unit-Tests des Kerns prüfen die Invarianten aus dem Beweis:
 - Sehnen und Ringe entstehen bei jedem Treffer und verschwinden nach ihrer Lebensdauer.
 - Alle Stile erzeugen gültiges JSON und haben eindeutige Namen.
 
+Die Tests der Katze (`cat/`) laufen auch unter Linux und prüfen unter anderem: Plattformen
+aus Fenstern und Taskleiste, verdeckte Kanten, Wege über Fenster und Monitore, dass sie fällt,
+wenn ein Fenster schließt, und mitfährt, wenn es sich bewegt, dass Pfoten nicht rutschen,
+Stufen der Kränkung und Versöhnen, das Leckerli-Limit, ein ganzer simulierter Tag sowie
+Spielen, Streicheln und Ball. Unter Windows kommen Einstellungsdatei, JSON und die
+Adressprüfung der lokalen KI dazu.
+
 ```powershell
-cargo +stable-x86_64-pc-windows-gnu test -p windmill-core -p windmill-wallpaper --release
+cargo +stable-x86_64-pc-windows-gnu test --workspace --release
 ```
 

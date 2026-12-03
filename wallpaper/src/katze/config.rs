@@ -7,7 +7,7 @@ pub const SIZE_CHOICES: [f32; 4] = [0.75, 1.0, 1.35, 1.8];
 pub const QUALITY_NAMES: [&str; 3] = ["sparsam", "normal", "hoch"];
 
 /// Everything in `katze.ini`. Model names: "auto" picks one that is installed (local) or
-/// the newest small one the API lists (cloud).
+/// the newest Opus model the API lists (cloud); any other value is used as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub name: String,
@@ -139,7 +139,7 @@ impl Config {
     }
 
     pub fn to_text(&self) -> String {
-        let mut t = String::from("# Die Katze der Windmühle. Änderungen gelten nach einem Neustart der Katze.\n");
+        let mut t = String::from("# Die Katze der Windmühle. Änderungen gelten sofort, sobald die Datei gespeichert ist.\n");
         let mut kv = |k: &str, v: &str| {
             t.push_str(k);
             t.push('=');

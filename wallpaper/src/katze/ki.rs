@@ -560,7 +560,7 @@ impl Ki {
             self.present_since = None;
             self.away_since.get_or_insert(input.now - input.idle as f64);
         }
-        let quiet = input.fullscreen || input.away || cat.hidden;
+        let quiet = input.fullscreen || input.away || input.idle > 600.0 || cat.hidden;
         if quiet {
             return fx;
         }
