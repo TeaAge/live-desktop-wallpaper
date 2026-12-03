@@ -113,9 +113,9 @@ Miniaturbild. Oben wählt man, was laufen soll:
 
 Dateien und Ordner kann man ins Fenster ziehen. Rechts liegen vier Reiter:
 
-- **Darstellung**: Anpassung von Videos und Bildern; ist die Windmühle gewählt, ihre Stil,
-  Punkte, Tempo, Richtung, Startlinie, Spur, Leuchtkraft, Bildrate, automatische Wechsel,
-  Fortschritt.
+- **Darstellung**: Anpassung von Videos und Bildern, Bildrate aller Animationen (Videos
+  behalten ihre eigene); ist die Windmühle gewählt, ihre Stil, Punkte, Tempo, Richtung,
+  Startlinie, Spur, Leuchtkraft, automatische Wechsel, Fortschritt.
 - **Ton**: an/aus, Lautstärke, Klang der Windmühle und wann Ton erlaubt ist (siehe unten).
 - **Wechsel**: Überblenden, Zeitplan (z. B. ab 7 Uhr die Windmühle, ab 20 Uhr ein
   Nachtvideo), eigene Ordner.

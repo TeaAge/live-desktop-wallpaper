@@ -474,23 +474,82 @@ unsafe fn decode_thread(path: &Path, stream: &Stream, quit: &AtomicBool) {
 
 // ---- is another program playing something? ----------------------------------------------------
 
-/// Watches the audio sessions of the default output device.
+/// Watches the audio sessions of the default output device, on a thread of its own: asking
+/// every session for its level takes 100 ms and more with a browser playing, and on the main
+/// thread that held up two frames a second. It is asked only while something can be heard,
+/// at most every 3 s.
 pub struct SessionWatch {
-    manager: Com,
-    own_pid: u32,
+    playing: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl SessionWatch {
     pub fn new() -> Option<Self> {
+        let playing = Arc::new(AtomicBool::new(false));
+        let quit = Arc::new(AtomicBool::new(false));
+        let (p, q) = (playing.clone(), quit.clone());
+        let thread = std::thread::Builder::new()
+            .name("audio-sitzungen".into())
+            .spawn(move || unsafe {
+                CoInitializeEx(std::ptr::null_mut(), 0);
+                if let Some(sessions) = Sessions::new() {
+                    // Asking every session costs ~100 ms of CPU with a browser open. First a
+                    // single look at the whole output: in silence that is all it takes.
+                    let meter = default_device().ok().and_then(|dev| activate(&dev, &IID_IAUDIO_METER_INFORMATION).ok());
+                    let mut full_at: Option<Instant> = None;
+                    while !q.load(Ordering::Relaxed) {
+                        let mut peak = 1.0f32;
+                        if let Some(m) = &meter {
+                            vcall!(m, 3, fn(*mut f32) -> i32, &mut peak);
+                        }
+                        if peak < 0.002 {
+                            p.store(false, Ordering::Relaxed);
+                            full_at = None;
+                        } else if full_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+                            p.store(sessions.others_playing(), Ordering::Relaxed);
+                            full_at = Some(Instant::now());
+                        }
+                        std::thread::park_timeout(Duration::from_millis(500));
+                    }
+                }
+                CoUninitialize();
+            })
+            .ok()?;
+        Some(SessionWatch { playing, quit, thread: Some(thread) })
+    }
+
+    /// True if a session of another process was audible at the last look (at most ½ s ago).
+    pub fn others_playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for SessionWatch {
+    fn drop(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+        }
+    }
+}
+
+struct Sessions {
+    manager: Com,
+    own_pid: u32,
+}
+
+impl Sessions {
+    fn new() -> Option<Self> {
         unsafe {
             let dev = default_device().ok()?;
             let manager = activate(&dev, &IID_IAUDIO_SESSION_MANAGER2).ok()?;
-            Some(SessionWatch { manager, own_pid: GetCurrentProcessId() })
+            Some(Sessions { manager, own_pid: GetCurrentProcessId() })
         }
     }
 
     /// True if a session of another process is audible right now (meter above silence).
-    pub fn others_playing(&self) -> bool {
+    fn others_playing(&self) -> bool {
         unsafe {
             let mut en = Com::null();
             if vcall!(self.manager, 5, fn(*mut *mut c_void) -> i32, &mut en.0) < 0 {

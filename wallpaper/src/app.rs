@@ -289,8 +289,15 @@ struct Screen {
     /// The vertical blanks of this screen's monitor, for videos (see `lock_video`).
     clock: Option<VBlankClock>,
     clock_tried: bool,
-    /// Statistics: where between two blanks of the monitor video frames were sent (tenths).
+    /// The screen is on the primary monitor, whose blanks the main pacer follows.
+    on_primary: bool,
+    /// When the next frame goes out, for a screen paced on its own monitor's blanks.
+    send_at: Option<Instant>,
+    /// Statistics: where between two blanks of the monitor frames were sent (tenths), and the
+    /// time between two frames (whole milliseconds).
     phases: [u32; 10],
+    gaps: std::collections::BTreeMap<u32, u32>,
+    last_sent: Option<Instant>,
 }
 
 impl Screen {
@@ -317,7 +324,11 @@ impl Screen {
             folder_next: None,
             clock: None,
             clock_tried: false,
+            on_primary: false,
+            send_at: None,
             phases: [0; 10],
+            gaps: Default::default(),
+            last_sent: None,
         }
     }
 
@@ -413,6 +424,8 @@ struct App {
     next_tip: Instant,
     next_slow_check: Instant,
     next_sound_check: Instant,
+    /// Statistics: seconds the last cover and sound checks took.
+    took: (f64, f64),
     next_background: Instant,
     /// Playlist and schedule are compared now and then (by time: still images draw no frames).
     next_rotation_check: Instant,
@@ -598,6 +611,7 @@ impl App {
             next_tip: now,
             next_slow_check: now,
             next_sound_check: now,
+            took: (0.0, 0.0),
             next_background: now,
             next_rotation_check: now,
             user_paused: false,
@@ -1720,8 +1734,14 @@ impl App {
 
     /// Frames per second a scene gets (0 = every vertical blank).
     fn fps_cap(&self, pace: Pace) -> Option<u32> {
+        self.fps_cap_at(pace, self.refresh)
+    }
+
+    /// The same for a monitor with `refresh` Hz. The frame rate setting limits every scene.
+    fn fps_cap_at(&self, pace: Pace, refresh: u32) -> Option<u32> {
         let Pace::Vsync(cap) = pace else { return None };
-        let cap = if cap == 0 { self.refresh } else { cap.min(self.refresh) };
+        let limit = if self.settings.fps == 0 { refresh } else { self.settings.fps.min(refresh) };
+        let cap = if cap == 0 { limit } else { cap.min(limit) };
         Some(if self.on_battery && self.settings.battery == 1 { (cap / 2).max(5) } else { cap })
     }
 
@@ -1749,9 +1769,14 @@ impl App {
                             takt.push_str(&format!(" | M{}: {:?}", i + 1, sc.phases));
                         }
                         sc.phases = [0; 10];
+                        if !sc.gaps.is_empty() {
+                            let list: Vec<String> = sc.gaps.iter().map(|(ms, n)| format!("{ms}:{n}")).collect();
+                            log(&format!("Statistik: Abstände M{} (ms:Anzahl) {}", i + 1, list.join(" ")));
+                        }
+                        sc.gaps.clear();
                     }
                     if !takt.is_empty() {
-                        log(&format!("Statistik: Videobilder nach Zehnteln zwischen zwei Bildaufbauten{takt}"));
+                        log(&format!("Statistik: Bilder nach Zehnteln zwischen zwei Bildaufbauten{takt}"));
                     }
                     self.counts = [0; 4];
                     *start = Instant::now();
@@ -1769,8 +1794,16 @@ impl App {
             if self.gpu_lost && self.reattach_at.is_none_or(|t| Instant::now() >= t) {
                 self.recover_gpu();
             }
+            let m0 = Instant::now();
             self.maintain();
             let now = Instant::now();
+            if self.stats.is_some() {
+                let took = now - m0;
+                if took > Duration::from_millis(2) {
+                    log(&format!("Statistik: Pflege dauerte {:.1} ms (Fenster {:.1}, Ton {:.1})", took.as_secs_f64() * 1000.0, self.took.0 * 1000.0, self.took.1 * 1000.0));
+                }
+                self.took = (0.0, 0.0);
+            }
             if let Some(st) = self.stats.as_mut() {
                 st.4 += now - turn;
             }
@@ -1797,11 +1830,20 @@ impl App {
             // Which screens want frames, and how often.
             let mut vsync_fps = 0u32;
             let mut next_at: Option<Instant> = None;
-            for s in &self.screens {
+            for i in 0..self.screens.len() {
+                self.screens[i].send_at = None;
+                let s = &self.screens[i];
                 if !self.drawing(s) {
                     continue;
                 }
                 let pace = if s.fade.is_some() || s.redraw { Pace::Vsync(0) } else { s.scene.as_ref().unwrap().pace() };
+                if let Pace::Vsync(_) = pace {
+                    if let Some(t) = self.own_send_time(i, pace) {
+                        self.screens[i].send_at = Some(t);
+                        next_at = Some(next_at.map_or(t, |n: Instant| n.min(t)));
+                        continue;
+                    }
+                }
                 match pace {
                     Pace::Vsync(_) => vsync_fps = vsync_fps.max(self.fps_cap(pace).unwrap_or(60)),
                     Pace::At(t) => next_at = Some(next_at.map_or(t, |n: Instant| n.min(t))),
@@ -1826,8 +1868,13 @@ impl App {
                 }) {
                     self.set_hires_timer(false);
                     let timeout = (2000 * n / self.refresh.max(1)).clamp(20, 200);
-                    let r = unsafe { MsgWaitForMultipleObjectsEx(1, &event, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
-                    if r != WAIT_OBJECT_0 && r != WAIT_TIMEOUT {
+                    // Screens with their own time (other monitors, videos) wake us too.
+                    let mut handles = vec![event];
+                    if let Some(timer) = next_at.and_then(|t| self.arm_timer(t)) {
+                        handles.push(timer);
+                    }
+                    let r = unsafe { MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+                    if r >= WAIT_OBJECT_0 + handles.len() as u32 && r != WAIT_TIMEOUT {
                         continue; // messages first
                     }
                 } else {
@@ -1975,6 +2022,7 @@ impl App {
             self.check_rules();
         }
         if self.wallpaper && now >= self.next_cover_check {
+            let t0 = Instant::now();
             for i in 0..self.screens.len() {
                 let mut cover = None;
                 let mut open = 0;
@@ -2007,6 +2055,7 @@ impl App {
                     self.update_tray_later();
                 }
             }
+            self.took.0 = t0.elapsed().as_secs_f64();
             let any_covered = self.screens.iter().any(|s| s.covered.is_some());
             self.next_cover_check = now + Duration::from_millis(if any_covered { 500 } else { 1000 });
         }
@@ -2039,9 +2088,11 @@ impl App {
         }
         if now >= self.next_sound_check {
             self.next_sound_check = now + Duration::from_millis(500);
+            let t0 = Instant::now();
             if let Some(w) = &self.sessions {
                 self.others_playing = w.others_playing();
             }
+            self.took.1 = t0.elapsed().as_secs_f64();
             let gate = self.sound_gate();
             if let Some(s) = &self.sound {
                 if (s.volume() - gate).abs() > 1e-3 {
@@ -2202,6 +2253,7 @@ impl App {
             let force = s.redraw || s.fade.is_some();
             let due = force
                 || match pace {
+                    Pace::Vsync(_) if s.send_at.is_some() => s.send_at.is_some_and(|t| t <= Instant::now()),
                     Pace::Vsync(_) => {
                         // The loop wakes every n-th vertical blank (n = refresh / cap, see run):
                         // on 200 Hz with 60 wanted that is every 15 ms, a little less than 1/60 s.
@@ -2282,6 +2334,11 @@ impl App {
                     }
                 }
                 if self.stats.is_some() {
+                    let sent = Instant::now();
+                    if let Some(prev) = s.last_sent {
+                        *s.gaps.entry((sent - prev).as_secs_f64().mul_add(1000.0, 0.5) as u32).or_insert(0) += 1;
+                    }
+                    s.last_sent = Some(sent);
                     // Where between two blanks of this monitor the frame went out.
                     if let Some((blank, period)) = s.clock.as_ref().and_then(|c| c.sample()) {
                         let since = Instant::now().saturating_duration_since(blank).as_secs_f64();
@@ -2308,18 +2365,50 @@ impl App {
 
     /// A video on one monitor whose refresh is a multiple of its frame rate (30 fps on 60 Hz)
     /// follows that monitor's vertical blanks, so every frame stays equally long.
-    fn lock_video(&mut self, i: usize) {
+    /// The last vertical blank of the monitor screen `i` is on and the time between two
+    /// (None for a screen spread over several monitors, or until it is known).
+    fn screen_clock(&mut self, i: usize) -> Option<(Instant, Duration)> {
         let s = &mut self.screens[i];
-        let Some(fps) = s.scene.as_ref().and_then(|sc| sc.frame_rate()) else { return };
         if s.monitors.len() != 1 {
-            return;
+            return None;
         }
         if s.clock.is_none() && !s.clock_tried {
             s.clock_tried = true;
-            let device = desktop::monitors().into_iter().find(|m| m.rect == s.monitors[0]).map(|m| m.device);
-            s.clock = device.and_then(|d| VBlankClock::new(&d));
+            let m = desktop::monitors().into_iter().find(|m| m.rect == s.monitors[0])?;
+            s.on_primary = m.primary;
+            s.clock = VBlankClock::new(&m.device);
         }
-        let Some((blank, period)) = s.clock.as_ref().and_then(|c| c.sample()) else { return };
+        s.clock.as_ref().and_then(|c| c.sample())
+    }
+
+    /// For a screen on another monitor than the primary (whose blanks pace the main loop):
+    /// when its next frame should go out, on its own monitor's blanks. A fifth of a blank after
+    /// one, so it is shown at the next; every k-th blank for the wanted frame rate. On 200 Hz
+    /// and 60 Hz together the primary's rhythm (every 3rd blank = 66.7/s) would not fit 60 Hz:
+    /// now and then a frame would stay twice as long.
+    fn own_send_time(&mut self, i: usize, pace: Pace) -> Option<Instant> {
+        if std::env::var_os("WINDMILL_KEIN_TAKTFANG").is_some() {
+            return None;
+        }
+        let (blank, period) = self.screen_clock(i)?;
+        if self.screens[i].on_primary {
+            return None;
+        }
+        let p = period.as_secs_f64();
+        let refresh = (1.0 / p).round().max(1.0) as u32;
+        let cap = self.fps_cap_at(pace, refresh)?.max(1);
+        let every = ((refresh as f64 / cap as f64).round() as u32).max(1) as f64;
+        let s = &self.screens[i];
+        let earliest = (s.last_frame + Duration::from_secs_f64((every - 0.5) * p)).max(Instant::now());
+        let since = earliest.saturating_duration_since(blank).as_secs_f64() / p;
+        let slot = (since - 0.2).ceil().max(0.0) + 0.2;
+        Some(blank + Duration::from_secs_f64(slot * p))
+    }
+
+    fn lock_video(&mut self, i: usize) {
+        let Some(fps) = self.screens[i].scene.as_ref().and_then(|sc| sc.frame_rate()) else { return };
+        let Some((blank, period)) = self.screen_clock(i) else { return };
+        let s = &mut self.screens[i];
         let ratio = 1.0 / period.as_secs_f64() / fps;
         if ratio < 0.97 || (ratio - ratio.round()).abs() > 0.03 || std::env::var_os("WINDMILL_KEIN_TAKTFANG").is_some() {
             return;
@@ -2392,6 +2481,24 @@ impl App {
 
     /// Sleep until `when` or until a message arrives. A high-resolution waitable timer is
     /// precise without raising the system-wide timer resolution.
+    /// The high-resolution timer, set to go off at `when` (None where there is none).
+    fn arm_timer(&mut self, when: Instant) -> Option<HANDLE> {
+        if self.timer == 0 {
+            // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (Windows 10 1803+), TIMER_ALL_ACCESS
+            self.timer = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0x2, 0x1F_0003) };
+            if self.timer == 0 {
+                self.timer = -1;
+            }
+        }
+        if self.timer <= 0 {
+            return None;
+        }
+        let left = when.saturating_duration_since(Instant::now());
+        let due = -((left.as_nanos() / 100) as i64).max(1); // relative, in 100 ns
+        unsafe { SetWaitableTimer(self.timer, &due, 0, std::ptr::null(), std::ptr::null(), 0) };
+        Some(self.timer)
+    }
+
     fn sleep_until(&mut self, when: Instant) {
         let left = when.saturating_duration_since(Instant::now());
         if left.is_zero() {
