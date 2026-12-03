@@ -1,0 +1,7 @@
+[package]
+name = "windmill-cat"
+description = "A desktop cat: body, animation, behaviour, mood and a software renderer (no dependencies, no I/O)."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

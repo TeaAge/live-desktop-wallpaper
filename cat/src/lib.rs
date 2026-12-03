@@ -1,0 +1,19 @@
+//! A cat that lives on the desktop.
+//!
+//! This crate is everything about the cat that does not depend on an operating system: her
+//! body and how it moves, what she wants and feels, how she plays, and a software renderer
+//! that turns a frame of her into premultiplied pixels. The Windows program only has to
+//! describe the desktop (monitors, windows, taskbar, mouse), feed in what the person does,
+//! and show the pixels in a transparent window.
+//!
+//! No dependencies, no I/O, no unsafe code.
+
+#![forbid(unsafe_code)]
+
+pub mod coat;
+pub mod math;
+pub mod model;
+pub mod png;
+pub mod raster;
+pub mod rig;
+pub mod rng;
