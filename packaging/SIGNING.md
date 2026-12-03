@@ -1,21 +1,21 @@
-# Signieren der exe
+# Signing the exe
 
-Ohne Signatur zeigt Windows beim ersten Start „Der Computer wurde durch Windows geschützt“.
-Mit einer Code-Signatur verschwindet die Warnung, sobald das Zertifikat genug Ansehen hat.
+Without a signature, Windows shows "Windows protected your PC" on the first start. With a code
+signature the warning disappears once the certificate has built up enough reputation.
 
-## Kostenlos für Open Source: SignPath Foundation
+## Free for open source: SignPath Foundation
 
-1. Auf <https://signpath.org> das Projekt anmelden (GitHub-Repository, Lizenz, Beschreibung).
-   Das muss der Inhaber des Repositorys selbst tun.
-2. Nach der Freigabe im SignPath-Projekt ein „Artifact configuration“ für eine einzelne
-   PE-Datei anlegen und eine Signing Policy (z. B. `release-signing`).
-3. Im GitHub-Repository unter Settings → Secrets and variables → Actions eintragen:
+1. Register the project at <https://signpath.org> (GitHub repository, licence, description).
+   The owner of the repository has to do this themselves.
+2. After approval, create an "Artifact configuration" for a single PE file in the SignPath
+   project, and a signing policy (e.g. `release-signing`).
+3. In the GitHub repository under Settings → Secrets and variables → Actions, add:
    - Secrets: `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`
-   - Variablen: `SIGNPATH_PROJECT`, `SIGNPATH_POLICY`
-4. Ab dann signiert `.github/workflows/release.yml` jede getaggte Version automatisch, bevor die
-   Prüfsumme berechnet und der Release-Entwurf angelegt wird.
+   - Variables: `SIGNPATH_PROJECT`, `SIGNPATH_POLICY`
+4. From then on `.github/workflows/release.yml` signs every tagged version automatically,
+   before the checksum is calculated and the draft release is created.
 
 ## Alternative: Azure Trusted Signing
 
-Etwa 10 US-Dollar im Monat, Identitätsprüfung durch Microsoft. Eingebunden würde es an
-derselben Stelle im Workflow (Schritt „Sign“) mit `azure/trusted-signing-action`.
+About 10 US dollars a month, identity check by Microsoft. It would be integrated at the same
+place in the workflow (step "Sign") with `azure/trusted-signing-action`.

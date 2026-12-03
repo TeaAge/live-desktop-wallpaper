@@ -1,62 +1,61 @@
-# Windmühle – Wallpaper-Engine für Windows
+# Windmühle (Windmill) – wallpaper engine for Windows
 
-Eine kleine, sehr sparsame Wallpaper-Engine für Windows, geschrieben in Rust. Sie zeichnet
-hinter die Desktop-Symbole, auf jedem Monitor:
+A small, very frugal wallpaper engine for Windows, written in Rust. It draws behind the desktop
+icons, on every monitor:
 
-- **Simulationen**: die Windmühle aus der IMO 2011 (Aufgabe 2), Spiel des Lebens,
-  Vogelschwarm, Reaktion und Diffusion, Doppelpendel, Lorenz-Attraktor, Fourier-Epizykel,
-  Sonnensystem in Echtzeit, Mandelbrot-Zoom, Himmel nach Tageszeit, Polarlicht, Plasma, ein
-  Klangspektrum, das auf den Ton des PCs reagiert, und das Katzenhaus mit Pixel-Katzen
-  (siehe [docs/KATZE.md](docs/KATZE.md)).
-- **Shader**: eigene HLSL-Dateien und Shadertoy-GLSL (`mainImage`, `iTime`, `iMouse`, Ton
-  als `iChannel0`).
-- **Videos**: eigener Decoder für H.264 und HEVC direkt auf der Grafikkarte (ohne
-  Windows-Erweiterung), alles andere über Media Foundation, auf Wunsch mit Ton.
-- **Bilder und GIFs**.
+- **Simulations**: the windmill from IMO 2011 (problem 2), Game of Life, bird flock,
+  reaction-diffusion, double pendulum, Lorenz attractor, Fourier epicycles, the solar system in
+  real time, Mandelbrot zoom, sky by time of day, aurora, plasma, a sound spectrum that reacts
+  to the sound of the PC, and the cat house with pixel cats (see
+  [docs/KATZE.md](docs/KATZE.md)).
+- **Shaders**: your own HLSL files and Shadertoy GLSL (`mainImage`, `iTime`, `iMouse`, sound as
+  `iChannel0`).
+- **Videos**: its own decoder for H.264 and HEVC directly on the graphics card (no Windows
+  extension needed), everything else through Media Foundation, with sound on request.
+- **Pictures and GIFs**.
 
-Dazu, unabhängig vom Hintergrund: **eine Katze, die auf dem Desktop lebt**. Sie läuft über
-Taskleiste und Fensterkanten, schläft auf stillen Fenstern, spielt mit Feder, Laserpunkt und
-Ball, lässt sich streicheln und merkt sich, wie man mit ihr umgeht; auf Wunsch mit KI
-(lokal über Ollama, Gespräche über Claude). Siehe [docs/KATZE.md](docs/KATZE.md).
+On top of that, independent of the background: **a cat that lives on the desktop**. She walks
+over the taskbar and window edges, sleeps on quiet windows, plays with a feather, a laser dot
+and a ball, lets herself be petted and remembers how she is treated; with AI if you want it
+(local through Ollama, conversations through Claude). See [docs/KATZE.md](docs/KATZE.md).
 
-Gefunden werden die Wallpapers aus **Wallpaper Alive**, die Video-Wallpapers aus **Wallpaper
-Engine**, die Bibliothek von **Lively Wallpaper** und eigene Ordner. Fremdbibliothek ist nur
-der Video-Parser aus [cros-codecs](https://github.com/chromeos/cros-codecs) (BSD-3-Clause).
+Wallpapers are found in **Wallpaper Alive**, video wallpapers in **Wallpaper Engine**, the
+library of **Lively Wallpaper**, and your own folders. The only third-party library is the video
+parser from [cros-codecs](https://github.com/chromeos/cros-codecs) (BSD-3-Clause).
 
-Dieser Branch enthält nur die Wallpaper-Engine (`core/` und `wallpaper/`). Die
-Browser-Debug-Ansicht, die C-Schnittstelle und die alte Maschinencode-Version liegen auf
-`main`.
+This branch contains only the wallpaper engine (`core/`, `cat/` and `wallpaper/`). The browser
+debug view, the C interface and the old machine-code version are on `main`.
 
-**Herunterladen:** `Windmuehle.exe` aus den
-[Releases](https://github.com/TeaAge/windmill/releases/latest) laden, doppelklicken,
-„Starten“.
+**Download:** get `Windmuehle.exe` from the
+[releases](https://github.com/TeaAge/windmill/releases/latest), double-click it, press
+"Start".
 
 ```
-core/       windmill-core       reines Rust: Windmühlen-Simulation, Stile, Klänge (kein unsafe)
-cat/        windmill-cat        reines Rust: die Katze (Körper, Animation, Verhalten, Stimmung,
-                                Spielzeug, Stimme, Software-Renderer; kein unsafe)
-wallpaper/  windmill-wallpaper  das Programm
-            app.rs        Monitore, Bildtakt, Pausenregeln, Ton-Bedingungen, Playlist, Tray-Menü
-            gpu.rs        ein D3D11-Gerät für alles: Dreiecke, Shader, Swapchains
-            scene.rs      Szenen-Schnittstelle, Bibliothekswert → Szene
-            scenes/       windmill, sims (Leben, Schwarm, Pendel, …), reaction, shader (HLSL),
+core/       windmill-core       pure Rust: windmill simulation, styles, sounds (no unsafe)
+cat/        windmill-cat        pure Rust: the cat (body, animation, behaviour, mood, toys,
+                                voice, software renderer; no unsafe)
+wallpaper/  windmill-wallpaper  the program
+            app.rs        monitors, frame pacing, pause rules, sound conditions, playlist, tray menu
+            gpu.rs        one D3D11 device for everything: triangles, shaders, swap chains
+            scene.rs      scene interface, library value → scene
+            scenes/       windmill, sims (Life, flock, pendulum, …), reaction, shader (HLSL),
                           glsl (Shadertoy, OpenGL), picture, video
-            dxva.rs       eigener H.264- und HEVC-Decoder auf der GPU (D3D11/DXVA)
-            video.rs      Videos: eigener Decoder oder Media Foundation
-            mp4.rs        MP4-Leser (avcC/hvcC, Sample-Tabellen)
-            sound.rs      Mischer (WASAPI), Videoton, „anderes Programm spielt Ton“, Loopback-Spektrum
-            desktop.rs    Hintergrund-Ebene (auch Windows 11 24H2), Monitore, Verdeckt-Erkennung
-            library.rs    Hintergründe finden (Wallpaper Alive, Wallpaper Engine, Lively, Ordner)
-            launcher.rs   Einstellungsfenster mit Vorschaubildern, thumbs.rs macht sie
-            update.rs     Update-Prüfung (abschaltbar, SHA-256-geprüft)
-            install.rs    Einrichten, Autostart, Deinstallieren
-            katze/        die Katze als eigener Prozess (--katze): Fenster, Desktop-Karte,
-                          Tray-Menü, Ton, katze.ini, optionale KI (ki.rs, chat.rs)
-packaging/  winget-Manifeste, Anleitung zum Signieren
-docs/       Bilder, KATZE.md (die Desktop-Katze), ZUKUNFT-KATZE.md (ihr ursprünglicher Plan)
+            dxva.rs       own H.264 and HEVC decoder on the GPU (D3D11/DXVA)
+            video.rs      videos: own decoder or Media Foundation
+            mp4.rs        MP4 reader (avcC/hvcC, sample tables)
+            sound.rs      mixer (WASAPI), video sound, "another program plays sound", loopback spectrum
+            desktop.rs    wallpaper layer (also Windows 11 24H2), monitors, covered detection
+            library.rs    finding wallpapers (Wallpaper Alive, Wallpaper Engine, Lively, folders)
+            launcher.rs   settings window with thumbnails, thumbs.rs makes them
+            update.rs     update check (can be switched off, SHA-256 verified)
+            install.rs    setup, autostart, uninstall
+            katze/        the cat as her own process (--katze): window, desktop map,
+                          tray menu, sound, katze.ini, optional AI (ki.rs, chat.rs)
+packaging/  winget manifests, signing guide
+docs/       pictures, KATZE.md (the desktop cat), ZUKUNFT-KATZE.md (her original plan)
 ```
 
-## Die Windmühle
+## The windmill
 
 | | | |
 |---|---|---|
@@ -64,286 +63,277 @@ docs/       Bilder, KATZE.md (die Desktop-Katze), ZUKUNFT-KATZE.md (ihr ursprün
 | ![Neon](docs/stile/4-neon.jpg) **4 Neon** | ![Minimal](docs/stile/5-minimal.jpg) **5 Minimal** | ![Fadenkunst](docs/stile/6-fadenkunst.jpg) **6 Fadenkunst** *(exp.)* |
 | ![Kosmos](docs/stile/7-kosmos.jpg) **7 Kosmos** *(exp.)* | ![Kaleidoskop](docs/stile/8-kaleidoskop.jpg) **8 Kaleidoskop** *(exp.)* | ![Oszilloskop](docs/stile/9-oszilloskop.jpg) **9 Oszilloskop** *(exp.)* |
 
-### Stile
+### Styles
 
-Jeder Stil ist im Kern ein Datensatz (`core/src/style.rs`). Die Oberfläche setzt jede
-Effekt-Art einmal um, der Stil wählt nur die Parameter. So sieht er auf jeder Plattform gleich
-aus.
+At its core, every style is a data record (`core/src/style.rs`). The user interface implements
+each effect type once, and the style only chooses the parameters. That way it looks the same on
+every platform. The style names are the same in both languages.
 
-- **Klassik**: goldene Linie mit weichem Fächer auf Nachtblau.
-- **Aurora**: Polarlicht. Die Farbe folgt der Richtung der Linie, der Fächer leuchtet lange nach.
-- **Tinte**: Tusche auf Papier, Tintenringe bei jedem Treffer, roter Siegelpunkt.
-- **Neon**: Synthwave mit Gitterboden bis zum Horizont.
-- **Minimal**: Schwarz und Weiß ohne Effekte.
-- **Fadenkunst** *(experimentell)*: Bei jedem Treffer bleibt die ganze Linie als Faden stehen.
-  Daraus wachsen Hüllkurven.
-- **Kosmos** *(experimentell)*: Sternenhimmel. Aufeinanderfolgende Drehpunkte werden zu
-  Sternbildern verbunden.
-- **Kaleidoskop** *(experimentell)*: sechsfach gedreht und gespiegelt, in allen
-  Regenbogenfarben.
-- **Oszilloskop** *(experimentell)*: grüner Phosphor mit Raster und Scanlines.
+- **Klassik** (classic): golden line with a soft fan on night blue.
+- **Aurora**: northern lights. The colour follows the direction of the line, the fan glows for a
+  long time.
+- **Tinte** (ink): ink on paper, ink rings at every hit, a red seal dot.
+- **Neon**: synthwave with a grid floor out to the horizon.
+- **Minimal**: black and white without effects.
+- **Fadenkunst** (string art, *experimental*): at every hit the whole line stays behind as a
+  thread. Envelope curves grow out of it.
+- **Kosmos** (cosmos, *experimental*): starry sky. Consecutive pivots are connected into
+  constellations.
+- **Kaleidoskop** (kaleidoscope, *experimental*): rotated sixfold and mirrored, in all the
+  colours of the rainbow.
+- **Oszilloskop** (oscilloscope, *experimental*): green phosphor with a grid and scanlines.
 
-Beim Wechsel blenden die Stile weich ineinander über.
+When switching, the styles blend softly into each other.
 
-Startlinien:
-- **Balanced (Beweis)**: die Konstruktion aus dem Beweis. Jeder Punkt wird in jeder halben
-  Umdrehung Drehpunkt.
-- **Random**: zufälliger Drehpunkt und zufällige Richtung.
-- **Hull edge**: eine Stützgerade der konvexen Hülle. Nur die Ecken der Hülle werden je
-  besucht. Das zeigt, warum die Wahl der Startlinie wichtig ist.
+Start lines:
+- **Balanced (proof)**: the construction from the proof. Every point becomes a pivot in every
+  half turn.
+- **Random**: random pivot and random direction.
+- **Hull edge**: a supporting line of the convex hull. Only the corners of the hull are ever
+  visited. This shows why the choice of the start line matters.
 
-## Das Hintergrundbild
+## The wallpaper
 
-### Einrichten
+### Setting up
 
-1. [`Windmuehle.exe`](https://github.com/TeaAge/windmill/releases/latest) herunterladen.
-2. Doppelklicken. Windows zeigt bei neuen, unsignierten Programmen vielleicht „Der Computer
-   wurde durch Windows geschützt“: auf „Weitere Informationen“ und dann „Trotzdem ausführen“
-   klicken.
-3. Links einen Hintergrund wählen und auf **Starten** klicken. Fertig.
+1. Download [`Windmuehle.exe`](https://github.com/TeaAge/windmill/releases/latest).
+2. Double-click it. For new, unsigned programs Windows may show "Windows protected your PC":
+   click "More info" and then "Run anyway".
+3. Choose a wallpaper on the left and click **Start**. Done.
 
-Voraussetzung: Windows 10 oder 11 (64 Bit) mit Direct3D 11. Getestet ist es auf Windows 10 mit
-einer NVIDIA-Karte und zwei Monitoren. Windows 11 (auch 24H2) und andere Grafikkarten sind
-noch ungetestet.
+Requirements: Windows 10 or 11 (64-bit) with Direct3D 11. It is tested on Windows 10 with an
+NVIDIA card and two monitors. Windows 11 (also 24H2) and other graphics cards are still
+untested.
 
-„Starten“ kopiert das Programm nach `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen Eintrag im
-Startmenü an, startet die Windmühle mit Windows (abschaltbar) und startet sie sofort. Eine
-Datei, die man auf die exe zieht, wird sofort zum Hintergrund.
+"Start" copies the program to `%LOCALAPPDATA%\Programs\Windmuehle`, creates an entry in the Start
+menu, starts the windmill with Windows (can be switched off) and starts it right away. A file
+dragged onto the exe immediately becomes the wallpaper.
 
-![Einstellungsfenster](docs/launcher.png)
+![Settings window](docs/launcher.png)
 
-Das Einstellungsfenster zeigt links jeden Hintergrund als Vorschaubild. Simulationen werden
-dafür kurz echt gerendert, Videos zeigen das Vorschaubild ihrer Quelle oder Windows'
-Miniaturbild. Oben wählt man, was laufen soll:
+The settings window shows every wallpaper as a thumbnail on the left. Simulations are briefly
+rendered for real for this; videos show the thumbnail of their source or the Windows
+thumbnail. At the top you choose what should run:
 
-- **Ein Hintergrund**: Ein Klick auf ein Bild nimmt es. Darüber die Monitore: alle gleich,
-  nur Monitor 1, 2, … (jeder bekommt sein eigenes Bild) oder ein Bild über alle gespannt.
-- **Playlist**: Ein Klick nimmt ein Bild dazu oder wieder heraus, daneben stehen Intervall
-  und Zufall.
+- **One wallpaper**: a click on a picture takes it. Above it are the monitors: all the same,
+  only monitor 1, 2, … (each one gets its own picture) or one picture spanned over all of them.
+- **Playlist**: a click adds a picture or removes it again; next to it are the interval and
+  random order.
 
-Dateien und Ordner kann man ins Fenster ziehen. Rechts liegen vier Reiter:
+You can drag files and folders into the window. On the right are four tabs:
 
-- **Darstellung**: Anpassung von Videos und Bildern, Bildrate aller Animationen (Videos
-  behalten ihre eigene); ist die Windmühle gewählt, ihre Stil, Punkte, Tempo, Richtung,
-  Startlinie, Spur, Leuchtkraft, automatische Wechsel, Fortschritt.
-- **Ton**: an/aus, Lautstärke, Klang der Windmühle und wann Ton erlaubt ist (siehe unten).
-- **Wechsel**: Überblenden, Zeitplan (z. B. ab 7 Uhr die Windmühle, ab 20 Uhr ein
-  Nachtvideo), eigene Ordner.
-- **System**: Akkubetrieb, Ruhen bei verdecktem Desktop, Fernzugriff und bestimmten
-  Programmen, Standbilder an Windows übergeben, Maus, Tastenkürzel, Sprache (Deutsch/
-  Englisch), Update-Prüfung, Autostart.
+- **Look**: fit of videos and pictures, frame rate of all animations (videos keep their own);
+  if the windmill is chosen, its style, points, speed, direction, start line, trail, glow,
+  automatic changes, progress.
+- **Sound**: on/off, volume, the windmill's sound and when sound is allowed (see below).
+- **Changing**: crossfade, schedule (e.g. the windmill from 7 o'clock, a night video from 20
+  o'clock), own folders.
+- **System**: battery operation, resting while the desktop is covered, with remote access and
+  with certain programs, handing still images to Windows, mouse, hotkeys, language
+  (German/English), update check, autostart.
 
-Läuft der Hintergrund, wirkt jede Änderung sofort, ohne Neustart. Das Menü am Symbol in
-der Taskleiste hat die wichtigsten Einstellungen, dazu Pause, nächster Hintergrund, Ton und
-Beenden.
+While the wallpaper is running, every change takes effect immediately, without a restart. The
+menu on the tray icon has the most important settings, plus pause, next wallpaper, sound and
+quit.
 
-**Tastenkürzel** (abschaltbar): Strg+Alt+P Pause, Strg+Alt+N nächster Hintergrund,
-Strg+Alt+M Ton an/aus. Ist ein Kürzel schon vergeben, steht das im Protokoll.
+**Hotkeys** (can be switched off): Ctrl+Alt+P pause, Ctrl+Alt+N next wallpaper, Ctrl+Alt+M
+sound on/off. If a hotkey is already taken, the log says so.
 
-**Entfernen:** In den Windows-Einstellungen unter „Apps & Features“ → „Windmühle“ →
-Deinstallieren, oder im Einstellungsfenster „Deinstallieren …“.
+**Removing:** in the Windows settings under "Apps & features" → "Windmühle" → Uninstall, or
+"Uninstall …" in the settings window.
 
-### Was es zeigen kann
+### What it can show
 
-| Art | Weg |
+| Kind | How |
 |---|---|
-| Windmühle und andere Simulationen | Rust, gezeichnet als Dreiecke mit einem Upload pro Bild |
-| Reaktion und Diffusion | Gray-Scott auf der GPU (zwei Float-Texturen im Wechsel) |
-| Mandelbrot, Himmel, Polarlicht, Plasma, eigene `.hlsl` | Pixel-Shader auf D3D11; weiche Shader in halber Auflösung |
-| Shadertoy-GLSL (`.glsl`, `.frag`) | OpenGL 3.3, nur solange so ein Shader läuft |
-| Video H.264 und HEVC (MP4) | eigener Decoder: Hardware-Decoder der GPU direkt über D3D11/DXVA, Bild bleibt auf der GPU |
-| Video WebM/VP9, AV1, MKV, … | Media Foundation (VP9/AV1 brauchen die kostenlosen Windows-Erweiterungen) |
-| GIF | jedes Einzelbild einmal als Textur, ein Zeitgeber weckt nur zum nächsten Bild |
-| Bild | einmal gezeichnet, danach läuft nichts; auf Wunsch übernimmt Windows selbst |
+| Windmill and other simulations | Rust, drawn as triangles with one upload per frame |
+| Reaction-diffusion | Gray-Scott on the GPU (two float textures used alternately) |
+| Mandelbrot, sky, aurora, plasma, your own `.hlsl` | pixel shaders on D3D11; soft shaders at half resolution |
+| Shadertoy GLSL (`.glsl`, `.frag`) | OpenGL 3.3, only while such a shader is running |
+| Video H.264 and HEVC (MP4) | own decoder: the GPU's hardware decoder directly through D3D11/DXVA, the picture stays on the GPU |
+| Video WebM/VP9, AV1, MKV, … | Media Foundation (VP9/AV1 need the free Windows extensions) |
+| GIF | every single frame once as a texture, a timer wakes only for the next frame |
+| Picture | drawn once, nothing runs afterwards; Windows itself takes over on request |
 
-Eigene Shader liegen in `%APPDATA%\Windmill\shader` (beim ersten Start mit zwei Beispielen)
-oder irgendwo, über „Andere Datei …“. HLSL-Shader schreiben
-`float4 mainImage(float2 fragCoord)` und haben `iTime`, `iResolution`, `iMouse`, `iDate`,
-`iFrame`, `iAudio[8]` (32 Frequenzbänder) und `iChannel0`. GLSL-Shader sind Shadertoy-Code,
-wie er ist.
+Your own shaders live in `%APPDATA%\Windmill\shader` (with two examples on first start) or
+anywhere, through "Other file …". HLSL shaders write `float4 mainImage(float2 fragCoord)` and
+have `iTime`, `iResolution`, `iMouse`, `iDate`, `iFrame`, `iAudio[8]` (32 frequency bands) and
+`iChannel0`. GLSL shaders are Shadertoy code as it is.
 
-**Mehrere Monitore**: Jeder Monitor hat sein eigenes Fenster. Zeigen zwei Monitore dasselbe
-Video oder GIF, teilen sie sich Decoder und Texturen. Nur die Skalierung läuft pro Monitor.
-Verdeckt ein Vollbildspiel einen Monitor, ruht nur dieser.
+**Several monitors**: every monitor has its own window. If two monitors show the same video or
+GIF, they share the decoder and the textures. Only the scaling runs per monitor. If a
+full-screen game covers one monitor, only that one rests.
 
-**Wechsel**: Playlist, Zeitplan und Ordner-Diashows blenden weich über (einstellbar).
+**Changing**: playlist, schedule and folder slide shows crossfade softly (adjustable).
 
-### Ton
+### Sound
 
-Aus als Standard. Eingeschaltet spielen Videos mit Tonspur ihren Ton, und die Windmühle
-spielt bei jedem Treffer eine Note (Zupfen, Glocke, Marimba oder Klick, pentatonisch). Ton ist
-nur zu hören, wenn alle gewählten Bedingungen passen:
+Off by default. When switched on, videos with a sound track play their sound, and the windmill
+plays a note at every hit (pluck, bell, marimba or click, pentatonic). Sound is only heard when
+all chosen conditions hold:
 
-- kein Fenster offen (freier Desktop),
-- der Desktop ist im Vordergrund,
-- kein anderes Programm spielt gerade Ton (über die Audio-Sitzungen von Windows).
+- no window is open (free desktop),
+- the desktop is in front,
+- no other program is playing sound at the moment (through the audio sessions of Windows).
 
-Bei Vollbild, Sperre, Pause und verdecktem Desktop ist es ohnehin still. Der Ton blendet in
-einer Viertelsekunde ein und aus. Beim eigenen Decoder ist der Ton die Uhr, und das Bild folgt
-ihm. Ohne etwas zu spielen, ist das Audiogerät geschlossen.
+During full screen, lock, pause and a covered desktop it is silent anyway. The sound fades in
+and out within a quarter of a second. With the own decoder the sound is the clock and the
+picture follows it. While nothing is playing, the audio device is closed.
 
-### Sparsam
+### Frugal
 
-Gemessen auf einer GTX 1080 Ti (i7-7700) mit 200-Hz-Monitor, CPU-Anteil eines Kerns. 1.1 und
-1.2 liefen jeweils direkt nacheinander unter denselben Bedingungen. Die Videos wurden in einem
-starken Energiesparmodus gemessen (die absoluten Werte sind dort höher als bei vollem Takt, die
-Verhältnisse gelten trotzdem); Windmühle und Simulationen bei vollem Takt. Auf 200 Hz zeichnet
-„60 Bilder/s“ jedes dritte Bild, also 67 Bilder/s.
+Measured on a GTX 1080 Ti (i7-7700) with a 200 Hz monitor, CPU share of one core. 1.1 and 1.2
+were each run directly one after the other under the same conditions. The videos were measured
+in a strong power-saving mode (the absolute values are higher there than at full clock speed,
+the ratios still hold); the windmill and the simulations at full clock speed. On 200 Hz,
+"60 frames/s" draws every third frame, so 67 frames/s.
 
-| Hintergrund | 1.1 | 1.2 |
+| Wallpaper | 1.1 | 1.2 |
 |---|---|---|
-| Windmühle, Fenster 1920×1080, 60 Bilder/s | 6,0 %, 159 MB RAM | **5,3 %, 63 MB RAM** |
-| Windmühle als Hintergrund auf zwei Monitoren (2560×1440 + 1920×1080) | – (nur ein Monitor) | 8–11 % |
-| Video 4K60 H.264, Fenster 1920×1080 | 33 % (Media Foundation) | **11 %** (eigener Decoder) |
-| Video 4K30 H.264, Fenster 1920×1080 | 16 % | **11 %** |
-| Video 4K30 HEVC, Fenster 1920×1080 | 17 % | **9 %** |
-| Bild als Hintergrund (auch an Windows übergeben) | – | **0,0 %** |
-| Spiel des Lebens (15/s) / Schwarm (67/s) / Himmel (20/s) / Mandelbrot (33/s), zwei Monitore | – | 10 % / 5 % / 4 % / 3 % |
-| Verdeckt, gesperrt, Bildschirm aus | 0 % | 0 % |
-| Einstellungsfenster, offen ohne Eingabe | 0 % | 0 % |
+| Windmill, window 1920×1080, 60 frames/s | 6.0 %, 159 MB RAM | **5.3 %, 63 MB RAM** |
+| Windmill as wallpaper on two monitors (2560×1440 + 1920×1080) | – (only one monitor) | 8–11 % |
+| Video 4K60 H.264, window 1920×1080 | 33 % (Media Foundation) | **11 %** (own decoder) |
+| Video 4K30 H.264, window 1920×1080 | 16 % | **11 %** |
+| Video 4K30 HEVC, window 1920×1080 | 17 % | **9 %** |
+| Picture as wallpaper (also handed to Windows) | – | **0.0 %** |
+| Game of Life (15/s) / flock (67/s) / sky (20/s) / Mandelbrot (33/s), two monitors | – | 10 % / 5 % / 4 % / 3 % |
+| Covered, locked, screen off | 0 % | 0 % |
+| Settings window, open without input | 0 % | 0 % |
 
-Was dafür sorgt:
-- **Ein Grafikgerät**: Alles zeichnet mit D3D11. OpenGL wird nur für GLSL-Shader geladen.
-- **Ein Upload pro Bild**: Alle Dreiecke eines Bildes gehen in einem Stück auf die GPU.
-- **Wartbare Swapchain**: Das Programm rendert erst, wenn das letzte Bild gezeigt ist, und
-  wartet dabei im Kernel, nicht in einer Schleife.
-- **Takt**: Simulationen warten auf jeden n-ten Bildaufbau
-  (`D3DKMTWaitForVerticalBlankEvent`). Videos mit eigenem Decoder wachen genau dann auf, wenn
-  das nächste Bild fällig ist, statt bei jedem Bildaufbau eines 200-Hz-Monitors.
-- **Ruhen**:
-  - wenn ein Fenster den Monitor verdeckt, auch wenn mehrere Fenster ihn zusammen ganz
-    verdecken,
-  - bei Sperrbildschirm und ausgeschaltetem Bildschirm,
-  - bei Remotedesktop (abschaltbar),
-  - wenn ein gewähltes Programm läuft (z. B. `game.exe`),
-  - im Akkubetrieb mit halber Bildrate oder ganz pausiert.
-- **Standbilder an Windows**: Auf Wunsch zeigt Windows selbst das Bild. Beim Wechsel oder
-  Beenden kommt das vorige Windows-Hintergrundbild zurück.
+What makes this possible:
+- **One graphics device**: everything draws with D3D11. OpenGL is only loaded for GLSL shaders.
+- **One upload per frame**: all triangles of a frame go to the GPU in one piece.
+- **Waitable swap chain**: the program only renders once the last frame has been shown, and
+  waits in the kernel while doing so, not in a loop.
+- **Pacing**: simulations wait for every n-th vertical blank
+  (`D3DKMTWaitForVerticalBlankEvent`). Videos with the own decoder wake up exactly when the next
+  frame is due, instead of at every vertical blank of a 200 Hz monitor.
+- **Resting**:
+  - when a window covers the monitor, also when several windows together cover it completely,
+  - on the lock screen and with the screen switched off,
+  - in remote desktop sessions (can be switched off),
+  - when a chosen program is running (e.g. `game.exe`),
+  - on battery, at half the frame rate or paused completely.
+- **Still images to Windows**: on request Windows itself shows the picture. When switching or
+  quitting, the previous Windows wallpaper comes back.
 
 ### Robust
 
-- **Windows 11 24H2**: Dort liegen Symbole und Hintergrund-Ebene beide in `Progman`. Die
-  Engine erkennt das und setzt ihr Fenster dazwischen. Das ist ungetestet, weil hier kein
-  Windows 11 läuft.
-- **Treiber-Reset**: Geht das D3D11-Gerät verloren (Treiber-Update, Standby), baut die Engine
-  Gerät und Swapchains neu auf. Die Windmühle behält ihren Stand.
-- **Explorer-Neustart, Monitore ändern sich**: Die Fenster werden neu angebunden.
+- **Windows 11 24H2**: there, icons and the wallpaper layer both live in `Progman`. The engine
+  detects this and puts its window in between. This is untested, because no Windows 11 runs
+  here.
+- **Driver reset**: if the D3D11 device is lost (driver update, standby), the engine rebuilds
+  the device and swap chains. The windmill keeps its state.
+- **Explorer restart, monitors change**: the windows are attached again.
 
 ### Updates
 
-Im Reiter System lässt sich einschalten, dass die Engine einmal am Tag auf GitHub nach einer
-neuen Version sieht. Dabei wird nur `api.github.com` mit einem allgemeinen User-Agent gefragt.
-Gibt es eine, zeigt das Tray-Symbol einen Hinweis. „Update installieren“ lädt die exe,
-vergleicht ihre SHA-256 mit den Release-Notizen und ersetzt die installierte Version. Die
-Einstellungen bleiben.
+In the System tab you can switch on that the engine looks once a day on GitHub for a new
+version. Only `api.github.com` is asked, with a generic user agent. If there is one, the tray
+icon shows a notice. "Install update" downloads the exe, compares its SHA-256 with the release
+notes and replaces the installed version. The settings stay.
 
-### Selbst bauen
+### Building it yourself
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build_wallpaper.ps1 -Start
 ```
 
-Das baut `dist\windmill-wallpaper.exe` (und dieselbe Datei als `dist\Windmuehle.exe` für
-Releases) und startet sie als Hintergrundbild. Ohne Visual-C++-Build-Tools installiert das
-Skript beim ersten Mal die GNU-Variante von Rust, die ihren eigenen Linker mitbringt (ohne
-Admin-Rechte). Die Einstellungen liegen in `%APPDATA%\Windmill\wallpaper.ini`, ein Protokoll
-in `wallpaper.log`.
+This builds `dist\windmill-wallpaper.exe` (and the same file as `dist\Windmuehle.exe` for
+releases) and starts it as the wallpaper. Without the Visual C++ build tools the script installs
+the GNU variant of Rust on first use, which brings its own linker (without admin rights). The
+settings are in `%APPDATA%\Windmill\wallpaper.ini`, a log in `wallpaper.log`.
 
-GitHub Actions baut und testet jeden Push (`.github/workflows/ci.yml`). Ein Tag `v*` baut die
-Release-exe, signiert sie auf Wunsch über SignPath (`packaging/SIGNING.md`) und legt einen
-Release-Entwurf mit Prüfsumme an. Für winget liegen Manifeste in `packaging/winget`.
+GitHub Actions builds and tests every push (`.github/workflows/ci.yml`). A tag `v*` builds the
+release exe, signs it through SignPath if wanted (`packaging/SIGNING.md`) and creates a draft
+release with a checksum. Manifests for winget are in `packaging/winget`.
 
-| Option | Wirkung |
+| Option | Effect |
 |---|---|
-| *(keine)* | Einstellungsfenster öffnen |
-| `DATEI` | diese Datei (oder diesen Ordner) als Hintergrund setzen und zeigen |
-| `--hintergrund` | als Hintergrundbild starten (so startet sie der Autostart) |
-| `--deinstallieren` | Windmühle entfernen (nach Rückfrage) |
-| `--szene X` | X zeigen: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum` oder eine Datei |
-| `--fenster` | in einem normalen Fenster statt als Hintergrund (Tasten `1`–`9`, `←` `→`, Leertaste, `N`, `R`, `Esc`, Rechtsklick = Menü) |
-| `--beenden` | laufendes Hintergrundbild beenden |
-| `--stil N` | mit Stil N starten |
-| `--screenshot DATEI --frames N --vorlauf S` | S Sekunden vorsimulieren, nach N Bildern als BMP speichern und beenden |
-| `--stunden H` | die Windmühle so starten, als liefe sie schon H Stunden |
-| `--diagnose` | Monitore, Hintergrund-Ebene, Grafik und verdeckende Fenster ins Protokoll schreiben |
+| *(none)* | open the settings window |
+| `FILE` | set this file (or this folder) as the wallpaper and show it |
+| `--hintergrund` | start as the wallpaper (this is how autostart starts it) |
+| `--deinstallieren` | remove the wallpaper (after asking) |
+| `--szene X` | show X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum` or a file |
+| `--fenster` | in a normal window instead of as the wallpaper (keys `1`–`9`, `←` `→`, space, `N`, `R`, `Esc`, right click = menu) |
+| `--beenden` | quit the running wallpaper |
+| `--stil N` | start with style N |
+| `--screenshot FILE --frames N --vorlauf S` | simulate S seconds ahead, save as BMP after N frames and quit |
+| `--stunden H` | start the windmill as if it had already been running for H hours |
+| `--diagnose` | write monitors, wallpaper layer, graphics and covering windows to the log |
 
-Für Messungen und Tests: `WINDMILL_STATS=1` schreibt alle 10 s Bildrate und Zeiten ins
-Protokoll, `WINDMILL_INI=datei` nimmt eine andere Einstellungsdatei,
-`WINDMILL_IMMER_ZEICHNEN=1` zeichnet auch hinter Fenstern, `WINDMILL_MEDIA_ENGINE=1` spielt
-Videos über Media Foundation statt über den eigenen Decoder.
+For measurements and tests: `WINDMILL_STATS=1` writes frame rate and timings to the log every
+10 s, `WINDMILL_INI=file` uses a different settings file, `WINDMILL_IMMER_ZEICHNEN=1` also
+draws behind windows, `WINDMILL_MEDIA_ENGINE=1` plays videos through Media Foundation instead of
+the own decoder.
 
-### Fortschritt der Windmühle
+### Progress of the windmill
 
-Die Punkte zeigen, wie lange die Windmühle schon läuft. Alles hängt nur an den Treffern der
-Linie (`wallpaper/src/progress.rs`):
+The points show how long the windmill has been running. Everything depends only on the hits of
+the line (`wallpaper/src/progress.rs`):
 
-Es funktioniert wie ein Kilometerzähler mit drei Rädern:
+It works like an odometer with three wheels:
 
-1. **Wachsen**: Am Anfang sind alle Punkte blass und klein (30 % der normalen Größe). Jeder
-   Treffer macht den getroffenen Punkt ein kleines Stück größer, bis er 125 % der normalen
-   Größe hat. Ein Schritt ist so bemessen, dass die am seltensten getroffenen Punkte (etwa
-   ein Treffer pro halber Umdrehung) nach rund 40 Minuten voll sind, bei jedem Tempo.
-2. **Lila-Runden**: Danach wird jeder getroffene Punkt mit jedem Treffer ein Stück
-   dunkellila. Nach 20 Treffern ist er ganz dunkellila. Sind **alle** ganz dunkellila,
-   bekommt ein zufälliger Punkt einen **Grün-Segen**, und alle Punkte werden wieder blass.
-3. **Grüner Kern**: Grün ist keine Tönung. Ein gesegneter Punkt hat einen grünen Kern in der
-   Mitte, der mit jedem Grün-Segen größer wird (20 Segen = größter Kern, 75 % des Radius).
-   Drumherum sieht die Kugel aus wie alle anderen und wird in jeder Runde wieder lila. Der
-   Kern bleibt.
-4. **Rot**: Haben **alle** Punkte den größten Kern, verschwinden die Kerne, alles wird
-   blass, und ein zufälliger Punkt bekommt einen **Rot-Segen**. Rot bleibt für immer: Das Lila
-   dieses Punkts ist ab dann röter. Nach 3 Rot-Segen ist es ganz rot. Sind alle ganz rot,
-   ist der Fortschritt fertig.
+1. **Growing**: at the beginning all points are pale and small (30 % of the normal size). Every
+   hit makes the point that was hit a little bigger, until it is 125 % of the normal size. A
+   step is sized so that the points that are hit most rarely (about one hit per half turn) are
+   full after about 40 minutes, at any speed.
+2. **Purple rounds**: after that, every point that is hit becomes a little darker purple with
+   every hit. After 20 hits it is completely dark purple. When **all** are completely dark
+   purple, a random point gets a **green blessing**, and all points become pale again.
+3. **Green core**: green is not a tint. A blessed point has a green core in the middle that gets
+   bigger with every green blessing (20 blessings = largest core, 75 % of the radius). Around
+   it, the ball looks like all the others and turns purple again in every round. The core stays.
+4. **Red**: when **all** points have the largest core, the cores disappear, everything becomes
+   pale, and a random point gets a **red blessing**. Red stays forever: from then on the purple
+   of this point is redder. After 3 red blessings it is completely red. When all are completely
+   red, the progress is finished.
 
-Der Zufall ist eine feste Zahlenfolge und wählt immer unter den Punkten, die noch einen Segen
-annehmen können. Dadurch hängt alles nur von den Treffern ab.
+The randomness is a fixed sequence of numbers and always chooses among the points that can still
+accept a blessing. That way everything depends only on the hits.
 
-**Punkt S** ist ein normaler Punkt der Windmühle, immer so groß und so gefärbt wie die anderen.
-Er wird aber als ganz dünner Umriss gezeichnet, dessen Inneres sich im Uhrzeigersinn ab 12 Uhr
-füllt. Der gefüllte Anteil ist der durchschnittliche Größenfortschritt aller Punkte: Bei 25 %
-ist ein Viertelkreis gefüllt.
+**Point S** is a normal point of the windmill, always the same size and colour as the others.
+But it is drawn as a very thin outline whose inside fills clockwise from 12 o'clock. The filled
+share is the average size progress of all points: at 25 % a quarter circle is filled.
 
-Bei 10 °/s und 24 Punkten (gemessen): voll gewachsen nach etwa 40 min. Eine Lila-Runde dauert
-etwa 6 min. Alle 480 Grün-Segen sind nach etwa 49 h verteilt, dann kommt der erste Rot-Segen.
-Bis alle 72 Rot-Segen verteilt sind, vergehen rund 150 Tage Laufzeit.
+At 10 °/s and 24 points (measured): fully grown after about 40 min. One purple round takes about
+6 min. All 480 green blessings are handed out after about 49 h, then the first red blessing
+comes. Until all 72 red blessings are handed out, about 150 days of running time go by.
 
-![Fortschritt nach 45 min, 4 h, 30 h und 52 h](docs/fortschritt-lang.png)
-![Grüne Kerne nach 30 h (vergrößert)](docs/gruener-kern.png)
-![Punkt S nach 6, 12, 20 und 30 Minuten (vergrößert)](docs/punkt-s.png)
+![Progress after 45 min, 4 h, 30 h and 52 h](docs/fortschritt-lang.png)
+![Green cores after 30 h (enlarged)](docs/gruener-kern.png)
+![Point S after 6, 12, 20 and 30 minutes (enlarged)](docs/punkt-s.png)
 
-**Kein Unterschied durch Pausen beim Zeichnen**: Die Simulation folgt der echten Uhr. Solange
-nichts gezeichnet wird (Vollbild, maximiertes Fenster, Sperrbildschirm), rechnet sie im
-Hintergrund weiter, Treffer für Treffer. Kommt der Desktop wieder, steht alles genau dort, wo
-es ohne Unterbrechung stünde. Ein Test vergleicht 3 Stunden mit 66,7 Bildern pro Sekunde mit 3
-Stunden mit 10-Minuten-Lücken: Treffer, Segen und Zufall sind identisch. 52 Stunden nachzurechnen
-dauert etwa eine Sekunde. Nur „Pause“ im Menü hält die Zeit
-wirklich an.
+**No difference from pauses in drawing**: the simulation follows the real clock. As long as
+nothing is drawn (full screen, maximised window, lock screen), it keeps calculating in the
+background, hit by hit. When the desktop is back, everything stands exactly where it would
+stand without the interruption. A test compares 3 hours at 66.7 frames per second with 3 hours
+with 10-minute gaps: hits, blessings and randomness are identical. Catching up 52 hours takes
+about a second. Only "Pause" in the menu really stops the time.
 
-Im Menü unter „Fortschritt“: Anzeigen an/aus, zählt ab Start der Windmühle oder ab
-Windows-Start (dann wird beim Start die ganze Betriebszeit nachgerechnet), von vorn beginnen.
-`--stunden H` startet so, als liefe sie schon H Stunden.
-Hinweis: Mit dem Windows-Schnellstart zählt „ab Windows-Start“ ab dem letzten echten
-Neustart, nicht ab dem letzten Herunterfahren.
+In the menu under "Progress": show on/off, count from the start of the windmill or from the
+Windows start (then the whole uptime is caught up at start), start over. `--stunden H` starts as
+if it had already been running for H hours.
+Note: with Windows fast startup, "from Windows start" counts from the last real restart, not
+from the last shutdown.
 
 ## Tests
 
-Die Unit-Tests des Kerns prüfen die Invarianten aus dem Beweis:
-- Die Anzahl der Punkte auf jeder Seite bleibt konstant.
-- Im Modus „Balanced“ wird jeder Punkt besucht.
-- Im Modus „Hull edge“ bleibt eine Seite leer.
-- Eine Größenänderung erhält die Seiten.
-- Sehr hohe Geschwindigkeiten führen zu keinem Hänger.
-- Sehnen und Ringe entstehen bei jedem Treffer und verschwinden nach ihrer Lebensdauer.
-- Alle Stile erzeugen gültiges JSON und haben eindeutige Namen.
+The unit tests of the core check the invariants from the proof:
+- The number of points on each side stays constant.
+- In "Balanced" mode every point is visited.
+- In "Hull edge" mode one side stays empty.
+- Resizing preserves the sides.
+- Very high speeds do not cause a hang.
+- Chords and rings are created at every hit and disappear after their lifetime.
+- All styles produce valid JSON and have unique names.
 
-Die Tests der Katze (`cat/`) laufen auch unter Linux und prüfen unter anderem: Plattformen
-aus Fenstern und Taskleiste, verdeckte Kanten, Wege über Fenster und Monitore, dass sie fällt,
-wenn ein Fenster schließt, und mitfährt, wenn es sich bewegt, dass Pfoten nicht rutschen,
-Stufen der Kränkung und Versöhnen, das Leckerli-Limit, ein ganzer simulierter Tag sowie
-Spielen, Streicheln und Ball. Unter Windows kommen Einstellungsdatei, JSON und die
-Adressprüfung der lokalen KI dazu.
+The tests of the cat (`cat/`) also run on Linux and check, among other things: platforms from
+windows and the taskbar, covered edges, paths over windows and monitors, that she falls when a
+window closes and moves along when it moves, that paws do not slide, levels of being offended
+and making up, the treat limit, a whole simulated day, and playing, petting and the ball. On
+Windows the settings file, JSON and the address check of the local AI are added.
 
 ```powershell
 cargo +stable-x86_64-pc-windows-gnu test --workspace --release
 ```
-

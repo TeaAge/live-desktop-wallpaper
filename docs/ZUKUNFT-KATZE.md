@@ -1,255 +1,244 @@
-# Zukunftsplan: eine Katze auf dem Desktop
+# Future plan: a cat on the desktop
 
-Eine Katze lebt auf dem Bildschirm. Sie läuft über die Taskleiste und über Fensterkanten,
-schläft auf einem Fenster, das lange nicht bewegt wird, und wechselt zwischen den Monitoren.
-Man kann mit ihr spielen, und sie hat ihren eigenen Kopf: Wer sie lange ignoriert, hat eine
-beleidigte Katze. Optional kann sie mit KI „verstehen“, was passiert, und darauf reagieren.
+A cat lives on the screen. She walks over the taskbar and window edges, sleeps on a window that
+has not been moved for a long time, and moves between monitors. You can play with her, and she
+has a mind of her own: whoever ignores her for a long time has an offended cat. Optionally, she
+can "understand" what is happening with the help of AI and react to it.
 
-Drei Grundsätze:
+Three principles:
 
-- **Sie bleibt im Hintergrund.** Die Katze ist Gesellschaft, keine Ablenkung. Sie hält sich am
-  Rand auf, stört nie beim Arbeiten und drängt sich nicht auf (Abschnitt 4).
-- **Sie darf mehr Leistung brauchen als das Hintergrundbild.** Lebendige Bewegung ist hier
-  wichtiger als das letzte Prozent CPU (Abschnitt 3). Wenn sie nicht zu sehen ist, braucht sie
-  trotzdem nichts.
-- **Man kann mit ihr spielen, und sie merkt sich, wie man sie behandelt** (Abschnitte 5 und 6).
+- **She stays in the background.** The cat is company, not a distraction. She stays at the edge,
+  never disturbs while you work and does not push herself forward (section 4).
+- **She may use more performance than the wallpaper.** Lively movement matters more here than
+  the last percent of CPU (section 3). When she is not visible, she needs nothing all the same.
+- **You can play with her, and she remembers how she is treated** (sections 5 and 6).
 
-Dieses Dokument war der Plan. Umgesetzt ist er inzwischen; wie man die Katze benutzt, steht in
-[KATZE.md](KATZE.md). Abweichungen vom Plan:
+This document was the plan. It has since been implemented; how to use the cat is described in
+[KATZE.md](KATZE.md). Deviations from the plan:
 
-- Statt DirectComposition pro Monitor zeichnet ein eigener Software-Renderer (Crate
-  `windmill-cat`, ohne Abhängigkeiten) in ein kleines Fenster genau um die Katze, das mit
-  `UpdateLayeredWindow` gezeigt wird. Die Katze ist ein eigener Prozess (`--katze`), so bleibt
-  das Hintergrundbild so sparsam wie vorher und läuft auch ohne sie.
-- Der Körper ist ein 3D-Skelett aus weichen Formen, gezeichnet mit Fellmuster, Glanz und
-  Schatten, statt eines 2D-Meshes; Skins als Sprite-Sheets gibt es nicht, dafür neun Fellarten
-  und eine individuelle Zeichnung aus ihrem Samen.
+- Instead of DirectComposition per monitor, an own software renderer (crate `windmill-cat`,
+  without dependencies) draws into a small window exactly around the cat, which is shown with
+  `UpdateLayeredWindow`. The cat is a process of her own (`--katze`), so the wallpaper stays as
+  frugal as before and also runs without her.
+- The body is a 3D skeleton of soft shapes, drawn with a fur pattern, gloss and shadows, instead
+  of a 2D mesh; there are no sprite-sheet skins, but nine kinds of fur and an individual pattern
+  from her seed.
 
-## 1. Wo die Katze lebt
+## 1. Where the cat lives
 
-Die Hintergrund-Ebene der Engine liegt **hinter** den Fenstern. Eine Katze, die auf Fenstern
-sitzt, muss aber **vor** ihnen sein. Deshalb bekommt sie eine eigene Ebene:
+The wallpaper layer of the engine lies **behind** the windows. A cat that sits on windows has to
+be **in front** of them, though. So she gets a layer of her own:
 
-- Ein randloses Fenster pro Monitor, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
-  WS_EX_NOACTIVATE | WS_EX_TOPMOST`. Es ist durchsichtig, Klicks gehen hindurch, und es
-  erscheint nicht in der Taskleiste und nicht bei Alt+Tab.
-- Gezeichnet wird mit DirectComposition und einer Swapchain mit Alphakanal
-  (`DXGI_ALPHA_MODE_PREMULTIPLIED`), auf demselben D3D11-Gerät wie die Engine. Neu gezeichnet
-  wird nur der kleine Bereich um die Katze, nicht der ganze Monitor.
-- Will die Katze angeklickt werden („streicheln“), wird `WS_EX_TRANSPARENT` nur in ihrem
-  Umriss aufgehoben. Ein Hit-Test pro Mausbewegung prüft, ob der Zeiger auf ihr liegt.
-- Im Vollbild (Spiele, Videos) versteckt sich die Katze oder schläft in einer Ecke. Dafür
-  reicht die vorhandene Verdeckt-Erkennung.
+- One borderless window per monitor, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
+  WS_EX_NOACTIVATE | WS_EX_TOPMOST`. It is transparent, clicks go through it, and it does not
+  appear in the taskbar or in Alt+Tab.
+- Drawing is done with DirectComposition and a swap chain with an alpha channel
+  (`DXGI_ALPHA_MODE_PREMULTIPLIED`), on the same D3D11 device as the engine. Only the small area
+  around the cat is redrawn, not the whole monitor.
+- When the cat is to be clickable ("petting"), `WS_EX_TRANSPARENT` is lifted only within her
+  outline. A hit test on every mouse movement checks whether the pointer is over her.
+- In full screen (games, videos) the cat hides or sleeps in a corner. The existing covered
+  detection is enough for that.
 
-## 2. Die Welt, wie die Katze sie sieht
+## 2. The world as the cat sees it
 
-Einmal pro Sekunde, und sofort bei Fenster-Ereignissen (`SetWinEventHook` gibt es schon),
-entsteht eine einfache Karte aus Plattformen:
+Once per second, and immediately on window events (`SetWinEventHook` already exists), a simple
+map of platforms is built:
 
-- **Taskleiste**: Boden auf jedem Monitor.
-- **Fenster**: ihre Oberkante als Plattform (Titelleiste), Seitenkanten zum Hochklettern. Die
-  Z-Reihenfolge entscheidet, welche Kante sichtbar ist. Verdeckte Teile werden aus der Karte
-  geschnitten, mit denselben Regionen wie die Verdeckt-Erkennung.
-- **Monitorgrenzen**: Übergänge zu Nachbarmonitoren gelten als Wege, wenn die Monitore
-  nebeneinander liegen (aus `EnumDisplayMonitors`). Bei verschiedenen Höhen springt die Katze.
-- **Mauszeiger**: Spielzeug. Die Position kommt aus `GetCursorPos`, abgefragt nur, solange die
-  Katze wach ist.
+- **Taskbar**: floor on every monitor.
+- **Windows**: their top edge as a platform (title bar), side edges for climbing up. The z-order
+  decides which edge is visible. Covered parts are cut out of the map, with the same regions as
+  the covered detection.
+- **Monitor borders**: transitions to neighbouring monitors count as paths if the monitors lie
+  next to each other (from `EnumDisplayMonitors`). With different heights the cat jumps.
+- **Mouse pointer**: toy. The position comes from `GetCursorPos`, queried only while the cat is
+  awake.
 
-Fenster bewegen sich: Steht die Katze auf einem Fenster, das verschoben wird, fährt sie mit.
-Wird es geschlossen oder minimiert, fällt sie mit einer kleinen Schreck-Animation.
+Windows move: if the cat stands on a window that is moved, she rides along. If it is closed or
+minimised, she falls with a small startle animation.
 
-## 3. Bewegung und Animation
+## 3. Movement and animation
 
-- **Physik**: einfache 2D-Physik in Rust (Schwerkraft, Sprungparabeln, Landepunkt
-  vorausberechnet). Dafür ist keine Bibliothek nötig.
-- **Wegfindung**: Graph über die Plattformen (Kanten: laufen, springen, klettern, fallen),
-  A* zum Ziel. Neu berechnet wird nur, wenn sich die Karte ändert.
-- **Animation**: Skelett-Animation (Knochen mit Gelenkwinkeln) statt vieler Einzelbilder. Das
-  braucht wenig Speicher, ist flüssig in jeder Größe und lässt Kopf und Schwanz unabhängig
-  reagieren, etwa wenn der Kopf dem Mauszeiger folgt. Gezeichnet wird mit dem vorhandenen
-  Mesh-System als weiche, antialiasierte Formen. Als zweiter Weg gehen Sprite-Sheets für
-  eigene „Katzen-Skins“.
-- **Bildrate**: beim Spielen die volle Bildrate des Monitors (bis 144 Bilder/s), beim Laufen
-  60, beim Atmen und Schwanzwedeln im Sitzen 30, im Schlaf 10 (langsames Atmen).
+- **Physics**: simple 2D physics in Rust (gravity, jump parabolas, landing point calculated
+  ahead). No library is needed for this.
+- **Pathfinding**: a graph over the platforms (edges: walk, jump, climb, fall), A* to the goal.
+  It is recalculated only when the map changes.
+- **Animation**: skeletal animation (bones with joint angles) instead of many single frames.
+  This needs little memory, is smooth at any size and lets head and tail react independently,
+  for example when the head follows the mouse pointer. Drawing uses the existing mesh system as
+  soft, antialiased shapes. As a second way, sprite sheets for custom "cat skins" are possible.
+- **Frame rate**: while playing, the full frame rate of the monitor (up to 144 frames/s), while
+  walking 60, while breathing and wagging the tail when sitting 30, asleep 10 (slow breathing).
 
-### Leistung: lieber lebendig als sparsam
+### Performance: lively rather than frugal
 
-Anders als das Hintergrundbild darf die Katze spürbar Leistung brauchen, damit sie sich echt
-anfühlt:
+Unlike the wallpaper, the cat may use noticeable performance so that she feels real:
 
-- **Budget**: bis etwa 5 % eines CPU-Kerns und ein wenig GPU, solange sie wach ist und zu sehen
-  ist. Das reicht für mehr Knochen im Skelett, weiche Verformung beim Laufen und Springen, ein
-  Fell-Shader mit Glanz und Wind, Schatten auf Fenstern und Taskleiste und eine feinere Physik
-  (Schwanz und Ohren als Federketten).
-- **Null, wenn sie keiner sieht**: Bei Vollbild, Sperre, ausgeschaltetem Bildschirm und
-  Remotedesktop wird nichts gezeichnet und nichts simuliert. Es gilt dieselbe Ruhe-Logik wie
-  für das Hintergrundbild; beim Wiederkommen rechnet ein Timer die verstrichene Zeit nach.
-- **Getrennt vom Hintergrundbild**: Die Katze bekommt ihr eigenes Budget. Das Hintergrundbild
-  bleibt so sparsam wie bisher, auch wenn die Katze läuft. Im Akkubetrieb gelten die halben
-  Werte.
-- **Einstellbar**: „Qualität“ niedrig, mittel, hoch. Niedrig entspricht dem alten Plan (fast
-  0 % im Sitzen), hoch nutzt das volle Budget.
+- **Budget**: up to about 5 % of one CPU core and a little GPU, as long as she is awake and
+  visible. That is enough for more bones in the skeleton, soft deformation when walking and
+  jumping, a fur shader with gloss and wind, shadows on windows and the taskbar and finer
+  physics (tail and ears as spring chains).
+- **Zero when nobody sees her**: with full screen, lock, screen off and remote desktop, nothing is
+  drawn and nothing is simulated. The same resting logic as for the wallpaper applies; when she
+  is back, a timer recalculates the elapsed time.
+- **Separate from the wallpaper**: the cat gets a budget of her own. The wallpaper stays as
+  frugal as before, even when the cat is walking. On battery, half the values apply.
+- **Adjustable**: "Quality" low, medium, high. Low corresponds to the old plan (almost 0 % when
+  sitting), high uses the full budget.
 
-## 4. Verhalten (ohne KI)
+## 4. Behaviour (without AI)
 
-Ein **Utility-AI** wählt jede Sekunde, was die Katze am meisten „will“. Jede Tätigkeit hat
-eine Bewertung aus Bedürfnissen (Energie, Neugier, Spieltrieb, Hunger nach Aufmerksamkeit) und
-der Lage:
+A **utility AI** chooses every second what the cat "wants" most. Every activity has a score from
+needs (energy, curiosity, playfulness, hunger for attention) and the situation:
 
-| Tätigkeit | steigt, wenn … |
+| Activity | rises when … |
 |---|---|
-| Auf der Taskleiste oder am Bildschirmrand dösen | nichts passiert (der Normalfall) |
-| Auf der Titelleiste schlafen | ein Fenster lange still steht, Energie niedrig |
-| Putzen, Strecken | nichts passiert |
-| Mauszeiger beobachten | sich die Maus schnell bewegt, Spieltrieb hoch |
-| Zum Spielen einladen | lange nicht gespielt, Spieltrieb hoch, der Mensch macht gerade Pause |
-| Auf ein Fenster springen | ein neues Fenster erscheint, Neugier hoch |
-| Zum anderen Monitor gehen | dort ist die Maus, oder dort lange nicht gewesen |
-| Beim Tippen zusehen | viele Tasteneingaben (nur Häufigkeit, nie Inhalt), aus sicherem Abstand |
-| Ein Fenster „anstupsen“ | Spieltrieb sehr hoch (nur eine Animation, das Fenster bleibt, wo es ist) |
-| Schmollen | sie ist beleidigt (Abschnitt 6) |
+| Dozing on the taskbar or at the screen edge | nothing is happening (the normal case) |
+| Sleeping on a title bar | a window has been still for a long time, energy low |
+| Grooming, stretching | nothing is happening |
+| Watching the mouse pointer | the mouse moves fast, playfulness high |
+| Inviting to play | not played for a long time, playfulness high, the human is taking a break |
+| Jumping onto a window | a new window appears, curiosity high |
+| Going to the other monitor | the mouse is there, or she has not been there for a long time |
+| Watching typing | many key presses (only frequency, never content), from a safe distance |
+| "Nudging" a window | playfulness very high (only an animation, the window stays where it is) |
+| Sulking | she is offended (section 6) |
 
-Die Bedürfnisse ändern sich langsam über den Tag. Abends wird die Katze müder. Das macht sie
-lebendig, ohne zufällig zu wirken.
+The needs change slowly over the day. In the evening the cat gets more tired. This makes her
+lively without seeming random.
 
-### Im Hintergrund bleiben
+### Staying in the background
 
-Die Katze soll da sein, aber nicht stören. Die meiste Zeit döst, putzt oder beobachtet sie,
-klein und am Rand:
+The cat should be there but not disturb. Most of the time she dozes, grooms or watches, small
+and at the edge:
 
-- **Lieblingsplätze** sind Taskleiste, Bildschirmränder, freie Stellen des Desktops und die
-  Titelleisten von Fenstern, die gerade nicht benutzt werden.
-- **Nie über der Arbeit**: Sie setzt sich nicht über den Inhalt des aktiven Fensters, nicht
-  über die Stelle, an der getippt wird, und nicht vor Videos. Kommt ein Fenster dorthin, wo sie
-  liegt, steht sie auf und geht zur Seite.
-- **Aus dem Weg gehen**: Nähert sich der Mauszeiger beim Arbeiten (Klicks, Tippen), weicht sie
-  aus, statt ihn zu jagen. Jagen gibt es nur im Spiel (Abschnitt 5).
-- **Leise Einladungen**: Will sie spielen, setzt sie sich in die Nähe der Maus, schaut hin und
-  wedelt mit dem Schwanz, höchstens alle paar Stunden. Keine Gedankenblasen mitten in der
-  Arbeit, kein Ton, keine Benachrichtigungen. Wer tippt oder in einem Spiel oder Video ist,
-  wird gar nicht eingeladen.
-- **Ganz verstecken**: ein Tastenkürzel (zum Beispiel Strg+Alt+K) schickt sie schlafen, bis man
-  sie wieder ruft. Das zählt nicht als Ignorieren.
+- **Favourite places** are the taskbar, the screen edges, free spots on the desktop and the title
+  bars of windows that are not being used at the moment.
+- **Never above the work**: she does not sit over the content of the active window, not over the
+  spot where typing happens and not in front of videos. If a window comes to where she lies, she
+  gets up and moves aside.
+- **Getting out of the way**: if the mouse pointer approaches while working (clicks, typing),
+  she moves away instead of chasing it. Chasing exists only in play (section 5).
+- **Quiet invitations**: if she wants to play, she sits near the mouse, looks at it and wags her
+  tail, at most every few hours. No thought bubbles in the middle of work, no sound, no
+  notifications. Whoever is typing or in a game or video is not invited at all.
+- **Hiding completely**: a hotkey (for example Ctrl+Alt+K) sends her to sleep until she is
+  called again. This does not count as ignoring.
 
-Wichtig: Die Katze **verändert nichts**. Sie verschiebt keine Fenster, klickt nichts an und
-liest keine Inhalte. Alles, was nach „Spielen mit Fenstern“ aussieht, ist Animation.
+Important: the cat **changes nothing**. She does not move windows, does not click anything and
+does not read any content. Everything that looks like "playing with windows" is animation.
 
-## 5. Mit der Katze spielen
+## 5. Playing with the cat
 
-Gespielt wird mit der Maus. Die Katze ist nur dort anklickbar, wo sie selbst ist (Abschnitt 1),
-sonst gehen alle Klicks wie gewohnt an die Fenster.
+Playing is done with the mouse. The cat can only be clicked where she herself is (section 1);
+otherwise all clicks go to the windows as usual.
 
-- **Spiel beginnen**: die Katze anklicken, ihre Einladung annehmen (auf sie zugehen und
-  klicken) oder „Spielen“ im Tray-Menü. Ein Klick irgendwo anders, Tippen oder 30 Sekunden
-  ohne Bewegung beenden das Spiel. Die Katze geht dann zurück an ihren Platz.
-- **Feder**: Im Spiel hängt eine Feder am Mauszeiger. Die Katze schleicht sich an, duckt sich,
-  wackelt mit dem Hinterteil und springt. Schnelle Zickzacks machen sie wild, langsames Ziehen
-  vor ihrer Nase macht sie neugierig.
-- **Laserpunkt**: ein roter Punkt statt der Feder. Die Katze jagt ihn über Fensterkanten und
-  bis auf den anderen Monitor. Ab und zu „fängt“ sie ihn, sonst wird sie frustriert, wie echte
-  Katzen bei Laserpointern.
-- **Ball werfen**: die Katze mit gedrückter Maustaste ziehen und loslassen wirft einen Ball in
-  die Richtung. Er prallt mit der Physik aus Abschnitt 3 an Fensterkanten und der Taskleiste
-  ab, die Katze rennt hinterher und bringt ihn manchmal zurück.
-- **Streicheln**: den Zeiger langsam über ihren Rücken bewegen. Sie schnurrt, macht einen
-  Buckel, rollt sich vielleicht auf den Rücken. Am Bauch kraulen kann gut gehen oder mit einem
-  Pfotenhieb enden, je nach Laune.
-- **Leckerli**: im Tray-Menü, höchstens ein paar am Tag. Hilft beim Versöhnen (Abschnitt 6),
-  ersetzt aber das Spielen nicht.
+- **Starting a game**: click the cat, accept her invitation (walk up to her and click) or "Play"
+  in the tray menu. A click anywhere else, typing or 30 seconds without movement end the game.
+  The cat then goes back to her place.
+- **Feather**: during the game a feather hangs on the mouse pointer. The cat sneaks up, crouches,
+  wiggles her behind and jumps. Fast zigzags make her wild, slow pulling in front of her nose
+  makes her curious.
+- **Laser dot**: a red dot instead of the feather. The cat chases it over window edges and as far
+  as the other monitor. Now and then she "catches" it, otherwise she gets frustrated, like real
+  cats with laser pointers.
+- **Throwing a ball**: dragging the cat with the mouse button held down and letting go throws a
+  ball in that direction. It bounces off window edges and the taskbar with the physics from
+  section 3, the cat runs after it and sometimes brings it back.
+- **Petting**: move the pointer slowly over her back. She purrs, arches her back, maybe rolls
+  onto her back. Scratching the belly can go well or end with a swat of the paw, depending on her
+  mood.
+- **Treats**: in the tray menu, at most a few a day. They help with making up (section 6) but
+  do not replace playing.
 
-Die Katze hat dabei eigene Vorlieben, die mit der Zeit entstehen (zum Beispiel lieber Feder
-als Laser) und gespeichert werden. Nach einem langen Spiel ist sie müde und schläft eine Weile.
+The cat has preferences of her own that develop over time (for example feather over laser) and
+are saved. After a long game she is tired and sleeps for a while.
 
-## 6. Stimmung: Zuneigung und beleidigt sein
+## 6. Mood: affection and being offended
 
-Die Katze merkt sich, wie man mit ihr umgeht. Zwei Werte, die gespeichert werden und einen
-Neustart überstehen:
+The cat remembers how she is treated. Two values that are saved and survive a restart:
 
-- **Zuneigung** (0 bis 100): steigt durch Spielen, Streicheln und angenommene Einladungen,
-  sinkt sehr langsam. Hohe Zuneigung macht sie verschmuster und mutiger: Sie schläft näher am
-  Mauszeiger und lädt öfter ein.
-- **Gekränkt** (0 bis 100): steigt, wenn sie ignoriert wird, und sinkt durch Zuwendung.
+- **Affection** (0 to 100): rises through playing, petting and accepted invitations, falls very
+  slowly. High affection makes her cuddlier and braver: she sleeps closer to the mouse pointer
+  and invites more often.
+- **Offended** (0 to 100): rises when she is ignored and falls through attention.
 
-**Was als Ignorieren zählt**: eine Einladung, auf die keine Reaktion kommt, und lange Zeit ohne
-jedes Spielen. Gezählt wird nur Zeit, in der sie sichtbar ist und man am Rechner ist. Ausgeschaltet,
-gesperrt, im Vollbild, beim Spielen eines Spiels oder mit „verstecken“ zählt nichts. Ein
-langer Arbeitstag ohne Pause macht sie also nicht beleidigt, nur verpasste Einladungen in den
-Pausen.
+**What counts as ignoring**: an invitation that gets no reaction, and a long time without any
+play. Only time in which she is visible and you are at the computer is counted. Switched off,
+locked, in full screen, while playing a game or with "hide" nothing counts. A long working day
+without a break therefore does not offend her, only missed invitations in the breaks.
 
-**Stufen**, jede sichtbar, aber nie im Weg:
+**Levels**, each visible but never in the way:
 
-| Stufe | wann (ungefähr) | so zeigt sie es |
+| Level | when (roughly) | how she shows it |
 |---|---|---|
-| Leicht verstimmt | zwei, drei ignorierte Einladungen | dreht sich weg, Schwanz zuckt, lädt seltener ein |
-| Beleidigt | einen Tag lang ignoriert | sitzt mit dem Rücken zum Mauszeiger, Ohren angelegt, reagiert beim ersten Spielversuch nicht, ein kurzes „Hmpf“ |
-| Schmollt | mehrere Tage ignoriert | zieht sich auf den anderen Monitor oder an den Rand der Taskleiste zurück, putzt sich demonstrativ, lässt sich erst nach mehreren Versuchen streicheln |
+| Slightly out of sorts | two, three ignored invitations | turns away, tail twitches, invites less often |
+| Offended | ignored for a day | sits with her back to the mouse pointer, ears flat, does not react to the first attempt to play, a short "hmpf" |
+| Sulking | ignored for several days | withdraws to the other monitor or the edge of the taskbar, grooms demonstratively, lets herself be petted only after several attempts |
 
-**Versöhnen**: dranbleiben. Spielen, Streicheln oder ein Leckerli senken die Kränkung
-schrittweise. Erst zeigt sie sich gnädig (schaut hin, kommt ein Stück näher), dann ist alles
-vergessen, oft mit besonders viel Schnurren. Je höher die Zuneigung, desto schneller verzeiht
-sie.
+**Making up**: keep at it. Playing, petting or a treat lower the offence step by step. First she
+shows herself gracious (looks over, comes a bit closer), then everything is forgotten, often
+with an especially lot of purring. The higher the affection, the faster she forgives.
 
-**Grenzen**, damit es Spaß bleibt und kein schlechtes Gewissen macht:
+**Limits**, so that it stays fun and does not cause a bad conscience:
 
-- Beleidigt sein ist nur Körpersprache. Keine Meldungen, keine Vorwürfe in Textform (auch nicht
-  über die KI), kein Ton im Vordergrund, und sie blockiert nie etwas.
-- Höchstens „schmollt“. Sie läuft nicht weg und verschwindet nicht für immer.
-- Eine Einstellung „Empfindlichkeit“: aus, gelassen, normal, Diva. Bei „aus“ ist sie nie
-  beleidigt.
-- Nach einer langen Abwesenheit (Urlaub, PC tagelang aus) freut sie sich einfach, dass man
-  wieder da ist.
+- Being offended is only body language. No messages, no reproaches in text form (not even
+  through the AI), no sound in the foreground, and she never blocks anything.
+- At most "sulking". She does not run away and does not disappear for good.
+- A setting "Sensitivity": off, relaxed, normal, diva. With "off" she is never offended.
+- After a long absence (holiday, PC off for days) she is simply happy that you are back.
 
-## 7. Mit KI (optional, ausdrücklich einzuschalten)
+## 7. With AI (optional, to be switched on explicitly)
 
-Drei Stufen, jede einzeln abschaltbar:
+Three stages, each can be switched off on its own:
 
-1. **Lokal, ohne Bildschirminhalt**: ein kleines Sprachmodell auf dem eigenen Rechner
-   (zum Beispiel über Ollama) bekommt nur Metadaten: Uhrzeit, wie lange die Pause schon geht,
-   welches Programm im Vordergrund ist (nur der Name). Daraus entstehen Stimmungen und, nur in
-   Pausen, gelegentlich kleine Gedankenblasen („Schon drei Stunden im Editor … Pause?“). Das
-   ist billig, und nichts verlässt den Rechner.
-2. **Lokal, mit Bildschirmausschnitt**: ein lokales Bildmodell sieht auf Wunsch einen
-   verkleinerten Ausschnitt rund um die Katze und kann darauf reagieren, zum Beispiel einem
-   Ball im Video hinterherschauen. Auch hier verlässt nichts den Rechner.
-3. **Cloud (zum Beispiel Claude)**: Gespräche mit der Katze im Tray-Menü und eine
-   Persönlichkeit, die sich an frühere Tage erinnert. Bildschirminhalte werden dabei nie
-   gesendet. Es braucht einen eigenen API-Schlüssel, und jede Anfrage ist im Log sichtbar.
+1. **Local, without screen content**: a small language model on your own computer (for example
+   through Ollama) gets only metadata: time, how long the break has lasted, which program is in
+   the foreground (only the name). From this come moods and, only in breaks, occasionally small
+   thought bubbles ("Three hours in the editor already … break?"). This is cheap, and nothing
+   leaves the computer.
+2. **Local, with a screen crop**: a local image model sees, on request, a scaled-down crop around
+   the cat and can react to it, for example look after a ball in a video. Here too nothing
+   leaves the computer.
+3. **Cloud (for example Claude)**: conversations with the cat in the tray menu and a personality
+   that remembers earlier days. Screen contents are never sent. It needs an API key of your own,
+   and every request is visible in the log.
 
-Grundsätze für alle Stufen: aus als Standard, klar sichtbar, wenn etwas analysiert wird, keine
-Tastatureingaben und keine Fenstertexte, harte Grenzen für CPU, GPU und Anfragen pro Stunde.
-Die KI ändert nur Gewichte im Utility-AI und färbt die Stimmung. Bewegung und Physik bleiben
-deterministisch, und auch mit KI macht die Katze nie Vorwürfe in Worten, wenn sie beleidigt ist.
+Principles for all stages: off by default, clearly visible when something is analysed, no
+keyboard input and no window texts, hard limits for CPU, GPU and requests per hour. The AI only
+changes weights in the utility AI and colours the mood. Movement and physics stay deterministic,
+and even with AI the cat never makes reproaches in words when she is offended.
 
-## 8. Ton
+## 8. Sound
 
-Leises Schnurren beim Streicheln, ein „Mrrp“ beim Aufwachen, Gurren und kleine Sprünge im
-Spiel, ein kurzes „Hmpf“, wenn sie beleidigt ist. Alles leise und selten, damit sie im
-Hintergrund bleibt. Das läuft über den vorhandenen Mischer und gehorcht denselben
-Ton-Bedingungen wie der Rest, also stumm bei Vollbild, wenn andere Programme Ton abspielen und
-so weiter. Außerhalb des Spiels gibt es Töne nur, wenn man sie ausdrücklich einschaltet.
+Quiet purring when petted, a "mrrp" on waking up, trilling and small jumps in play, a short
+"hmpf" when she is offended. All quiet and rare, so that she stays in the background. This runs
+through the existing mixer and obeys the same sound conditions as the rest, so silent with full
+screen, when other programs play sound, and so on. Outside of play there is sound only if you
+switch it on explicitly.
 
-## 9. Schritte
+## 9. Steps
 
-1. **Overlay-Ebene**: durchsichtige DirectComposition-Fenster pro Monitor, Klicks gehen
-   hindurch; zum Test ein Kreis, der der Maus folgt. Messen: 0 % bei Vollbild und Sperre,
-   CPU-Budget im Wachzustand einhalten.
-2. **Weltkarte**: Plattformen aus Fenstern und Taskleiste, Debug-Ansicht als Linien.
-3. **Physik und Wegfindung**: ein Rechteck läuft, springt, fällt, wechselt den Monitor.
-4. **Katze**: Skelett, Fell-Shader, Animationen (laufen, springen, sitzen, schlafen, putzen,
-   anschleichen, jagen, Rücken zudrehen, schmollen).
-5. **Utility-AI**: Bedürfnisse, Tagesrhythmus, Lieblingsplätze am Rand, Ausweichen beim
-   Arbeiten.
-6. **Spielen**: Hit-Test auf der Katze, Feder, Laserpunkt, Ball mit Physik, Streicheln.
-7. **Stimmung**: Zuneigung und Kränkung, gespeichert; Einladungen, Stufen, Versöhnen.
-8. **Einstellungen**: Größe, Fellfarbe und Skin, Qualität, Empfindlichkeit, auf welchen
-   Monitoren, Ton, Tastenkürzel zum Verstecken.
-9. **KI-Stufen 1 bis 3**, jeweils mit eigenem Schalter und Datenschutz-Hinweis.
+1. **Overlay layer**: transparent DirectComposition windows per monitor, clicks go through; for
+   testing a circle that follows the mouse. Measure: 0 % with full screen and lock, keep the
+   CPU budget while awake.
+2. **World map**: platforms from windows and the taskbar, debug view as lines.
+3. **Physics and pathfinding**: a rectangle walks, jumps, falls, changes monitor.
+4. **Cat**: skeleton, fur shader, animations (walking, jumping, sitting, sleeping, grooming,
+   stalking, hunting, turning her back, sulking).
+5. **Utility AI**: needs, daily rhythm, favourite places at the edge, getting out of the way while
+   working.
+6. **Playing**: hit test on the cat, feather, laser dot, ball with physics, petting.
+7. **Mood**: affection and offence, saved; invitations, levels, making up.
+8. **Settings**: size, fur colour and skin, quality, sensitivity, which monitors, sound, hotkey
+   for hiding.
+9. **AI stages 1 to 3**, each with its own switch and privacy notice.
 
-## 10. Risiken
+## 10. Risks
 
-- **Spiele und Anti-Cheat**: Fenster ganz oben stören manche Spiele. Im Vollbild verschwindet
-  die Katze deshalb ganz, das Fenster wird versteckt und nicht nur leer gezeichnet.
-- **Bildschirmaufnahmen**: Die Katze erscheint in Screenshots und Bildschirmfreigaben. Abhilfe
-  schafft `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` als Option.
-- **Barrierefreiheit**: nie über Dialogen der Benutzerkontensteuerung oder dem Sperrbildschirm.
-  Das ist durch die Desktop-Trennung ohnehin so.
+- **Games and anti-cheat**: windows on top disturb some games. So in full screen the cat
+  disappears completely; the window is hidden, not just drawn empty.
+- **Screen capture**: the cat appears in screenshots and screen sharing. Remedy:
+  `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` as an option.
+- **Accessibility**: never above User Account Control dialogs or the lock screen. This is the case
+  anyway because of the desktop separation.

@@ -1,227 +1,219 @@
-# Die Katze auf dem Desktop
+# The cat on the desktop
 
-![Ein paar ihrer Haltungen](katze.png)
+![A few of her poses](katze.png)
 
-Eine kleine Katze lebt auf dem Bildschirm. Sie läuft über die Taskleiste und über die
-Titelleisten der Fenster, klettert an Fensterkanten hoch, schläft auf Fenstern, die lange still
-stehen, und wechselt zwischen den Monitoren. Man kann mit ihr spielen, sie streicheln und ihr
-Leckerli geben, und sie merkt sich, wie man mit ihr umgeht. Auf Wunsch bekommt sie eine KI
-dazu (Abschnitt „Mit KI“); ohne KI ist sie genauso lebendig.
+A small cat lives on the screen. She walks over the taskbar and over the title bars of windows,
+climbs up window edges, sleeps on windows that have been still for a long time, and moves
+between monitors. You can play with her, pet her and give her treats, and she remembers how she
+is treated. If you want, she gets an AI (section "With AI"); without AI she is just as lively.
 
-Der Plan, aus dem sie entstanden ist, steht in [ZUKUNFT-KATZE.md](ZUKUNFT-KATZE.md).
+The plan she grew out of is in [ZUKUNFT-KATZE.md](ZUKUNFT-KATZE.md).
 
-## Aussehen: Pixel-Art
+## Looks: pixel art
 
-Sie trägt die Pixel-Art des [Pet Cats Pack](https://luizmelo.itch.io/pet-cat-pack) von
-LuizMelo (CC0, `cat/assets/petcats`): sechs Katzen mit Streifen fürs Laufen, Rennen, Sitzen,
-Hinlegen, Schlafen, Putzen, Kratzen, Strecken und Miauen. Ihr Verhalten bleibt ihr eigenes und
-wählt jeweils den passenden Streifen; vergrößert wird ohne Glätten. Jedes Fell im Menü ist
-eine der sechs Katzen mit leicht verschobenen Farben. `aussehen=fell` in `katze.ini` holt die
-gezeichnete Katze mit Fell zurück.
+She wears the pixel art of the [Pet Cats Pack](https://luizmelo.itch.io/pet-cat-pack) by
+LuizMelo (CC0, `cat/assets/petcats`): six cats with strips for walking, running, sitting,
+lying down, sleeping, grooming, scratching, stretching and meowing. Her behaviour stays her own
+and picks the fitting strip each time; scaling up is done without smoothing. Every coat in the
+menu is one of the six cats with slightly shifted colours. `aussehen=fell` in `katze.ini`
+brings back the drawn cat with fur.
 
-## Besuch
+## Visits
 
-Alle 25 bis 70 Minuten kommt eine andere Katze aus dem Pack für ein paar Minuten vorbei,
-mit eigenem Charakter, und verschwindet dann wieder. Sie ist scheu: Klicks gehen durch sie
-hindurch. `besuch=aus` in `katze.ini` schaltet das ab.
+Every 25 to 70 minutes a different cat from the pack comes by for a few minutes, with a
+character of its own, and then disappears again. She is shy: clicks go through her.
+`besuch=aus` in `katze.ini` switches this off.
 
-## Das Katzenhaus
+## The cat house
 
-Unter den Hintergründen gibt es das **Katzenhaus**: ein Pixel-Zimmer mit Fenster (Himmel nach
-Uhrzeit, nachts dunkel mit Lampenlicht), Kratzbaum und drei kleinen Häusern. Zwei bis vier der
-sechs Katzen sind unterwegs, laufen, schlafen, putzen sich und springen auf den Kratzbaum; ab
-und zu geht eine durch eine Tür nach Hause und eine andere kommt heraus. Ein Klick auf eine
-Katze lässt sie miauen, ein Klick auf den Boden ruft die nächste wache Katze herbei.
+Among the wallpapers there is the **cat house** (Katzenhaus): a pixel room with a window (sky by
+time of day, dark with lamp light at night), a scratching post and three small houses. Two to
+four of the six cats are about, walking, sleeping, grooming and jumping onto the scratching
+post; every now and then one goes home through a door and another comes out. A click on a cat
+makes her meow, a click on the floor calls the nearest awake cat.
 
-## Starten und beenden
+## Starting and quitting
 
-Die Katze ist ein eigener Prozess derselben `Windmuehle.exe` und läuft unabhängig vom
-Hintergrundbild, also auch ohne es:
+The cat is a process of her own, of the same `Windmuehle.exe`, and runs independently of the
+wallpaper, so also without it:
 
-- **Einstellungsfenster** der Windmühle, Reiter **System**: „Katze auf dem Desktop“.
-- **Menü der Windmühle** im Infobereich: „Katze auf dem Desktop“.
-- **Befehlszeile**: `Windmuehle.exe --katze` startet sie (läuft sie schon, kommt sie zum
-  Mauszeiger), `Windmuehle.exe --katze --beenden` schickt sie weg.
+- **Settings window** of the windmill, tab **System**: "Cat on the desktop".
+- **Menu of the windmill** in the tray: "Cat on the desktop".
+- **Command line**: `Windmuehle.exe --katze` starts her (if she is already running, she comes
+  to the mouse pointer), `Windmuehle.exe --katze --beenden` sends her away.
 
-Sie hat ihr eigenes Symbol im Infobereich, einen Katzenkopf in ihrer Fellfarbe. Ein Klick
-darauf (oder ein Rechtsklick auf sie selbst) öffnet ihr Menü. Dort stehen auch „Mit Windows
-starten“ und „Beenden“. Beim Beenden speichert sie, was sie sich gemerkt hat.
+She has her own icon in the tray, a cat's head in her coat colour. A click on it (or a right
+click on her) opens her menu. It also has "Start with Windows" and "Quit". When quitting, she
+saves what she has remembered.
 
-Beim ersten Start bekommt sie einen Namen und einen eigenen Charakter: Temperament, Neugier,
-Spieltrieb, wie verschmust und wie mutig sie ist, wie gesprächig, wie schnell sie verzeiht,
-welches Spielzeug sie mag, dazu ihre Proportionen und die Zeichnung ihres Fells. Alles kommt
-aus einer Zufallszahl (`samen` in `katze.ini`). „Eine andere Katze …“ im Menü holt eine
-neue.
+On first start she gets a name and a character of her own: temperament, curiosity, playfulness,
+how cuddly and how brave she is, how talkative, how quickly she forgives, which toy she likes,
+plus her proportions and the pattern of her fur. Everything comes from one random number
+(`samen` in `katze.ini`). "A different cat …" in the menu fetches a new one.
 
-## Was sie tut
+## What she does
 
-Jede Sekunde wägt sie ab, was sie gerade am meisten will (Utility-AI). Dahinter stehen
-Bedürfnisse, die sich langsam über den Tag ändern (Energie, Lust zu spielen, Wunsch nach
-Aufmerksamkeit), ihr Charakter, die Tageszeit und was auf dem Bildschirm passiert:
+Every second she weighs what she wants most right now (utility AI). Behind it are needs that
+change slowly over the day (energy, wish to play, wish for attention), her character, the time
+of day and what happens on the screen:
 
-- dösen und schlafen, am liebsten auf der Taskleiste, am Rand oder auf einem Fenster, das
-  lange nicht bewegt wurde; abends wird sie müder,
-- sich putzen, strecken, gähnen, umschauen,
-- den Bildschirm erkunden, auf neue Fenster springen, den Monitor wechseln,
-- dir beim Tippen zusehen, aus sicherem Abstand,
-- jagen und herumrasen, wenn sie zu viel Energie hat,
-- zum Spielen einladen, aber nur in Pausen und höchstens alle paar Stunden,
-- dich begrüßen, wenn du nach einer Weile zurückkommst,
-- schmollen, wenn sie beleidigt ist.
+- dozing and sleeping, preferably on the taskbar, at the edge or on a window that has not been
+  moved for a long time; in the evening she gets more tired,
+- grooming, stretching, yawning, looking around,
+- exploring the screen, jumping onto new windows, changing monitor,
+- watching you type, from a safe distance,
+- hunting and racing around when she has too much energy,
+- inviting you to play, but only in pauses and at most every few hours,
+- greeting you when you come back after a while,
+- sulking when she is offended.
 
-Damit sich nichts wiederholt, wird eine Tätigkeit, die sie gerade erst gemacht hat, für eine
-Weile weniger reizvoll, und jede Ausführung ist anders: Wege, Pausen, Blicke, Schwanz- und
-Ohrenbewegungen, Blinzeln, Atmen und kleine Zuckungen im Traum entstehen jedes Mal neu aus
-Federn, Zufall und ihrer Stimmung. Laufen, Traben, Galopp und Anschleichen haben eigene
-Gangarten, deren Schrittlänge zum Tempo passt.
+So that nothing repeats, an activity she has just done becomes less attractive for a while, and
+every execution is different: paths, pauses, glances, tail and ear movements, blinking,
+breathing and small twitches in her dreams are created anew every time from springs, chance and
+her mood. Walking, trotting, galloping and stalking have gaits of their own, whose stride
+length fits the speed.
 
-Sie bleibt im Hintergrund: Sie setzt sich nie über die Arbeit, weicht dem Mauszeiger aus,
-solange gearbeitet wird, und lässt sich beim Tippen nicht anklicken; Klicks gehen dann durch
-sie hindurch. Steht sie auf einem Fenster, das verschoben wird, fährt sie mit. Wird es
-geschlossen oder minimiert, fällt sie und fängt sich.
+She stays in the background: she never puts herself above your work, avoids the mouse pointer
+while you are working, and cannot be clicked while you are typing; clicks then go through her.
+If she stands on a window that is moved, she rides along. If it is closed or minimised, she
+falls and catches herself.
 
-Sie **verändert nichts**: Sie verschiebt keine Fenster, klickt nichts an und liest keine
-Inhalte. Von der Tastatur weiß sie nur, *wann* zuletzt eine Taste gedrückt wurde, nie welche.
+She **changes nothing**: she does not move windows, does not click anything and does not read
+any content. About the keyboard she only knows *when* a key was last pressed, never which one.
 
-## Mit ihr spielen
+## Playing with her
 
-Ist der Mauszeiger kurz ruhig über ihr, kann man sie anklicken:
+When the mouse pointer rests briefly over her, you can click her:
 
-- **Anklicken** beginnt ein Spiel (meist mit der Federangel, manchmal mit ihrem
-  Lieblingsspielzeug).
-- **Streicheln**: den Zeiger langsam über sie bewegen, ohne zu klicken. Sie schnurrt,
-  macht einen Buckel oder rollt sich, je nach Laune und Stelle.
-- **Hochheben**: mit gedrückter Taste ziehen. Sie baumelt und landet beim Loslassen.
-- **Spielen** im Menü: Federangel, Laserpunkt oder Ball. Die Feder hängt am Zeiger, der
-  Laserpunkt ist der Zeiger, den Ball kann man greifen und werfen; er prallt an Fenstern
-  und der Taskleiste ab. Tippen, ein Klick daneben oder eine Weile ohne Bewegung beenden das
-  Spiel.
-- **Leckerli geben** (vier am Tag) und **Rufen** im Menü.
-- **Ins Körbchen schicken** (Strg+Alt+K) versteckt sie, bis man sie ruft. Das zählt nicht
-  als Ignorieren.
+- **Clicking** starts a game (usually with the feather wand, sometimes with her favourite toy).
+- **Petting**: move the pointer slowly over her without clicking. She purrs, arches her back or
+  rolls over, depending on her mood and the spot.
+- **Picking up**: drag with the button held down. She dangles and lands when you let go.
+- **Play** in the menu: feather wand, laser dot or ball. The feather hangs on the pointer, the
+  laser dot is the pointer, the ball can be grabbed and thrown; it bounces off windows and the
+  taskbar. Typing, a click elsewhere or a while without movement ends the game.
+- **Give a treat** (four a day) and **Call her** in the menu.
+- **Send her to her basket** (Ctrl+Alt+K) hides her until you call her. This does not count as
+  ignoring.
 
-Mit der Zeit bekommt sie Vorlieben, etwa lieber Laser als Feder.
+Over time she develops preferences, for example laser over feather.
 
-## Stimmung
+## Mood
 
-Sie hat **Zuneigung** und **Kränkung**, die einen Neustart überstehen. Gespielt, gestreichelt
-und angenommene Einladungen machen sie anhänglicher. Wer ihre Einladungen in Pausen lange
-übergeht, hat eine Katze, die erst etwas verstimmt ist, dann beleidigt (Rücken zum Zeiger,
-Ohren angelegt, der erste Spielversuch wird übergangen) und schließlich schmollt (zieht sich
-zurück und putzt sich demonstrativ). Spielen, Streicheln und Leckerli versöhnen sie wieder.
+She has **affection** and **offence** (Kränkung) that survive a restart. Playing, petting and
+accepted invitations make her more attached. Whoever ignores her invitations in pauses for a
+long time has a cat that is first a little out of sorts, then offended (back to the pointer,
+ears flat, the first attempt to play is ignored) and finally sulks (withdraws and grooms
+demonstratively). Playing, petting and treats make her make up again.
 
-Gezählt wird nur Zeit, in der sie zu sehen ist und jemand am Rechner sitzt. Ein langer
-Arbeitstag ohne Pause macht sie nicht beleidigt, und nach einem Urlaub freut sie sich einfach.
-Beleidigt sein ist immer nur Körpersprache: keine Meldungen, keine Vorwürfe, auch nicht mit
-KI. Die **Empfindlichkeit** (nie beleidigt, gelassen, normal, Diva) steht im Menü.
+Only time in which she is visible and someone is at the computer is counted. A long working day
+without a break does not offend her, and after a holiday she is simply happy. Being offended is
+always only body language: no messages, no reproaches, not even with AI. The **sensitivity**
+(never offended, relaxed, normal, diva) is in the menu.
 
-## Ton
+## Sound
 
-Synthetisierte Laute, ohne Aufnahmen: Miauen, Gurren, Schnurren, das Schnattern beim Anblick
-eines Ziels und ein kurzes „Hmpf“. Beim Spielen ist Ton an, sonst nur, wenn man ihn unter
-Einstellungen → Töne einschaltet. Er kommt von der Seite, auf der sie ist, und ist stumm,
-solange ein anderes Programm Ton abspielt.
+Synthesised sounds, without recordings: meowing, trilling, purring, the chattering at the sight
+of a target and a short "hmpf". While playing, sound is on; otherwise only if you switch it on
+under Settings → Sounds. It comes from the side she is on and is silent while another program is
+playing sound.
 
-## Leistung
+## Performance
 
-Gezeichnet wird in ein kleines durchsichtiges Fenster genau um die Katze
-(`UpdateLayeredWindow`), nicht über den ganzen Bildschirm. In Pixel-Art braucht sie gut 1 %
-eines Kerns: 30 Bilder/s in Bewegung, 12 im Sitzen, 6 im Schlaf. Die gezeichnete Katze mit Fell
-läuft mit bis zu 60 Bilder/s und braucht deutlich mehr. Im Vollbild,
-bei gesperrtem oder ausgeschaltetem Bildschirm und im Remotedesktop ist sie unsichtbar und
-rechnet fast nichts.
+She is drawn into a small transparent window exactly around the cat (`UpdateLayeredWindow`),
+not over the whole screen. In pixel art she needs a good 1 % of one core: 30 frames/s while
+moving, 12 sitting, 6 asleep. The drawn cat with fur runs at up to 60 frames/s and needs
+clearly more. In full screen, with the screen locked or switched off and in remote desktop she
+is invisible and calculates almost nothing.
 
-## Einstellungen
+## Settings
 
-Das Menü an ihrem Symbol hat alle wichtigen Einstellungen. Sie stehen in
-`%APPDATA%\Windmill\katze.ini` und werden übernommen, sobald die Datei gespeichert ist
-(„Einstellungsdatei öffnen“ im Menü).
+The menu on her icon has all the important settings. They are in
+`%APPDATA%\Windmill\katze.ini` and are picked up as soon as the file is saved ("Open the
+settings file" in the menu).
 
-| Schlüssel | Werte | Bedeutung |
+| Key | Values | Meaning |
 |---|---|---|
-| `name` | Text | ihr Name |
-| `groesse` | `0.75`, `1`, `1.35`, `1.8` | klein, normal, groß, sehr groß |
-| `fell` | `0` bis `8` | getigert braun, getigert grau, rot getigert, schwarz, Smoking, dreifarbig, Siam, grau-blau, getigert mit Weiß |
-| `samen` | Zahl | ihr Charakter und Aussehen |
-| `empfindlichkeit` | `aus`, `gelassen`, `normal`, `diva` | wie schnell sie beleidigt ist |
-| `spieltoene` / `toene` | `an`, `aus` | Ton beim Spielen / auch sonst |
-| `lautstaerke` | `0` bis `1` | |
-| `qualitaet` | `sparsam`, `normal`, `hoch` | Bildrate |
-| `monitore` | `alle`, `haupt` | wo sie leben darf |
-| `aufnahmen` | `zeigen`, `verstecken` | in Screenshots und Bildschirmfreigaben verstecken |
-| `tastenkuerzel` | `an`, `aus` | Strg+Alt+K |
-| `ki_…` | | siehe unten |
+| `name` | text | her name |
+| `groesse` | `0.75`, `1`, `1.35`, `1.8` | small, normal, large, very large |
+| `fell` | `0` to `8` | tabby brown, tabby grey, red tabby, black, tuxedo, tricolour, Siamese, grey-blue, tabby with white |
+| `samen` | number | her character and looks |
+| `empfindlichkeit` | `aus`, `gelassen`, `normal`, `diva` | how quickly she is offended (off, relaxed, normal, diva) |
+| `spieltoene` / `toene` | `an`, `aus` | sound while playing / at other times too |
+| `lautstaerke` | `0` to `1` | volume |
+| `qualitaet` | `sparsam`, `normal`, `hoch` | frame rate |
+| `monitore` | `alle`, `haupt` | where she may live (all monitors, main monitor only) |
+| `aufnahmen` | `zeigen`, `verstecken` | hide from screenshots and screen sharing |
+| `tastenkuerzel` | `an`, `aus` | Ctrl+Alt+K |
+| `ki_…` | | see below |
 
-Weitere Dateien im selben Ordner: `katze-gedaechtnis.txt` (Stimmung, Bedürfnisse, Vorlieben),
-`katze.log` (Protokoll des letzten Starts) und, nur mit KI, `ki.log`, `katze-ki.txt` und
+Further files in the same folder: `katze-gedaechtnis.txt` (mood, needs, preferences),
+`katze.log` (log of the last start) and, only with AI, `ki.log`, `katze-ki.txt` and
 `katze-schluessel.bin`.
 
-## Mit KI (optional)
+## With AI (optional)
 
-Alles im Menüpunkt **KI (optional)** ist aus, bis man es einschaltet. Jede Stufe hat ihren
-eigenen Schalter und zeigt beim Einschalten, was sie sieht und wohin es geht. Für alle gilt:
+Everything under the menu item **AI (optional)** is off until you switch it on. Every stage has
+its own switch and shows, when switched on, what it sees and where it goes. For all of them:
 
-- Keine Tastatureingaben, keine Fenstertitel, keine Fensterinhalte (außer dem Bildausschnitt
-  der Stufe 2, der den Rechner nicht verlässt).
-- Jede Anfrage und jede Antwort steht in `ki.log` („Protokoll ansehen“ im Menü), das Menü
-  zeigt die Zahl der Anfragen der letzten Stunde.
-- Harte Grenze: `ki_anfragen_pro_stunde` (Standard 12) je Stufe, Gespräche höchstens 60 pro
-  Stunde. Im Vollbild, bei gesperrtem Bildschirm, wenn seit zehn Minuten niemand etwas
-  getan hat, und während sie versteckt ist, wird nichts gefragt.
-- Die KI bewegt sie nicht selbst. Sie verschiebt nur die Gewichte ihrer Tätigkeiten
-  (zwischen halb und anderthalb so stark, das klingt in etwa 15 Minuten wieder ab) und färbt
-  die Stimmung, die im Menü steht. Laufen, Springen und Physik bleiben, wie sie sind.
+- No keyboard input, no window titles, no window contents (except the screen crop of stage 2,
+  which does not leave the computer).
+- Every request and every answer is in `ki.log` ("View the log" in the menu); the menu shows the
+  number of requests in the last hour.
+- Hard limit: `ki_anfragen_pro_stunde` (default 12) per stage, conversations at most 60 per hour.
+  In full screen, with the screen locked, when nobody has done anything for ten minutes, and while
+  she is hidden, nothing is asked.
+- The AI does not move her itself. It only shifts the weights of her activities (between half
+  and one and a half times as strong, which fades again in about 15 minutes) and colours the
+  mood that is shown in the menu. Walking, jumping and physics stay as they are.
 
-### Stufe 1: Stimmung, lokal
+### Stage 1: mood, local
 
-Braucht [Ollama](https://ollama.com) auf dem eigenen Rechner und ein Sprachmodell, zum
-Beispiel `ollama pull llama3.2`. Etwa alle fünf Minuten bekommt das Modell: Wochentag und
-Uhrzeit, wie lange du schon arbeitest oder Pause machst, den Namen des Programms im
-Vordergrund (etwa `code.exe`, nie den Fenstertitel) und ihre Bedürfnisse und Stimmung. Es
-antwortet mit einem Stimmungswort, Gewichten für ihre Tätigkeiten und ab und zu einem kurzen
-Gedanken.
+Needs [Ollama](https://ollama.com) on your own computer and a language model, for example
+`ollama pull llama3.2`. About every five minutes the model gets: day of the week and time, how
+long you have been working or taking a break, the name of the program in the foreground (such as
+`code.exe`, never the window title) and her needs and mood. It answers with a mood word, weights
+for her activities and now and then a short thought.
 
-**Gedankenblasen** (abschaltbar) erscheinen nur in Pausen, also wenn du am Rechner bist,
-aber seit einer Weile nicht tippst. Sobald du wieder tippst, verblasst die Blase.
+**Thought bubbles** (can be switched off) appear only in pauses, that is when you are at the
+computer but have not typed for a while. As soon as you type again, the bubble fades.
 
-### Stufe 2: Hinsehen, lokal
+### Stage 2: looking, local
 
-Braucht ein Bildmodell in Ollama, zum Beispiel `ollama pull moondream`. Ab und zu sieht es
-einen kleinen, verkleinerten Ausschnitt des Bildschirms rund um die Katze (höchstens
-256 × 256 Pixel). Ist dort etwas, das eine Katze reizt (ein Ball oder Vogel in einem Video),
-schaut sie hin oder geht dorthin. Der Ausschnitt bleibt im Speicher, wird nie gespeichert und
-nur an `127.0.0.1` geschickt. Solange das Modell hinsieht, trägt ihr Symbol einen blauen Punkt.
+Needs an image model in Ollama, for example `ollama pull moondream`. Now and then it sees a small,
+scaled-down crop of the screen around the cat (at most 256 × 256 pixels). If there is something
+there that excites a cat (a ball or bird in a video), she looks at it or goes there. The crop
+stays in memory, is never saved and is only sent to `127.0.0.1`. While the model is looking, her
+icon carries a blue dot.
 
-Beide lokalen Stufen sprechen nur mit diesem Rechner: `ki_lokal_adresse` muss `localhost`,
-`127.0.0.1` oder `::1` sein, sonst bleiben sie still.
+Both local stages only talk to this computer: `ki_lokal_adresse` must be `localhost`,
+`127.0.0.1` or `::1`, otherwise they stay silent.
 
-### Stufe 3: Mit ihr reden, Claude
+### Stage 3: talking to her, Claude
 
-Ein Gesprächsfenster („Mit … reden“ im Menü). Es braucht einen eigenen API-Schlüssel von
-[console.anthropic.com](https://console.anthropic.com) (kostenpflichtig, abgerechnet nach
-Nutzung). Den fügt man beim ersten Öffnen ins Fenster ein; er wird mit DPAPI verschlüsselt
-gespeichert, sodass nur dein Windows-Benutzer ihn lesen kann.
+A conversation window ("Talk to … " in the menu). It needs an API key of your own from
+[console.anthropic.com](https://console.anthropic.com) (paid, billed by use). You paste it into
+the window on first opening; it is stored encrypted with DPAPI, so that only your Windows user
+can read it.
 
-Gesendet wird nur, was du im Fenster schreibst, dazu Uhrzeit, ihre Stimmung und Bedürfnisse
-und ein paar Notizen, die sie sich aus früheren Gesprächen gemerkt hat (`katze-ki.txt`).
-Nie Bildschirminhalte oder Fenstertitel. Sie antwortet kurz und wie eine Katze, als die
-Persönlichkeit, die sie hat, kann sich zu dir aufmachen, ein Spiel anregen oder sich
-hinlegen, und macht auch beleidigt keine Vorwürfe. Ein neuer Tag beginnt ein neues Gespräch;
-was sie sich gemerkt hat, bleibt. „Erinnerungen löschen“ im Menü vergisst alles.
+Only what you write in the window is sent, plus the time, her mood and needs and a few notes she
+has kept from earlier conversations (`katze-ki.txt`). Never screen contents or window titles.
+She answers briefly and like a cat, as the personality she has, can get up and come to you,
+suggest a game or lie down, and makes no reproaches even when offended. A new day starts a new
+conversation; what she has remembered stays. "Delete memories" in the menu forgets everything.
 
-### Modelle
+### Models
 
-`ki_lokal_modell`, `ki_bild_modell` und `ki_cloud_modell` stehen auf `auto`:
+`ki_lokal_modell`, `ki_bild_modell` and `ki_cloud_modell` are set to `auto`:
 
-- lokal nimmt sie das erste passende Modell, das Ollama installiert hat,
-- für Gespräche fragt sie die Modellliste der API und nimmt das neueste Opus-Modell.
+- locally she takes the first suitable model that Ollama has installed,
+- for conversations she asks the API's model list and takes the newest Opus model.
 
-Wer ein bestimmtes oder günstigeres Modell möchte, trägt dessen Namen (Ollama) bzw. dessen
-Modell-ID aus der Anthropic-Dokumentation statt `auto` ein. Lehnt die API einzelne Optionen
-der Anfrage ab, versucht sie es ohne sie noch einmal.
+If you want a specific or cheaper model, enter its name (Ollama) or its model ID from the
+Anthropic documentation instead of `auto`. If the API rejects individual options of the request,
+she tries again without them.
 
-## Entfernen
+## Removing
 
-„Deinstallieren …“ der Windmühle beendet auch die Katze, löscht ihren Autostart-Eintrag und
-mit dem Ordner `%APPDATA%\Windmill` alles, was sie gespeichert hat, einschließlich des
-API-Schlüssels.
+"Uninstall …" of the windmill also quits the cat, deletes her autostart entry and, with the
+folder `%APPDATA%\Windmill`, everything she has saved, including the API key.
