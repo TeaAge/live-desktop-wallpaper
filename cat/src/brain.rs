@@ -16,6 +16,7 @@ use crate::math::*;
 use crate::mood::{day_activity, Mood, Needs, Personality, Sensitivity, Stage};
 use crate::nav::Graph;
 use crate::rig::{Ear, Pose, FL, FR, HL, HR};
+use crate::scene::{Habits, SceneMap, Shelter};
 use crate::social::{AnimalId, Bonds, Gesture, Peer};
 use crate::rng::Rng;
 use crate::toys::Toy;
@@ -91,6 +92,8 @@ pub struct Out {
     pub lively: f32,
     /// What she is doing towards another animal this frame (others can see it).
     pub gesture: Gesture,
+    /// She is in (or going in or out of) a cat house of the scene.
+    pub shelter: Option<Shelter>,
 }
 
 pub struct Ctx<'a> {
@@ -116,6 +119,9 @@ pub struct Ctx<'a> {
     pub last_call: &'a mut f64,
     /// What she remembers about the other animals.
     pub bonds: &'a mut Bonds,
+    /// The scene of a cat-themed wallpaper, if there is one, and what she has got used to in it.
+    pub scene: Option<&'a SceneMap>,
+    pub habits: &'a mut Habits,
 }
 
 impl Ctx<'_> {
@@ -212,9 +218,17 @@ pub enum Kind {
     Ignore,
     /// Hisses at another animal and backs off.
     Hiss,
+    /// Goes into a cat house, rests, peeks out, comes out.
+    House,
+    /// Scratches the scratching post.
+    Scratch,
+    /// Climbs the levels of the tree and sits or sleeps up there.
+    Perch,
+    /// Joy when a cat scene appears.
+    Happy,
 }
 
-pub const KINDS: usize = 27;
+pub const KINDS: usize = 31;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -245,6 +259,10 @@ impl Kind {
         Kind::Nose,
         Kind::Ignore,
         Kind::Hiss,
+        Kind::House,
+        Kind::Scratch,
+        Kind::Perch,
+        Kind::Happy,
     ];
 
     /// A short lowercase name (for settings, logs and the AI).
@@ -277,6 +295,10 @@ impl Kind {
             Kind::Nose => "nose",
             Kind::Ignore => "ignore",
             Kind::Hiss => "hiss",
+            Kind::House => "house",
+            Kind::Scratch => "scratch",
+            Kind::Perch => "perch",
+            Kind::Happy => "happy",
         }
     }
 
@@ -1707,6 +1729,7 @@ impl Brain {
             v.push((Kind::Greet, 2.0));
         }
         v.extend(crate::social::urges(c, now));
+        v.extend(crate::scene::urges(c, &|k| self.since(k, now)));
         for e in v.iter_mut() {
             e.1 *= self.novelty(e.0, now) * self.bias[kind_index(e.0)];
         }
@@ -1809,6 +1832,11 @@ impl Brain {
             Kind::Notice | Kind::Approach | Kind::Nose | Kind::Ignore | Kind::Hiss => match crate::social::make(c, k) {
                 Some(a) => a,
                 // Nobody there any more: back to what she was doing.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
+            Kind::House | Kind::Scratch | Kind::Perch | Kind::Happy => match crate::scene::make(c, k) {
+                Some(a) => a,
+                // Nothing like that in the scene (any more), or no way there.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
             },
             Kind::Startle => Box::new(Startle::new(c.rng)),

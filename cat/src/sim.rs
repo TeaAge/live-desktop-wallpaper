@@ -13,6 +13,7 @@ use crate::play::{Eat, Held, Petted, Play};
 use crate::raster::{Image, Raster};
 use crate::rig::{Anatomy, Pose, Skeleton};
 use crate::rng::Rng;
+use crate::scene::{Habits, SceneMap, Shelter};
 use crate::social::{AnimalId, Bonds, Gesture, Peer, NOTICE_RANGE};
 use crate::toys::{Toy, ToyKind};
 use crate::voice::{synth, Purr};
@@ -148,6 +149,10 @@ pub struct Cat {
     peers: Vec<Peer>,
     bonds: Bonds,
     gesture: Gesture,
+    // The scene of a cat-themed wallpaper (see `scene`), if one is shown.
+    scene: Option<SceneMap>,
+    habits: Habits,
+    shelter: Option<Shelter>,
 }
 
 impl Cat {
@@ -160,6 +165,7 @@ impl Cat {
             None => (Mood::default(), Needs::default()),
         };
         let bonds = memory.map(Bonds::load).unwrap_or_default();
+        let habits = memory.map(Habits::load).unwrap_or_default();
         mood.arrive(now);
         let world = World::build(desk, headroom(&settings));
         let graph = Graph::build(&world, Default::default());
@@ -230,6 +236,9 @@ impl Cat {
             peers: Vec::new(),
             bonds,
             gesture: Gesture::None,
+            scene: None,
+            habits,
+            shelter: None,
         }
     }
 
@@ -239,7 +248,46 @@ impl Cat {
         m.last_seen = self.time;
         let mut text = m.save(&self.needs);
         text.push_str(&self.bonds.save());
+        text.push_str(&self.habits.save());
         text
+    }
+
+    /// The scene she lives in now (a map of a cat-themed wallpaper), or none. Its ledges join
+    /// the windows and the taskbar as surfaces; a map that appears makes her happy; one that
+    /// goes away takes its surfaces with it.
+    pub fn set_scene(&mut self, scene: Option<SceneMap>) {
+        let scene = scene.filter(|s| !s.is_empty());
+        if scene == self.scene {
+            return;
+        }
+        let appeared = self.scene.is_none() && scene.is_some();
+        let new = World::build_with(&self.world.desk, headroom(&self.settings), scene.as_ref());
+        self.body.rehome(&self.world, &new);
+        self.graph = Graph::build(&new, Default::default());
+        self.world = new;
+        self.scene = scene;
+        if self.scene.is_none() {
+            self.shelter = None;
+        }
+        if appeared {
+            self.brain.want = Some(Kind::Happy);
+        }
+    }
+
+    pub fn scene(&self) -> Option<&SceneMap> {
+        self.scene.as_ref()
+    }
+
+    /// Her habits in the scene (which house she likes).
+    pub fn habits(&self) -> &Habits {
+        &self.habits
+    }
+
+    /// Inside a cat house of the scene (or on her way in or out): which one and how far in.
+    /// While she is in, the host draws only what shows in the door
+    /// ([`SceneMap::hide_inside`]).
+    pub fn shelter(&self) -> Option<Shelter> {
+        self.shelter
     }
 
     /// What she remembers about the other animals.
@@ -251,6 +299,11 @@ impl Cat {
     /// when she lives alone).
     pub fn set_peers(&mut self, peers: Vec<Peer>) {
         self.peers = peers;
+    }
+
+    /// The animals that live in the scene, as she sees them.
+    fn residents(&self) -> Vec<Peer> {
+        self.scene.as_ref().map(|s| s.residents.iter().map(|r| r.peer()).collect()).unwrap_or_default()
     }
 
     /// The others as she sees them (what [`Cat::set_peers`] last gave her).
@@ -276,7 +329,7 @@ impl Cat {
 
     /// Is she there to be seen (not hidden, not gone for a full-screen program)?
     pub fn visible(&self) -> bool {
-        !self.hidden && self.fade > 0.3
+        !self.hidden && self.fade > 0.3 && self.shelter.is_none_or(|s| s.depth < 0.8)
     }
 
     pub fn world(&self) -> &World {
@@ -304,7 +357,7 @@ impl Cat {
         if *desk == self.world.desk {
             return;
         }
-        let new = World::build(desk, headroom(&self.settings));
+        let new = World::build_with(desk, headroom(&self.settings), self.scene.as_ref());
         // A window that is new, or moved a lot: something to look at.
         for w in &desk.windows {
             match self.world.desk.windows.iter().find(|o| o.id == w.id) {
@@ -583,6 +636,8 @@ impl Cat {
                     size: self.settings.size,
                     last_call: &mut last_call,
                     bonds: &mut self.bonds,
+                    scene: self.scene.as_ref(),
+                    habits: &mut self.habits,
                 };
                 Petted::new(&mut c, asleep)
             };
@@ -602,7 +657,7 @@ impl Cat {
         let _ = kind;
 
         // Others in sight become familiar over the days.
-        for p in &self.peers {
+        for p in self.peers.iter().chain(self.residents().iter()) {
             if !p.asleep && (p.pos - self.body.pos).len() / s < NOTICE_RANGE {
                 self.bonds.see(p.id, dt, self.me.curious);
             }
@@ -634,6 +689,8 @@ impl Cat {
                 size: self.settings.size,
                 last_call: &mut last_call,
                 bonds: &mut self.bonds,
+                scene: self.scene.as_ref(),
+                habits: &mut self.habits,
             };
             self.brain.update(&mut c);
             let mut d = c.d;
@@ -658,6 +715,7 @@ impl Cat {
         }
         self.last_call = last_call;
         self.gesture = out.gesture;
+        self.shelter = out.shelter;
         if out.play_over {
             self.end_play();
         }
@@ -738,7 +796,7 @@ impl Cat {
         let cursor_cat = unproject(&self.pl, &r, input.cursor, 25.0);
         Senses {
             id: self.id,
-            peers: self.peers.clone(),
+            peers: self.peers.iter().cloned().chain(self.residents()).collect(),
             now: input.now,
             hour: input.hour,
             day: input.day,

@@ -25,6 +25,7 @@ pub mod png;
 pub mod raster;
 pub mod rig;
 pub mod rng;
+pub mod scene;
 pub mod sim;
 pub mod social;
 pub mod sprites;

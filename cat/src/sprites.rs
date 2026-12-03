@@ -284,6 +284,11 @@ impl Animator {
                     (c, f, 0)
                 }
                 Posture::Sit => (Clip::Sitting, 0, 0),
+                Posture::Stand if s.kind == Kind::Scratch => {
+                    // Up against the post: the stretching strip, over and over.
+                    let (c, f) = pick(Clip::Stretching, 5.0, self.t);
+                    (c, f, 0)
+                }
                 Posture::Stand => {
                     let (c, f) = pick(Clip::Idle, 7.0, self.t);
                     (c, f, 0)

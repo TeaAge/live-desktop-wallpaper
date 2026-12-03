@@ -236,3 +236,18 @@ unwelcome comes close. The Windows program still runs one cat per process; the h
 (one process for several animals, menus, settings) is future work.
 `cargo run --release -p windmill-cat --example meet -- out [strangers|friends|grumpy|day]`
 shows two cats meeting (a GIF and a contact sheet as PNG, or a text timeline for `day`).
+
+## A cat-themed wallpaper (groundwork, not in the program yet)
+
+The `windmill-cat` crate also knows what to do in a cat-themed wallpaper, described to it as plain
+data (`cat/src/scene.rs`, `SceneMap`): cat houses (entrance, door, inside), scratching posts,
+ledges (platforms and the levels of a tree, which join the windows and the taskbar as surfaces
+she can jump between), sleeping spots and resident animals. With a map she goes into a house,
+rests or sleeps inside, peeks out and comes out; scratches the post; climbs the tree and sits or
+sleeps up there; greets the residents like any other animal; and when a map appears she is
+happy (looks, chirps, hops) and runs to her favourite spot. Her favourite house is remembered
+(`haus_<id>=<visits>` in her memory file). While she is in a house only what shows in the door
+may be drawn (`SceneMap::hide_inside`). Building the wallpaper scene itself, getting the map to
+the cat's process and the layering on the screen are not done yet.
+`cargo run --release -p windmill-cat --example home -- out [show|day|gone]` shows her in a made-up
+scene (a GIF and a contact sheet as PNG, or a text timeline for `day`).
