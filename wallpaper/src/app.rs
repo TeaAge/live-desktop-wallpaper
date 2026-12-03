@@ -285,6 +285,8 @@ struct Screen {
     /// Slide show of a folder: its items and where we are.
     folder: Vec<String>,
     folder_pos: usize,
+    /// The scene value (folder) `folder`/`folder_pos` belong to; separate from `value`.
+    folder_dir: String,
     folder_next: Option<Instant>,
     /// The vertical blanks of this screen's monitor, for videos (see `lock_video`).
     clock: Option<VBlankClock>,
@@ -321,6 +323,7 @@ impl Screen {
             native: false,
             folder: Vec::new(),
             folder_pos: 0,
+            folder_dir: String::new(),
             folder_next: None,
             clock: None,
             clock_tried: false,
@@ -407,6 +410,8 @@ struct App {
     wallpaper: bool,
     settings: Settings,
     ini: PathBuf,
+    /// Modification stamp of the settings file when we last read or wrote it.
+    ini_stamp: std::cell::Cell<Option<std::time::SystemTime>>,
     hinst: HINSTANCE,
     ctrl: HWND,
     icon: HICON,
@@ -548,9 +553,24 @@ fn diagnose() {
     }
 }
 
+/// Position in a folder slide show when (re)showing `value`: restart only for another folder.
+fn folder_start_pos(prev_dir: &str, value: &str, pos: usize) -> usize {
+    if prev_dir == value { pos } else { 0 }
+}
+
+/// Next position of a folder slide show (random but never the same entry when shuffling).
+fn folder_advance(pos: usize, len: usize, shuffle: bool, rnd: usize) -> usize {
+    if shuffle && len > 1 {
+        (pos + 1 + rnd % (len - 1)) % len
+    } else {
+        (pos + 1) % len
+    }
+}
+
 impl App {
     fn new(args: Args, wallpaper: bool) -> Result<Self, String> {
         let ini = settings::path();
+        let ini_stamp = settings::stamp(&ini);
         let mut settings = Settings::load(&ini);
         if let Some(s) = args.style {
             settings.style = s;
@@ -594,6 +614,7 @@ impl App {
             wallpaper,
             settings,
             ini,
+            ini_stamp: std::cell::Cell::new(ini_stamp),
             hinst,
             ctrl,
             icon: desktop::make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }),
@@ -745,6 +766,7 @@ impl App {
                 s.native = o.native;
                 s.folder = std::mem::take(&mut o.folder);
                 s.folder_pos = o.folder_pos;
+                s.folder_dir = std::mem::take(&mut o.folder_dir);
                 s.folder_next = o.folder_next;
             }
             self.screens.push(s);
@@ -892,9 +914,8 @@ impl App {
                 s.error = Some(format!("{}: {dir}", tr("Ordner leer", "Folder empty")));
                 shown = library::WINDMILL.into();
             } else {
-                if s.value != value {
-                    s.folder_pos = 0;
-                }
+                s.folder_pos = folder_start_pos(&s.folder_dir, value, s.folder_pos);
+                s.folder_dir = value.to_string();
                 s.folder_pos %= items.len();
                 shown = items[s.folder_pos].clone();
                 s.folder = items;
@@ -903,6 +924,7 @@ impl App {
             }
         } else {
             self.screens[i].folder.clear();
+            self.screens[i].folder_dir.clear();
             self.screens[i].folder_next = None;
         }
         // Keep the last frame for the crossfade.
@@ -1622,6 +1644,7 @@ impl App {
 
     /// Apply the settings file (written by the settings window) to the running wallpaper.
     fn reload_settings(&mut self) {
+        self.ini_stamp.set(settings::stamp(&self.ini));
         let mut new = Settings::load(&self.ini);
         log("Einstellungen neu geladen");
         // The windmill keeps its current points unless their number or start line changed.
@@ -1699,6 +1722,7 @@ impl App {
         if let Err(e) = self.settings.save(&self.ini) {
             log(&format!("Einstellungen nicht gespeichert: {e}"));
         }
+        self.ini_stamp.set(settings::stamp(&self.ini));
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -2204,13 +2228,8 @@ impl App {
             let sc = &mut self.screens[i];
             if let Some(t) = sc.folder_next {
                 if now >= t && !sc.folder.is_empty() {
-                    sc.folder_pos = if self.settings.shuffle && sc.folder.len() > 1 {
-                        (sc.folder_pos + 1 + crate::scenes::windmill::random_seed() as usize % (sc.folder.len() - 1)) % sc.folder.len()
-                    } else {
-                        (sc.folder_pos + 1) % sc.folder.len()
-                    };
+                    sc.folder_pos = folder_advance(sc.folder_pos, sc.folder.len(), self.settings.shuffle, crate::scenes::windmill::random_seed() as usize);
                     let v = sc.value.clone();
-                    sc.value.clear();
                     self.switch_to(i, &v, true);
                 }
             }
@@ -2452,7 +2471,13 @@ impl App {
     fn shutdown(&mut self) {
         log("Beende");
         self.collect_windmill_settings();
-        self.save();
+        // The settings window may have saved a newer choice whose reload message we never
+        // processed: do not overwrite it with our older state.
+        if settings::stamp(&self.ini) == self.ini_stamp.get() {
+            self.save();
+        } else {
+            log("Einstellungen auf der Platte sind neuer, nicht überschrieben");
+        }
         self.remove_tray();
         if self.hook != 0 {
             unsafe { UnhookWinEvent(self.hook) };
@@ -2575,4 +2600,32 @@ fn playlist_start(s: &Settings) -> (usize, bool) {
     let fits = s.monitor_mode != 1
         || (1..=s.monitor_wallpapers.len()).all(|i| s.wallpaper_for(i) == s.playlist[(pos + i) % n]);
     (pos, !fits)
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn folder_advances_instead_of_restarting() {
+        let dir = "folder:C:/pics";
+        // Timer and "next wallpaper" both advance the position and re-show the same folder.
+        for shuffle in [false, true] {
+            let mut pos = folder_start_pos("", dir, 0); // first show of this folder
+            assert_eq!(pos, 0);
+            let mut seen = vec![pos];
+            for step in 0..6 {
+                let next = folder_advance(pos, 3, shuffle, step * 7 + 1);
+                assert_ne!(next, pos);
+                pos = folder_start_pos(dir, dir, next);
+                assert_eq!(pos, next, "same folder keeps the advanced position");
+                seen.push(pos);
+            }
+            assert!(seen.iter().any(|&p| p != 0));
+        }
+        assert_eq!(folder_advance(1, 3, false, 0), 2);
+        assert_eq!(folder_advance(2, 3, false, 0), 0);
+        // Another folder starts at the beginning.
+        assert_eq!(folder_start_pos(dir, "folder:C:/other", 2), 0);
+    }
 }

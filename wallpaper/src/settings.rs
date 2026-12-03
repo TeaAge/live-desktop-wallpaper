@@ -437,8 +437,22 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, self.to_text())
+        // Write a temp file next to the target and rename it over: readers never see
+        // partial content and a crash cannot leave a truncated file.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
+        std::fs::write(&tmp, self.to_text())?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e
+        })
     }
+}
+
+/// Modification stamp of the settings file (None if missing), to notice changes by others.
+pub fn stamp(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 #[cfg(test)]
@@ -520,5 +534,18 @@ mod tests {
         assert_eq!(scheduled(&s, 3 * 60), Some("nacht"));
         assert_eq!(parse_time("7:05"), Some(425));
         assert_eq!(parse_time("24:00"), None);
+    }
+
+    #[test]
+    fn save_is_atomic_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("wm-save-test-{}", std::process::id()));
+        let path = dir.join("wallpaper.ini");
+        let s = Settings::default();
+        s.save(&path).unwrap();
+        s.save(&path).unwrap(); // overwrite existing
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), s.to_text());
+        assert!(!dir.join("wallpaper.ini.tmp").exists());
+        assert!(stamp(&path).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
