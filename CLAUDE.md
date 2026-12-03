@@ -1,0 +1,64 @@
+# Notes for agents working on this repository
+
+## Language: always English
+
+Write everything new in English: code, comments, commit messages, documentation, issues, pull
+requests and review comments. This applies even when the conversation with the owner is in
+German.
+
+Exceptions, because changing them would break things that already exist:
+
+- User-facing program texts that exist in German and English stay bilingual; keep both
+  versions.
+- Existing setting keys, file names and command-line switches stay as they are (for example
+  `wallpaper.ini`, `katze.ini` with keys like `groesse`, `--katze`, `Windmuehle.exe`).
+- Older documents and commit history that are in German can stay until they are translated;
+  edits to them should not mix languages within a section.
+
+## Future plans: GitHub issues labelled `future`
+
+Ideas and plans for later live as GitHub issues with the label `future`. Before larger work, look
+there; a matching issue may describe what is wanted and when it is done:
+
+```
+gh api "repos/TeaAge/windmill/issues?labels=future&state=open&per_page=100" --jq '.[] | "#\(.number) \(.title)"'
+gh api repos/TeaAge/windmill/issues/NUMBER --jq .body
+```
+
+- When you implement one, mention it in the commit message (`Closes #N` once it is fully done).
+- New ideas that come up and are out of scope: open a new issue with the label `future` (what,
+  why, which files, when it is done) instead of leaving a TODO in the code.
+- Long plans go into a document under `docs/` that the issue links to.
+
+## Branches
+
+`main` holds the portable windmill core with the browser debug view, the C interface and the
+old machine-code version. The Windows wallpaper engine and the desktop cat live on other
+branches (`v1.2` and the branches based on it); they have their own `CLAUDE.md` with their
+layout and build commands. Check which branch an issue is about before starting.
+
+## Layout of `main`
+
+```
+core/          windmill-core  the windmill simulation, sounds and styles (pure Rust, no
+                              dependencies, no unsafe, no I/O)
+ffi/           windmill-ffi   C ABI (cdylib) for the wasm view and native hosts; windmill.h
+web/           browser debug view (Canvas 2D + WebAudio); the wasm is embedded in
+               web/windmill_wasm.js, rebuilt by build_web.ps1
+tools/         run-wasi-tests.mjs runs the core tests under Node
+maschinencode/ the earlier version in hand-written x86-64 machine code
+docs/          images
+```
+
+## Building and testing
+
+- `cargo test -p windmill-core` (needs a native linker).
+- Without one: `cargo test -p windmill-core --release --target wasm32-wasip1 --no-run`, then
+  `node tools/run-wasi-tests.mjs <path printed by the previous command>`.
+- After changing Rust code used by the web view, rebuild it with `build_web.ps1` and commit
+  `web/windmill_wasm.js`.
+
+## Conventions
+
+- `core` stays free of dependencies, I/O and unsafe code, so every surface can use it.
+- Commit messages: a short summary line, then what changed and why.
