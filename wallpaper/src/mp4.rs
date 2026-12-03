@@ -6,6 +6,38 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+/// Marker error: the track has an edit list this demuxer cannot apply (trimmed start or end,
+/// several edits, a playback rate other than 1). The caller then delegates to Media Foundation.
+const EDIT_UNSUPPORTED: &str = "unsupported edit list";
+
+/// Reads an `elst` box. `Ok(None)`: nothing to apply (leading empty edits are only a start delay,
+/// which is irrelevant for a looping wallpaper). `Ok(Some((media_time, segment_duration)))`: one
+/// edit at rate 1; the segment duration is in movie time units, 0 meaning "to the end".
+fn parse_elst(elst: &[u8]) -> Result<Option<(i64, u64)>, String> {
+    let bad = || "elst unvollständig".to_string();
+    let v1 = elst.first() == Some(&1);
+    let count = be32(elst, 4).ok_or_else(bad)? as usize;
+    let size = if v1 { 20 } else { 12 };
+    let mut edits = Vec::new();
+    for i in 0..count {
+        let at = 8 + size * i;
+        let (segment, media_time, rate) = if v1 {
+            (be64(elst, at).ok_or_else(bad)?, be64(elst, at + 8).ok_or_else(bad)? as i64, be32(elst, at + 16).ok_or_else(bad)?)
+        } else {
+            (be32(elst, at).ok_or_else(bad)? as u64, be32(elst, at + 4).ok_or_else(bad)? as i32 as i64, be32(elst, at + 8).ok_or_else(bad)?)
+        };
+        edits.push((segment, media_time, rate));
+    }
+    let mut real = edits.iter().skip_while(|e| e.1 == -1);
+    let Some(&(segment, media_time, rate)) = real.next() else {
+        return Ok(None);
+    };
+    if real.next().is_some() || rate != 0x0001_0000 || media_time < 0 {
+        return Err(EDIT_UNSUPPORTED.into());
+    }
+    Ok(Some((media_time, segment)))
+}
+
 pub struct Sample {
     pub offset: u64,
     pub size: u32,
@@ -76,7 +108,8 @@ pub fn is_hevc(path: &Path) -> bool {
 }
 
 impl VideoTrack {
-    /// `Ok(None)` if the file is no MP4 with an H.264 or HEVC video track.
+    /// `Ok(None)` if the file is no MP4 with an H.264 or HEVC video track, or if its edit list
+    /// (trimmed start or end, several edits, rate != 1) cannot be applied here.
     pub fn open(path: &Path) -> Result<Option<Self>, String> {
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -112,11 +145,19 @@ impl VideoTrack {
             at += size;
         }
         let Some(moov) = moov else { return Ok(None) };
+        // Movie timescale (mvhd) is the unit of the edit list's segment durations.
+        let movie_timescale = child(&moov, b"mvhd")
+            .and_then(|m| if m.first() == Some(&1) { be32(m, 20) } else { be32(m, 12) })
+            .unwrap_or(0);
         for (kind, trak) in boxes(&moov) {
             if &kind != b"trak" {
                 continue;
             }
-            if let Some(track) = Self::from_trak(trak) {
+            if let Some(track) = Self::from_trak(trak, movie_timescale) {
+                // An edit list we cannot honour: let Media Foundation play the file.
+                if matches!(&track, Err(e) if e == EDIT_UNSUPPORTED) {
+                    return Ok(None);
+                }
                 let (codec, (timescale, width, height, length_size, parameter_sets, samples, duration)) = track?;
                 let _ = (width, height);
                 return Ok(Some(VideoTrack { file, codec, timescale, length_size, parameter_sets, samples, duration }));
@@ -126,7 +167,7 @@ impl VideoTrack {
     }
 
     #[allow(clippy::type_complexity)]
-    fn from_trak(trak: &[u8]) -> Option<Result<(Codec, (u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64)), String>> {
+    fn from_trak(trak: &[u8], movie_timescale: u32) -> Option<Result<(Codec, (u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64)), String>> {
         let mdia = child(trak, b"mdia")?;
         let hdlr = child(mdia, b"hdlr")?;
         if hdlr.get(8..12)? != b"vide" {
@@ -141,11 +182,11 @@ impl VideoTrack {
             b"avc1" | b"avc3" => Codec::H264,
             _ => return None,
         };
-        Some(Self::parse_track(codec, mdia, stbl, entry.1).map(|t| (codec, t)))
+        Some(Self::parse_track(codec, trak, mdia, stbl, entry.1, movie_timescale).map(|t| (codec, t)))
     }
 
     #[allow(clippy::type_complexity)]
-    fn parse_track(codec: Codec, mdia: &[u8], stbl: &[u8], entry: &[u8]) -> Result<(u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64), String> {
+    fn parse_track(codec: Codec, trak: &[u8], mdia: &[u8], stbl: &[u8], entry: &[u8], movie_timescale: u32) -> Result<(u32, u32, u32, usize, Vec<Vec<u8>>, Vec<Sample>, i64), String> {
         let bad = || "MP4-Tabellen unvollständig".to_string();
         let mdhd = child(mdia, b"mdhd").ok_or_else(bad)?;
         let timescale = if mdhd[0] == 1 { be32(mdhd, 20) } else { be32(mdhd, 12) }.ok_or_else(bad)?;
@@ -260,7 +301,28 @@ impl VideoTrack {
         for s in &mut samples {
             s.pts -= first;
         }
-        let duration = samples.iter().map(|s| s.pts + s.duration as i64).max().unwrap_or(1).max(1);
+        let mut duration = samples.iter().map(|s| s.pts + s.duration as i64).max().unwrap_or(1).max(1);
+        // Edit list: only the cases that do not remove or reorder samples are handled here.
+        if let Some(elst) = child(trak, b"edts").and_then(|e| child(e, b"elst")) {
+            if let Some((media_time, segment)) = parse_elst(elst)? {
+                let tol = samples.iter().map(|s| s.duration as i64).max().unwrap_or(0);
+                // A trimmed start would need the decoder to skip pictures it has to decode anyway.
+                if media_time > first + tol {
+                    return Err(EDIT_UNSUPPORTED.into());
+                }
+                if segment != 0 {
+                    let movie_ts = if movie_timescale == 0 { timescale.max(1) } else { movie_timescale };
+                    let len = (segment as u128 * timescale.max(1) as u128 / movie_ts as u128).min(i64::MAX as u128) as i64;
+                    let end = media_time.saturating_add(len) - first;
+                    if end + tol < duration {
+                        return Err(EDIT_UNSUPPORTED.into()); // trimmed end
+                    }
+                    // The loop follows the edited length (but never cuts off the last picture).
+                    let last_pts = samples.iter().map(|s| s.pts).max().unwrap_or(0);
+                    duration = duration.min(end.max(last_pts + 1));
+                }
+            }
+        }
         Ok((timescale.max(1), width, height, length_size, parameter_sets, samples, duration))
     }
 
@@ -301,6 +363,109 @@ mod tests {
         let mut out = Vec::new();
         to_annex_b(&sample, 4, &mut out);
         assert_eq!(out, vec![0, 0, 0, 1, 0x26, 0x01, 0, 0, 0, 1, 0x02, 0x01, 0xAA]);
+    }
+
+    fn bx(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
+        let mut v = ((content.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(kind);
+        v.extend_from_slice(content);
+        v
+    }
+
+    fn u32s(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_be_bytes()).collect()
+    }
+
+    /// A tiny synthetic video track: 10 samples of 100 units at media timescale 1000.
+    fn synthetic_trak(elst: Option<Vec<u8>>) -> Vec<u8> {
+        let mut hdlr = vec![0u8; 8];
+        hdlr.extend_from_slice(b"vide");
+        let mdhd = u32s(&[0, 0, 0, 1000, 1000]);
+        let mut entry = vec![0u8; 78];
+        entry[24..26].copy_from_slice(&16u16.to_be_bytes());
+        entry[26..28].copy_from_slice(&16u16.to_be_bytes());
+        entry.extend(bx(b"avcC", &[1, 66, 0, 30, 0xFF, 0xE0, 0]));
+        let mut stsd = u32s(&[0, 1]);
+        stsd.extend(bx(b"avc1", &entry));
+        let stbl = [
+            bx(b"stsd", &stsd),
+            bx(b"stsz", &u32s(&[0, 10, 10])),
+            bx(b"stsc", &u32s(&[0, 1, 1, 10, 1])),
+            bx(b"stco", &u32s(&[0, 1, 1000])),
+            bx(b"stts", &u32s(&[0, 1, 10, 100])),
+        ]
+        .concat();
+        let mdia = [bx(b"hdlr", &hdlr), bx(b"mdhd", &mdhd), bx(b"minf", &bx(b"stbl", &stbl))].concat();
+        let mut trak = Vec::new();
+        if let Some(e) = elst {
+            trak.extend(bx(b"edts", &bx(b"elst", &e)));
+        }
+        trak.extend(bx(b"mdia", &mdia));
+        trak
+    }
+
+    /// Version 0 `elst`: (segment duration, media time, rate) per edit.
+    fn elst_v0(edits: &[(u32, i32, u32)]) -> Vec<u8> {
+        let mut v = u32s(&[0, edits.len() as u32]);
+        for &(d, t, r) in edits {
+            v.extend(u32s(&[d, t as u32, r]));
+        }
+        v
+    }
+
+    const RATE1: u32 = 0x0001_0000;
+
+    fn parse(elst: Option<Vec<u8>>, movie_ts: u32) -> Result<(u32, Vec<i64>, i64), String> {
+        let trak = synthetic_trak(elst);
+        let (_, t) = VideoTrack::from_trak(&trak, movie_ts).unwrap()?;
+        Ok((t.0, t.5.iter().map(|s| s.pts).collect(), t.6))
+    }
+
+    #[test]
+    fn no_edit_list_keeps_all_samples() {
+        let (ts, pts, duration) = parse(None, 600).unwrap();
+        assert_eq!(ts, 1000);
+        assert_eq!(pts, (0..10).map(|i| i * 100).collect::<Vec<_>>());
+        assert_eq!(duration, 1000);
+    }
+
+    #[test]
+    fn trimmed_start_is_delegated() {
+        // Starts 300 media units (3 samples) into the track: not representable here.
+        let e = parse(Some(elst_v0(&[(700, 300, RATE1)])), 1000);
+        assert_eq!(e.unwrap_err(), EDIT_UNSUPPORTED);
+        // Same in a version 1 box.
+        let mut v1 = vec![1, 0, 0, 0];
+        v1.extend(u32s(&[1]));
+        v1.extend(700u64.to_be_bytes());
+        v1.extend(300i64.to_be_bytes());
+        v1.extend(u32s(&[RATE1]));
+        assert_eq!(parse(Some(v1), 1000).unwrap_err(), EDIT_UNSUPPORTED);
+    }
+
+    #[test]
+    fn trimmed_end_rate_and_multiple_edits_are_delegated() {
+        // Movie timescale 500: 250 units = 500 media units, half the track.
+        assert_eq!(parse(Some(elst_v0(&[(250, 0, RATE1)])), 500).unwrap_err(), EDIT_UNSUPPORTED);
+        assert_eq!(parse(Some(elst_v0(&[(1000, 0, RATE1 * 2)])), 1000).unwrap_err(), EDIT_UNSUPPORTED);
+        assert_eq!(parse(Some(elst_v0(&[(500, 0, RATE1), (500, 500, RATE1)])), 1000).unwrap_err(), EDIT_UNSUPPORTED);
+    }
+
+    #[test]
+    fn full_edit_with_delay_is_accepted() {
+        // Leading empty edit (start delay) plus the whole track; segment in movie time (600/s).
+        let (_, pts, duration) = parse(Some(elst_v0(&[(600, -1, RATE1), (600, 0, RATE1)])), 600).unwrap();
+        assert_eq!(pts.len(), 10);
+        assert_eq!(pts[0], 0);
+        assert_eq!(duration, 1000);
+    }
+
+    #[test]
+    fn loop_length_follows_segment_duration() {
+        // Segment a little shorter than the media (950 of 1000 units): loop length is 950.
+        let (_, pts, duration) = parse(Some(elst_v0(&[(950, 0, RATE1)])), 1000).unwrap();
+        assert_eq!(pts.len(), 10);
+        assert_eq!(duration, 950);
     }
 
     #[test]
