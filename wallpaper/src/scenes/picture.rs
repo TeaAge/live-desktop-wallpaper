@@ -102,6 +102,22 @@ impl Scene for PictureScene {
             let due = self.due + delay;
             // After a pause, continue from now instead of racing through missed frames.
             self.due = if due < ctx.now { ctx.now + delay } else { due };
+            // Presented late (frame rate cap, battery): skip the frames whose time has passed
+            // so the animation keeps its speed. A long gap (pause) restarts from now as above.
+            if due < ctx.now && ctx.now - due < Duration::from_secs(1) {
+                let (mut frame, mut at) = (self.frame, due);
+                loop {
+                    let next = (frame + 1) % self.pic.textures.len();
+                    let next_at = at + Duration::from_millis(self.pic.delays[next].max(1) as u64);
+                    if next_at > ctx.now {
+                        self.frame = next;
+                        self.due = next_at;
+                        break;
+                    }
+                    frame = next;
+                    at = next_at;
+                }
+            }
             changed = true;
         }
         if !changed {

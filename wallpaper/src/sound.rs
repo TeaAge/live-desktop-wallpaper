@@ -99,8 +99,18 @@ impl Stream {
     }
 
     pub fn push(&self, samples: &[f32]) {
-        if let Ok(mut b) = self.buf.lock() {
-            b.extend(samples.iter().copied());
+        let first = match self.buf.lock() {
+            Ok(mut b) => {
+                let was_empty = b.is_empty();
+                b.extend(samples.iter().copied());
+                was_empty && !b.is_empty()
+            }
+            Err(_) => false,
+        };
+        // Empty -> non-empty for a stream that is meant to play: the output thread may be
+        // asleep without a device (it looks again only on a wake, or after 500 ms).
+        if first && self.wake != 0 && self.playing.load(Ordering::Relaxed) {
+            unsafe { SetEvent(self.wake) };
         }
     }
 }
