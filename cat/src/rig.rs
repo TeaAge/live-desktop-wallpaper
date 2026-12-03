@@ -596,8 +596,7 @@ impl Skeleton {
             let paw = p.feet[leg];
             // The foot bone points up from the paw, tilted back by foot_angle.
             let fa = p.foot_angle[leg];
-            let back = if front { -1.0 } else { -1.0 };
-            let foot_dir = v3(back * fa.sin(), fa.cos(), 0.0);
+            let foot_dir = v3(-fa.sin(), fa.cos(), 0.0);
             let low = paw + foot_dir * l3;
             let pole = if front { v3(-1.0, -0.2, side * 0.15) } else { v3(1.0, 0.1, side * 0.2) };
             let (mid, low) = ik(top, low, l1, l2, pole);

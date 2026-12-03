@@ -351,6 +351,7 @@ const ID_SETTINGS: u32 = 604;
 const ID_SOUND: u32 = 605;
 const ID_NEXT: u32 = 606;
 const ID_UPDATE: u32 = 607;
+const ID_CAT: u32 = 608;
 const ID_FIT: u32 = 610;
 const ID_MONITORS: u32 = 620;
 const ID_QUIT: u32 = 699;
@@ -1409,6 +1410,7 @@ impl App {
             root.item(ID_PAUSE_COVERED, tr("Ruhen, wenn verdeckt", "Rest when covered"), s.pause_when_covered, false);
             root.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart_here(), false);
         }
+        root.item(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), crate::katze::running() != 0, false);
         if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
             root.separator();
             root.item(ID_UPDATE, &format!("{} {} …", tr("Update installieren:", "Install update:"), u.version), false, false);
@@ -1513,6 +1515,15 @@ impl App {
                 message_box(tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), true);
             }
             log(&format!("Autostart {}", if on { "an" } else { "aus" }));
+        } else if id == ID_CAT {
+            // She is her own process with her own tray icon and menu.
+            if crate::katze::running() != 0 {
+                crate::katze::stop();
+            } else if let Ok(exe) = std::env::current_exe() {
+                if let Err(e) = crate::katze::start(&exe) {
+                    log(&format!("Katze nicht gestartet: {e}"));
+                }
+            }
         } else if id == ID_QUIT {
             self.quit = true;
         }

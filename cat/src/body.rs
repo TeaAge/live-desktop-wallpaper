@@ -384,11 +384,9 @@ impl Body {
                     }
                     if landed.is_none() {
                         for p in &w.platforms {
-                            if next.x >= p.x0 && next.x <= p.x1 && self.pos.y <= p.y && next.y >= p.y {
-                                if to.is_none() || progress > 0.9 {
-                                    landed = Some(v2(next.x, p.y));
-                                    break;
-                                }
+                            if next.x >= p.x0 && next.x <= p.x1 && self.pos.y <= p.y && next.y >= p.y && (to.is_none() || progress > 0.9) {
+                                landed = Some(v2(next.x, p.y));
+                                break;
                             }
                         }
                     }

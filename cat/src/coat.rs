@@ -230,14 +230,7 @@ impl Coat {
                         let blaze = if self.pattern == Pattern::Tuxedo { smoothstep(1.6, 0.4, h.z.abs()) * smoothstep(3.0, 4.6, h.x) } else { 0.0 };
                         (muzzle + chin + blaze).min(1.0) * amount.min(1.0)
                     }
-                    Region::Tail => {
-                        if self.pattern == Pattern::Calico {
-                            0.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    Region::Ear => 0.0,
+                    Region::Tail | Region::Ear => 0.0,
                 }
             }
             _ => 0.0,

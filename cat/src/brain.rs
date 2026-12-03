@@ -197,6 +197,65 @@ pub enum Kind {
 
 pub const KINDS: usize = 22;
 
+impl Kind {
+    pub const ALL: [Kind; KINDS] = [
+        Kind::Rest,
+        Kind::Nap,
+        Kind::Groom,
+        Kind::Stretch,
+        Kind::Explore,
+        Kind::Watch,
+        Kind::WatchWork,
+        Kind::Invite,
+        Kind::Zoomies,
+        Kind::Hunt,
+        Kind::Sulk,
+        Kind::Greet,
+        Kind::Avoid,
+        Kind::Poke,
+        Kind::Chatter,
+        Kind::Startle,
+        Kind::Recover,
+        Kind::Petted,
+        Kind::Held,
+        Kind::Eat,
+        Kind::Play,
+        Kind::Travel,
+    ];
+
+    /// A short lowercase name (for settings, logs and the AI).
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Rest => "rest",
+            Kind::Nap => "nap",
+            Kind::Groom => "groom",
+            Kind::Stretch => "stretch",
+            Kind::Explore => "explore",
+            Kind::Watch => "watch",
+            Kind::WatchWork => "watchwork",
+            Kind::Invite => "invite",
+            Kind::Zoomies => "zoomies",
+            Kind::Hunt => "hunt",
+            Kind::Sulk => "sulk",
+            Kind::Greet => "greet",
+            Kind::Avoid => "avoid",
+            Kind::Poke => "poke",
+            Kind::Chatter => "chatter",
+            Kind::Startle => "startle",
+            Kind::Recover => "recover",
+            Kind::Petted => "petted",
+            Kind::Held => "held",
+            Kind::Eat => "eat",
+            Kind::Play => "play",
+            Kind::Travel => "travel",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Kind> {
+        Kind::ALL.iter().copied().find(|k| k.name() == s.trim().to_lowercase())
+    }
+}
+
 pub trait Act {
     fn kind(&self) -> Kind;
     /// Advance one frame; `false` when finished.
@@ -1517,6 +1576,9 @@ pub struct Brain {
     pub want: Option<Kind>,
     last: [f64; KINDS],
     think: f32,
+    /// Outside weights on each activity's score (1 = none): how an AI, if switched on, colours
+    /// her day. It only shifts preferences; what she does stays her own decision.
+    pub bias: [f32; KINDS],
 }
 
 fn kind_index(k: Kind) -> usize {
@@ -1525,7 +1587,7 @@ fn kind_index(k: Kind) -> usize {
 
 impl Brain {
     pub fn new(rng: &mut Rng) -> Brain {
-        Brain { act: Box::new(RestAct::new(rng, Rest::Sit, 5.0)), want: None, last: [-1e9; KINDS], think: 1.0 }
+        Brain { act: Box::new(RestAct::new(rng, Rest::Sit, 5.0)), want: None, last: [-1e9; KINDS], think: 1.0, bias: [1.0; KINDS] }
     }
 
     pub fn since(&self, k: Kind, now: f64) -> f32 {
@@ -1616,7 +1678,7 @@ impl Brain {
             v.push((Kind::Greet, 2.0));
         }
         for e in v.iter_mut() {
-            e.1 *= self.novelty(e.0, now);
+            e.1 *= self.novelty(e.0, now) * self.bias[kind_index(e.0)];
         }
         v
     }

@@ -1,0 +1,217 @@
+//! The cat's settings file `katze.ini` (next to `wallpaper.ini`): plain `key=value` lines in
+//! German, like the wallpaper's. Unknown keys are kept as they are.
+
+use std::path::{Path, PathBuf};
+
+pub const SIZE_CHOICES: [f32; 4] = [0.75, 1.0, 1.35, 1.8];
+pub const QUALITY_NAMES: [&str; 3] = ["sparsam", "normal", "hoch"];
+
+/// Everything in `katze.ini`. Model names: "auto" picks one that is installed (local) or
+/// the newest small one the API lists (cloud).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub name: String,
+    pub size: f32,
+    pub coat: usize,
+    /// Her individual seed (personality, markings); made up on the first start.
+    pub seed: u64,
+    /// aus / gelassen / normal / diva.
+    pub sensitivity: String,
+    pub sounds: bool,
+    pub play_sounds: bool,
+    pub volume: f32,
+    pub quality: u8,
+    pub primary_only: bool,
+    pub hide_from_capture: bool,
+    pub hotkey: bool,
+    // ---- AI, everything off by default -------------------------------------------------------
+    /// Stage 1: a local language model (Ollama) sees only metadata.
+    pub ai_local: bool,
+    pub ai_local_model: String,
+    pub ai_local_url: String,
+    /// Stage 2: a local vision model sees a small crop around her.
+    pub ai_vision: bool,
+    pub ai_vision_model: String,
+    /// Stage 3: talk to her through Claude; the key is stored encrypted for this user.
+    pub ai_cloud: bool,
+    pub ai_cloud_model: String,
+    /// Upper bound for requests per hour, per stage.
+    pub ai_per_hour: u32,
+    /// Little thought bubbles in pauses (stage 1).
+    pub ai_bubbles: bool,
+    other: Vec<(String, String)>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            name: String::new(),
+            size: 1.0,
+            coat: 0,
+            seed: 0,
+            sensitivity: "normal".into(),
+            sounds: false,
+            play_sounds: true,
+            volume: 0.6,
+            quality: 1,
+            primary_only: false,
+            hide_from_capture: false,
+            hotkey: true,
+            ai_local: false,
+            ai_local_model: "auto".into(),
+            ai_local_url: "http://127.0.0.1:11434".into(),
+            ai_vision: false,
+            ai_vision_model: "auto".into(),
+            ai_cloud: false,
+            ai_cloud_model: "auto".into(),
+            ai_per_hour: 12,
+            ai_bubbles: true,
+            other: Vec::new(),
+        }
+    }
+}
+
+fn on(v: &str) -> bool {
+    matches!(v.trim().to_lowercase().as_str(), "an" | "ja" | "1" | "true" | "on" | "yes")
+}
+
+fn word(b: bool) -> &'static str {
+    if b {
+        "an"
+    } else {
+        "aus"
+    }
+}
+
+/// A name for a new cat, from her seed.
+pub fn default_name(seed: u64, english: bool) -> String {
+    const DE: [&str; 12] = ["Minka", "Mimi", "Luna", "Frieda", "Mieze", "Lotte", "Kiki", "Momo", "Nala", "Fritzi", "Pünktchen", "Socke"];
+    const EN: [&str; 12] = ["Luna", "Mittens", "Cleo", "Pepper", "Willow", "Misty", "Kiki", "Momo", "Nala", "Poppy", "Biscuit", "Socks"];
+    let i = (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59) as usize % DE.len();
+    if english { EN[i] } else { DE[i] }.to_string()
+}
+
+impl Config {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("katze.ini")
+    }
+
+    pub fn parse(text: &str) -> Config {
+        let mut c = Config::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let num = |v: &str| v.replace(',', ".").parse::<f32>().ok();
+            match k {
+                "name" => c.name = v.chars().take(24).collect(),
+                "groesse" => c.size = num(v).unwrap_or(1.0).clamp(0.5, 2.5),
+                "fell" => c.coat = v.parse().unwrap_or(0),
+                "samen" => c.seed = v.parse().unwrap_or(0),
+                "empfindlichkeit" => c.sensitivity = v.to_lowercase(),
+                "toene" => c.sounds = on(v),
+                "spieltoene" => c.play_sounds = on(v),
+                "lautstaerke" => c.volume = num(v).unwrap_or(0.6).clamp(0.0, 1.0),
+                "qualitaet" => c.quality = QUALITY_NAMES.iter().position(|q| *q == v.to_lowercase()).or_else(|| v.parse().ok()).unwrap_or(1).min(2) as u8,
+                "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
+                "aufnahmen" => c.hide_from_capture = v.eq_ignore_ascii_case("verstecken"),
+                "tastenkuerzel" => c.hotkey = on(v),
+                "ki_lokal" => c.ai_local = on(v),
+                "ki_lokal_modell" => c.ai_local_model = v.to_string(),
+                "ki_lokal_adresse" => c.ai_local_url = v.trim_end_matches('/').to_string(),
+                "ki_bild" => c.ai_vision = on(v),
+                "ki_bild_modell" => c.ai_vision_model = v.to_string(),
+                "ki_cloud" => c.ai_cloud = on(v),
+                "ki_cloud_modell" => c.ai_cloud_model = v.to_string(),
+                "ki_anfragen_pro_stunde" => c.ai_per_hour = v.parse().unwrap_or(12).clamp(1, 120),
+                "ki_gedankenblasen" => c.ai_bubbles = on(v),
+                _ => c.other.push((k.to_string(), v.to_string())),
+            }
+        }
+        c
+    }
+
+    pub fn load(path: &Path) -> Config {
+        std::fs::read_to_string(path).map(|t| Config::parse(&t)).unwrap_or_default()
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut t = String::from("# Die Katze der Windmühle. Änderungen gelten nach einem Neustart der Katze.\n");
+        let mut kv = |k: &str, v: &str| {
+            t.push_str(k);
+            t.push('=');
+            t.push_str(v);
+            t.push('\n');
+        };
+        kv("name", &self.name);
+        kv("groesse", &format!("{}", self.size));
+        kv("fell", &self.coat.to_string());
+        kv("samen", &self.seed.to_string());
+        kv("empfindlichkeit", &self.sensitivity);
+        kv("toene", word(self.sounds));
+        kv("spieltoene", word(self.play_sounds));
+        kv("lautstaerke", &format!("{}", self.volume));
+        kv("qualitaet", QUALITY_NAMES[self.quality.min(2) as usize]);
+        kv("monitore", if self.primary_only { "haupt" } else { "alle" });
+        kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
+        kv("tastenkuerzel", word(self.hotkey));
+        kv("ki_lokal", word(self.ai_local));
+        kv("ki_lokal_modell", &self.ai_local_model);
+        kv("ki_lokal_adresse", &self.ai_local_url);
+        kv("ki_bild", word(self.ai_vision));
+        kv("ki_bild_modell", &self.ai_vision_model);
+        kv("ki_cloud", word(self.ai_cloud));
+        kv("ki_cloud_modell", &self.ai_cloud_model);
+        kv("ki_anfragen_pro_stunde", &self.ai_per_hour.to_string());
+        kv("ki_gedankenblasen", word(self.ai_bubbles));
+        for (k, v) in &self.other {
+            kv(k, v);
+        }
+        t
+    }
+
+    /// Write atomically (temporary file, then rename).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        write_atomic(path, self.to_text().as_bytes())
+    }
+}
+
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_keeps_everything() {
+        let mut c = Config { name: "Minka".into(), size: 1.35, coat: 3, seed: 987654321, sounds: true, quality: 2, primary_only: true, ai_cloud: true, ..Config::default() };
+        c.other.push(("zukunft".into(), "42".into()));
+        let back = Config::parse(&c.to_text());
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn bad_values_fall_back() {
+        let c = Config::parse("groesse=riesig\nqualitaet=ultra\nki_anfragen_pro_stunde=100000\n# kommentar\nmuell");
+        assert_eq!(c.size, 1.0);
+        assert_eq!(c.quality, 1);
+        assert_eq!(c.ai_per_hour, 120);
+        assert!(!c.ai_local && !c.ai_vision && !c.ai_cloud, "AI is off unless switched on");
+    }
+
+    #[test]
+    fn names_come_from_the_seed() {
+        assert_eq!(default_name(5, false), default_name(5, false));
+        assert!(!default_name(77, true).is_empty());
+    }
+}

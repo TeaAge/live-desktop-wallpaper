@@ -133,9 +133,15 @@ pub fn install() -> Result<PathBuf, String> {
         if !up_to_date {
             std::fs::create_dir_all(install_dir()).map_err(|e| format!("{}: {e}", install_dir().display()))?;
             if std::fs::write(&target, &mine).is_err() {
-                // Probably locked because the old version is running.
+                // Probably locked because the old version is running (the wallpaper, or the
+                // desktop cat, who comes back right after).
                 stop_wallpaper();
+                let cat = crate::katze::running() != 0;
+                crate::katze::stop();
                 std::fs::write(&target, &mine).map_err(|e| format!("{}: {e}", target.display()))?;
+                if cat {
+                    let _ = crate::katze::start(&target);
+                }
             }
         }
     }
@@ -146,9 +152,10 @@ pub fn install() -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// Remove everything [`install`] and the wallpaper created: stops the wallpaper, deletes the
+/// Remove everything [`install`], the wallpaper and the cat created: stops both, deletes the
 /// autostart, Start menu and "Apps & Features" entries, the settings and the program folder.
 pub fn uninstall() {
+    crate::katze::uninstall();
     stop_wallpaper();
     set_autostart(None);
     if let Some(lnk) = shortcut_path() {

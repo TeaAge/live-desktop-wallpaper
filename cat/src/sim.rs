@@ -477,6 +477,10 @@ impl Cat {
         if user != User::Away {
             self.mood.present(dt, self.settings.sensitivity);
         }
+        let k = (-dt / 900.0).exp();
+        for b in self.brain.bias.iter_mut() {
+            *b = 1.0 + (*b - 1.0) * k;
+        }
 
         // ---- interruptions ---------------------------------------------------------------------
         let kind = self.brain.act.kind();
@@ -768,6 +772,25 @@ impl Cat {
         self.body.pos
     }
 
+    /// Weights from outside (an AI) on her activities, each 0.5..1.6; they fade back to
+    /// neutral within about half an hour.
+    pub fn set_bias(&mut self, w: &[(Kind, f32)]) {
+        for &(k, f) in w {
+            self.brain.bias[k as usize] = f.clamp(0.5, 1.6);
+        }
+    }
+
+    pub fn bias(&self) -> &[f32] {
+        &self.brain.bias
+    }
+
+    /// Something worth a look at screen point `p` (she may go there and sniff).
+    pub fn look_at(&mut self, p: V2) {
+        if self.world.platform_below(p, 1e6).is_some() {
+            self.news = Some((0, p, 10.0));
+        }
+    }
+
     /// Drawing position of the screen, for tests and previews.
     pub fn placement(&self) -> Placement {
         self.pl
@@ -782,15 +805,15 @@ fn headroom(s: &Settings) -> f32 {
 /// Her proportions, from her seed.
 pub fn anatomy(seed: u64) -> Anatomy {
     let mut r = Rng::new(seed ^ 0xA7A7);
-    let mut a = Anatomy::default();
-    a.chubby = r.range(0.0, 0.7);
-    a.legs = r.range(0.95, 1.06);
-    a.head = r.range(1.05, 1.16);
-    a.tail = r.range(0.9, 1.1);
-    a.ears = r.range(0.92, 1.1);
-    a.eyes = r.range(1.02, 1.16);
-    a.fluff = r.range(0.85, 1.3);
-    a
+    Anatomy {
+        chubby: r.range(0.0, 0.7),
+        legs: r.range(0.95, 1.06),
+        head: r.range(1.05, 1.16),
+        tail: r.range(0.9, 1.1),
+        ears: r.range(0.92, 1.1),
+        eyes: r.range(1.02, 1.16),
+        fluff: r.range(0.85, 1.3),
+    }
 }
 
 #[cfg(test)]

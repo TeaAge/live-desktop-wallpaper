@@ -29,5 +29,6 @@ name = "windmill-wallpaper"
 version = "1.2.0"
 dependencies = [
  "cros-codecs",
+ "windmill-cat",
  "windmill-core",
 ]

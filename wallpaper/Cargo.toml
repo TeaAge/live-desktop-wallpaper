@@ -12,5 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 windmill-core = { path = "../core" }
+windmill-cat = { path = "../cat" }
 # H.265 parser, POC and DPB from ChromeOS (BSD-3-Clause); without its Linux backends it only needs `log`.
 cros-codecs = { git = "https://github.com/chromeos/cros-codecs", rev = "a050c6cde530e563197ee9e3e72ab01f48a0c41f", default-features = false }

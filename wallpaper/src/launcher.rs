@@ -40,6 +40,7 @@ const ID_MODE_PLAYLIST: u32 = 306;
 const ID_TARGET: u32 = 330; // 330 all, 331.. monitors, then spanned
 const ID_AUTOSTART: u32 = 313;
 const ID_LANGUAGE: u32 = 314;
+const ID_CAT: u32 = 315;
 const ID_TAB: u32 = 302;
 const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
@@ -356,6 +357,9 @@ struct Controls {
     language: HWND,
     updates: HWND,
     autostart: HWND,
+    /// The desktop cat (her own process): on and off at once, not with "Apply".
+    cat: HWND,
+    cat_seen: Option<bool>,
 }
 
 /// The list draws its items itself; afterwards the picked one (or, for a playlist, every ticked
@@ -766,6 +770,7 @@ impl Launcher {
         self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
         self.c.updates = self.row_check(3, 8, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
         self.c.autostart = self.row_check(3, 9, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
+        self.c.cat = self.row_check(3, 10, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
 
         // The tab control goes below its pages (the first child is on top otherwise).
         SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1209,6 +1214,11 @@ impl Launcher {
             tr("„Starten“ richtet alles für dein Benutzerkonto ein (ohne Adminrechte).", "\"Start\" sets everything up for your user account (no admin rights).")
         };
         SetWindowTextW(self.hint, wide(hint).as_ptr());
+        let cat = crate::katze::running() != 0;
+        if self.c.cat_seen != Some(cat) {
+            self.c.cat_seen = Some(cat);
+            SendMessageW(self.c.cat, BM_SETCHECK, cat as usize, 0);
+        }
     }
 
     unsafe fn handle(&mut self, m: Msg) {
@@ -1282,6 +1292,16 @@ impl Launcher {
             }
             Msg::Command(id) if (ID_TARGET..ID_TARGET + self.monitors as u32 + 2).contains(&id) => {
                 self.choose_target((id - ID_TARGET) as usize);
+            }
+            Msg::Command(ID_CAT) => {
+                if self.checked(self.c.cat) {
+                    let exe = if install::is_installed() { install::installed_exe() } else { std::env::current_exe().unwrap_or_default() };
+                    if let Err(e) = crate::katze::start(&exe) {
+                        message_box(self.hwnd, &e, MB_OK | MB_ICONWARNING);
+                    }
+                } else {
+                    crate::katze::stop();
+                }
             }
             Msg::Command(ID_AUTOSTART) => {
                 if install::is_installed() {

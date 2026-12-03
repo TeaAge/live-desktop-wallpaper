@@ -599,8 +599,8 @@ impl Raster {
         // A darker rim keeps the outline readable on any background.
         let rim = 1.0 - 0.28 * smoothstep(-2.2, 0.3, d);
         let lit = (amb + diffuse * 0.5) * grain * rim * layer.shade;
-        for ch in 0..3 {
-            c[ch] = c[ch] * lit + spec;
+        for v in c.iter_mut() {
+            *v = *v * lit + spec;
         }
         if matches!(best.region, Region::Head | Region::Ear) {
             for dec in &layer.decals {

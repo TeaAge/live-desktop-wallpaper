@@ -7,6 +7,8 @@
 #[cfg_attr(not(windows), allow(dead_code))]
 mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod katze;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod library;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesh;
@@ -54,6 +56,11 @@ mod win32;
 
 #[cfg(windows)]
 fn main() {
+    // The desktop cat runs as her own process of the same exe.
+    if std::env::args().nth(1).as_deref() == Some(katze::ARG) {
+        katze::run();
+        return;
+    }
     app::run();
 }
 

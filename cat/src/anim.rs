@@ -291,8 +291,8 @@ impl Animator {
     /// Jump the whole pose (no transition), e.g. after teleporting.
     pub fn snap(&mut self, pose: &Pose) {
         let a = pose.to_array();
-        for i in 0..POSE_N {
-            self.springs[i] = Spring::new(a[i]);
+        for (s, v) in self.springs.iter_mut().zip(a) {
+            *s = Spring::new(v);
         }
         self.pose = *pose;
     }
@@ -336,7 +336,7 @@ impl Animator {
                 let ph = (self.phase + off).fract();
                 let front = leg < 2;
                 let lift = mix(&|p| p.lift[if front { 0 } else { 1 }]);
-                let nx = neutral_x(leg) + if front { 0.0 } else { 0.0 };
+                let nx = neutral_x(leg);
                 let (x, y, curl, ang);
                 if ph < duty {
                     let s = ph / duty;
