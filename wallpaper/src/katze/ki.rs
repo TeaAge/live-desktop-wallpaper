@@ -6,18 +6,22 @@
 //!    rarely and only in pauses, a short thought shown in a bubble.
 //! 2. **Local look** (Ollama with a vision model): a small crop of the screen around her is
 //!    shown to a local model; if something there would catch a cat's eye, she looks or goes
-//!    there. The crop never leaves the PC and is never saved. Only `localhost` is allowed.
+//!    there. The crop is never saved and only goes straight to Ollama on this PC: a loopback
+//!    address only, no proxy, no redirects, and no Ollama cloud models.
 //! 3. **Talking** (Claude, cloud): a chat window. Only what the person types there, plus her
 //!    mood and a few remembered notes, is sent; never screen content or window titles. The API
 //!    key is stored encrypted for the Windows user (DPAPI).
 //!
 //! The AI only shifts the weights of her own utility AI and colours her mood; movement and
 //! physics stay as they are. Even offended, she never reproaches anyone in words. Every
-//! request is written to `ki.log`, and each stage has a hard limit of requests per hour.
+//! request is written to `ki.log`, and each stage has a hard limit of HTTP requests per hour
+//! (model lookups and retries count too). Switching a stage off or changing its model or
+//! address cancels its pending job: it sends nothing more and its late answer is dropped.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -84,8 +88,38 @@ enum Job {
     Chat { sent: String },
 }
 
+impl Job {
+    fn stage(&self) -> Stage3 {
+        match self {
+            Job::Mood => Stage3::Mood,
+            Job::Vision { .. } => Stage3::Vision,
+            Job::Chat { .. } => Stage3::Chat,
+        }
+    }
+}
+
+/// Which stages a new configuration switches off or on, or gives another model or address.
+fn stage_changes(old: &Config, new: &Config) -> [bool; 3] {
+    let url = old.ai_local_url != new.ai_local_url;
+    [
+        url || old.ai_local != new.ai_local || old.ai_local_model != new.ai_local_model,
+        url || old.ai_vision != new.ai_vision || old.ai_vision_model != new.ai_vision_model,
+        old.ai_cloud != new.ai_cloud || old.ai_cloud_model != new.ai_cloud_model,
+    ]
+}
+
+fn stage_label(stage: Stage3) -> &'static str {
+    match stage {
+        Stage3::Mood => "lokal (Stimmung)",
+        Stage3::Vision => "lokal (Bild)",
+        Stage3::Chat => "Claude",
+    }
+}
+
 struct Done {
     job: Job,
+    /// The generation of its stage when the job started; a different one now means stale.
+    gen: u64,
     model: Option<String>,
     result: Result<String, String>,
 }
@@ -96,7 +130,10 @@ pub struct Ki {
     cfg: Config,
     done: Arc<Mutex<Vec<Done>>>,
     busy: [bool; 3],
-    sent: [VecDeque<Instant>; 3],
+    /// Per stage: bumped whenever the stage is switched off or its model or address changes.
+    gens: [Arc<AtomicU64>; 3],
+    /// Per stage: when each HTTP request of the last hour was made.
+    sent: [Arc<Mutex<VecDeque<Instant>>>; 3],
     next_mood: Instant,
     next_vision: Instant,
     present_since: Option<f64>,
@@ -156,10 +193,82 @@ fn append_log(dir: &Path, text: &str) {
 
 /// Only this PC may get the local stages' data.
 fn is_local(url: &str) -> bool {
-    let rest = url.strip_prefix("http://").unwrap_or("");
-    let host = rest.split('/').next().unwrap_or("");
-    let host = if host.starts_with('[') { host.split(']').next().unwrap_or("").trim_start_matches('[') } else { host.split(':').next().unwrap_or("") };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    loopback(url).is_some()
+}
+
+/// The loopback address a local stage connects to, or `None` if `url` is not on this PC.
+/// `localhost` becomes `127.0.0.1`, so no name lookup can send the data elsewhere.
+fn loopback(url: &str) -> Option<&'static str> {
+    if !url.starts_with("http://") {
+        return None;
+    }
+    match split_url(url)?.host.as_str() {
+        "127.0.0.1" | "localhost" => Some("127.0.0.1"),
+        "::1" => Some("::1"),
+        _ => None,
+    }
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// Forget requests older than an hour.
+fn prune(q: &mut VecDeque<Instant>, now: Instant) {
+    while q.front().is_some_and(|t| now.saturating_duration_since(*t) > HOUR) {
+        q.pop_front();
+    }
+}
+
+/// Room for `needed` more requests this hour?
+fn has_room(q: &mut VecDeque<Instant>, now: Instant, limit: usize, needed: usize) -> bool {
+    prune(q, now);
+    q.len() + needed <= limit
+}
+
+/// Count one request if the hour has room for it.
+fn take_slot(q: &mut VecDeque<Instant>, now: Instant, limit: usize) -> bool {
+    let ok = has_room(q, now, limit, 1);
+    if ok {
+        q.push_back(now);
+    }
+    ok
+}
+
+/// What a worker must pass before every HTTP request: its stage must still have the
+/// generation the job started with (not switched off, same model and address), and the
+/// stage's hourly limit must have room. Each request that passes is counted.
+struct Gate {
+    gen: Arc<AtomicU64>,
+    mine: u64,
+    sent: Arc<Mutex<VecDeque<Instant>>>,
+    limit: usize,
+    stage: Stage3,
+    log: Option<PathBuf>,
+}
+
+impl Gate {
+    fn live(&self) -> bool {
+        self.gen.load(Ordering::SeqCst) == self.mine
+    }
+
+    fn pass(&self) -> Result<(), String> {
+        if !self.live() {
+            return Err(tr("Abgebrochen (ausgeschaltet oder geändert)", "Cancelled (switched off or changed)").into());
+        }
+        let mut q = self.sent.lock().map_err(|_| String::from("lock"))?;
+        if !take_slot(&mut q, Instant::now(), self.limit) {
+            return Err(tr("Stundenlimit für Anfragen erreicht", "Hourly request limit reached").into());
+        }
+        Ok(())
+    }
+
+    /// [`Gate::pass`], and a line in `ki.log` for the request about to be made.
+    fn request(&self, what: &str) -> Result<(), String> {
+        self.pass()?;
+        if let Some(dir) = &self.log {
+            append_log(dir, &format!("  · {}: {what}", stage_label(self.stage)));
+        }
+        Ok(())
+    }
 }
 
 // ---- HTTP (WinHTTP, on worker threads) -------------------------------------------------------
@@ -189,17 +298,24 @@ fn split_url(url: &str) -> Option<Url> {
     Some(Url { secure, host, port: port.unwrap_or(if secure { 443 } else { 80 }), path: path.to_string() })
 }
 
-/// One request. Returns the status code and the body.
-fn http(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, receive_ms: i32) -> Result<(u32, Vec<u8>), String> {
+/// One request. Returns the status code and the body. `local`: only to a loopback address,
+/// without any proxy and without following redirects (for the local stages).
+fn http(local: bool, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, receive_ms: i32) -> Result<(u32, Vec<u8>), String> {
     let u = split_url(url).ok_or_else(|| format!("bad URL {url}"))?;
+    let host = if local {
+        loopback(url).ok_or_else(|| tr("Nur Adressen auf diesem PC erlaubt", "Only addresses on this PC are allowed").to_string())?.to_string()
+    } else {
+        u.host.clone()
+    };
     unsafe {
-        let session = WinHttpOpen(wide("Windmuehle-Katze").as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0);
+        let access = if local { WINHTTP_ACCESS_TYPE_NO_PROXY } else { 0 };
+        let session = WinHttpOpen(wide("Windmuehle-Katze").as_ptr(), access, std::ptr::null(), std::ptr::null(), 0);
         if session == 0 {
             return Err(format!("WinHttpOpen {}", GetLastError()));
         }
         WinHttpSetTimeouts(session, 5_000, 5_000, 30_000, receive_ms);
         let mut result = Err(String::from("keine Verbindung"));
-        let connect = WinHttpConnect(session, wide(&u.host).as_ptr(), u.port, 0);
+        let connect = WinHttpConnect(session, wide(&host).as_ptr(), u.port, 0);
         if connect != 0 {
             let request = WinHttpOpenRequest(connect, wide(method).as_ptr(), wide(&u.path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), if u.secure { 0x0080_0000 } else { 0 });
             if request != 0 {
@@ -212,7 +328,11 @@ fn http(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, 
                 }
                 let hw = wide(&h);
                 let (ptr, len) = body.map_or((std::ptr::null(), 0), |b| (b.as_ptr() as *const c_void, b.len() as u32));
-                if WinHttpSendRequest(request, if h.is_empty() { std::ptr::null() } else { hw.as_ptr() }, u32::MAX, ptr, len, len, 0) != 0 && WinHttpReceiveResponse(request, std::ptr::null_mut()) != 0 {
+                let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                // Local: a redirect must not carry the data anywhere else; never follow one.
+                if local && WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &never as *const u32 as *const c_void, 4) == 0 {
+                    result = Err(format!("WinHttpSetOption {}", GetLastError()));
+                } else if WinHttpSendRequest(request, if h.is_empty() { std::ptr::null() } else { hw.as_ptr() }, u32::MAX, ptr, len, len, 0) != 0 && WinHttpReceiveResponse(request, std::ptr::null_mut()) != 0 {
                     let mut status = 0u32;
                     let mut sl = 4u32;
                     WinHttpQueryHeaders(request, 19 | 0x2000_0000, std::ptr::null(), &mut status as *mut u32 as *mut c_void, &mut sl, std::ptr::null_mut());
@@ -252,17 +372,49 @@ fn text_of(body: &[u8]) -> String {
 
 // ---- Ollama ------------------------------------------------------------------------------------
 
-/// An installed model: the one named, or (for "auto") one that fits.
-fn ollama_model(base: &str, wanted: &str, vision: bool) -> Result<String, String> {
-    if wanted != "auto" && !wanted.is_empty() {
-        return Ok(wanted.to_string());
+/// An Ollama cloud model (runs on ollama.com, not on this PC), judged by its name: a
+/// `cloud` part in the name or tag, as in `gpt-oss:120b-cloud` or `glm-4.6:cloud`.
+fn is_cloud_model(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    let last = n.rsplit('/').next().unwrap_or("");
+    last.split([':', '-', '_', '.']).any(|t| t == "cloud")
+}
+
+/// An entry of Ollama's model list that Ollama marks as running elsewhere.
+fn entry_is_remote(e: &Json) -> bool {
+    ["remote_host", "remote_model"].iter().any(|k| match e.get(k) {
+        None | Some(Json::Null) => false,
+        Some(Json::Str(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    })
+}
+
+fn cloud_refused(name: &str) -> String {
+    if english() {
+        format!("\"{name}\" is an Ollama cloud model; only models on this PC are used")
+    } else {
+        format!("»{name}« ist ein Cloud-Modell von Ollama; genommen werden nur Modelle auf diesem PC")
     }
-    let (status, body) = http("GET", &format!("{base}/api/tags"), &[], None, 5_000).map_err(|e| format!("{} ({e})", tr("Ollama nicht erreichbar", "Ollama not reachable")))?;
-    if status != 200 {
-        return Err(format!("Ollama: HTTP {status}"));
+}
+
+/// From Ollama's list of installed models (`/api/tags`): the one named, or (for "auto") one
+/// that fits. Cloud models are never taken, whether named or chosen automatically.
+fn pick_ollama_model(tags: &Json, wanted: &str, vision: bool) -> Result<String, String> {
+    let wanted = wanted.trim();
+    let auto = wanted.is_empty() || wanted == "auto";
+    if !auto && is_cloud_model(wanted) {
+        return Err(cloud_refused(wanted));
     }
-    let v = json::parse(&text_of(&body)).ok_or("Ollama: unlesbare Antwort")?;
-    let names: Vec<String> = v.get("models").map(|m| m.arr().iter().filter_map(|x| x.get("name").and_then(|n| n.str()).map(String::from)).collect()).unwrap_or_default();
+    let entries: Vec<(&str, &Json)> = tags.get("models").map(|m| m.arr().iter().filter_map(|x| Some((x.get("name").and_then(|n| n.str())?, x))).collect()).unwrap_or_default();
+    if !auto {
+        let tagged = format!("{wanted}:latest");
+        return match entries.iter().find(|(n, _)| *n == wanted || *n == tagged) {
+            Some((n, e)) if entry_is_remote(e) || is_cloud_model(n) => Err(cloud_refused(n)),
+            Some((n, _)) => Ok(n.to_string()),
+            None => Err(if english() { format!("Model \"{wanted}\" is not installed in Ollama") } else { format!("Modell »{wanted}« ist in Ollama nicht installiert") }),
+        };
+    }
+    let names: Vec<&str> = entries.iter().filter(|(n, e)| !entry_is_remote(e) && !is_cloud_model(n)).map(|(n, _)| *n).collect();
     const SEEING: [&str; 9] = ["llava", "moondream", "vision", "bakllava", "minicpm-v", "qwen2.5vl", "qwen2-vl", "gemma3", "llama4"];
     let sees = |n: &str| SEEING.iter().any(|s| n.to_lowercase().contains(s));
     let pick = if vision {
@@ -270,7 +422,7 @@ fn ollama_model(base: &str, wanted: &str, vision: bool) -> Result<String, String
     } else {
         names.iter().find(|n| !n.to_lowercase().contains("embed") && !(sees(n) && !n.contains("gemma3")))
     };
-    pick.cloned().ok_or_else(|| {
+    pick.map(|n| n.to_string()).ok_or_else(|| {
         if vision {
             tr("Kein Bildmodell installiert (z. B. »ollama pull moondream«)", "No vision model installed (e.g. \"ollama pull moondream\")").to_string()
         } else {
@@ -279,13 +431,32 @@ fn ollama_model(base: &str, wanted: &str, vision: bool) -> Result<String, String
     })
 }
 
-fn ollama_generate(base: &str, model: &str, prompt: &str, image_b64: Option<&str>) -> Result<String, String> {
+/// The model to use: the one already checked in this generation, or a fresh pick from the
+/// installed models (one request).
+fn ollama_model(gate: &Gate, base: &str, checked: Option<String>, wanted: &str, vision: bool) -> Result<String, String> {
+    if let Some(m) = checked {
+        return Ok(m);
+    }
+    gate.request("GET /api/tags")?;
+    let (status, body) = http(true, "GET", &format!("{base}/api/tags"), &[], None, 5_000).map_err(|e| format!("{} ({e})", tr("Ollama nicht erreichbar", "Ollama not reachable")))?;
+    if status != 200 {
+        return Err(format!("Ollama: HTTP {status}"));
+    }
+    let v = json::parse(&text_of(&body)).ok_or("Ollama: unlesbare Antwort")?;
+    pick_ollama_model(&v, wanted, vision)
+}
+
+fn ollama_generate(gate: &Gate, base: &str, model: &str, prompt: &str, image_b64: Option<&str>) -> Result<String, String> {
+    if is_cloud_model(model) {
+        return Err(cloud_refused(model));
+    }
     let mut body = format!("{{\"model\":{},\"prompt\":{},\"stream\":false,\"format\":\"json\",\"keep_alive\":\"5m\",\"options\":{{\"num_predict\":200}}", quote(model), quote(prompt));
     if let Some(img) = image_b64 {
         body.push_str(&format!(",\"images\":[\"{img}\"]"));
     }
     body.push('}');
-    let (status, out) = http("POST", &format!("{base}/api/generate"), &[("Content-Type", "application/json")], Some(body.as_bytes()), 180_000)?;
+    gate.request("POST /api/generate")?;
+    let (status, out) = http(true, "POST", &format!("{base}/api/generate"), &[("Content-Type", "application/json")], Some(body.as_bytes()), 180_000)?;
     let text = text_of(&out);
     if status != 200 {
         return Err(format!("Ollama: HTTP {status} {}", text.chars().take(200).collect::<String>()));
@@ -296,12 +467,17 @@ fn ollama_generate(base: &str, model: &str, prompt: &str, image_b64: Option<&str
 
 // ---- Claude ------------------------------------------------------------------------------------
 
-/// The model to talk with: the one in the settings, or the newest Opus the API lists.
-fn claude_model(key: &str, wanted: &str) -> Result<String, String> {
+/// The model to talk with: the one found before in this generation, the one in the
+/// settings, or the newest Opus the API lists (one request).
+fn claude_model(gate: &Gate, key: &str, checked: Option<String>, wanted: &str) -> Result<String, String> {
+    if let Some(m) = checked {
+        return Ok(m);
+    }
     if wanted != "auto" && !wanted.is_empty() {
         return Ok(wanted.to_string());
     }
-    let (status, body) = http("GET", &format!("{API_HOST}/v1/models?limit=100"), &[("x-api-key", key), ("anthropic-version", API_VERSION)], None, 20_000)?;
+    gate.request("GET /v1/models")?;
+    let (status, body) = http(false, "GET", &format!("{API_HOST}/v1/models?limit=100"), &[("x-api-key", key), ("anthropic-version", API_VERSION)], None, 20_000)?;
     if status != 200 {
         return Err(api_error(status, &text_of(&body)));
     }
@@ -324,7 +500,8 @@ fn api_error(status: u32, body: &str) -> String {
 const REPLY_SCHEMA: &str = r#"{"type":"object","properties":{"reply":{"type":"string"},"action":{"type":"string","enum":["none","come","play","nap","groom","explore"]},"mood":{"type":"string"},"remember":{"type":"string"}},"required":["reply","action","mood","remember"],"additionalProperties":false}"#;
 
 /// One chat turn. Optional request features are dropped one by one if the model refuses them.
-fn claude_chat(key: &str, model: &str, system: &str, messages: &str) -> Result<String, String> {
+/// Every attempt is a request of its own and passes the gate.
+fn claude_chat(gate: &Gate, key: &str, model: &str, system: &str, messages: &str) -> Result<String, String> {
     let mut fallbacks = true;
     let mut effort = true;
     let mut format = true;
@@ -348,7 +525,8 @@ fn claude_chat(key: &str, model: &str, system: &str, messages: &str) -> Result<S
         if fallbacks {
             headers.push(("anthropic-beta", "server-side-fallback-2026-07-01"));
         }
-        let (status, out) = http("POST", &format!("{API_HOST}/v1/messages"), &headers, Some(body.as_bytes()), 120_000)?;
+        gate.request("POST /v1/messages")?;
+        let (status, out) = http(false, "POST", &format!("{API_HOST}/v1/messages"), &headers, Some(body.as_bytes()), 120_000)?;
         let text = text_of(&out);
         if status == 400 {
             let lower = text.to_lowercase();
@@ -436,7 +614,8 @@ impl Ki {
             cfg: cfg.clone(),
             done: Arc::new(Mutex::new(Vec::new())),
             busy: [false; 3],
-            sent: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
+            gens: Default::default(),
+            sent: Default::default(),
             next_mood: Instant::now() + Duration::from_secs(90),
             next_vision: Instant::now() + Duration::from_secs(180),
             present_since: None,
@@ -496,19 +675,28 @@ impl Ki {
         self.history.clear();
         self.mood_word = None;
         let _ = std::fs::remove_file(self.dir.join(MEMORY_FILE));
+        // A late answer must not bring back a mood or notes.
+        self.cancel(Stage3::Mood);
+        self.cancel(Stage3::Chat);
         append_log(&self.dir, "Erinnerungen gelöscht");
     }
 
+    /// A new generation for `stage`: its pending job sends nothing more, its answer is
+    /// dropped, and the model is chosen again.
+    fn cancel(&mut self, stage: Stage3) {
+        let i = stage as usize;
+        self.gens[i].fetch_add(1, Ordering::SeqCst);
+        self.models[i] = None;
+        self.busy[i] = false;
+    }
+
     pub fn configure(&mut self, cfg: &Config) {
-        // Another model or address: choose again.
-        if cfg.ai_local_url != self.cfg.ai_local_url || cfg.ai_local_model != self.cfg.ai_local_model {
-            self.models[0] = None;
-        }
-        if cfg.ai_local_url != self.cfg.ai_local_url || cfg.ai_vision_model != self.cfg.ai_vision_model {
-            self.models[1] = None;
-        }
-        if cfg.ai_cloud_model != self.cfg.ai_cloud_model {
-            self.models[2] = None;
+        // Switched on or off, another model or address: cancel what is pending, choose again.
+        let changed = stage_changes(&self.cfg, cfg);
+        for stage in [Stage3::Mood, Stage3::Vision, Stage3::Chat] {
+            if changed[stage as usize] {
+                self.cancel(stage);
+            }
         }
         let local = is_local(&cfg.ai_local_url);
         for i in 0..2 {
@@ -535,32 +723,40 @@ impl Ki {
         self.mood_word.as_deref()
     }
 
-    fn allowed(&mut self, stage: Stage3) -> bool {
-        let limit = if stage == Stage3::Chat { CHAT_PER_HOUR } else { self.cfg.ai_per_hour as usize };
-        let q = &mut self.sent[stage as usize];
-        while q.front().is_some_and(|t| t.elapsed() > Duration::from_secs(3600)) {
-            q.pop_front();
+    fn limit(&self, stage: Stage3) -> usize {
+        if stage == Stage3::Chat {
+            CHAT_PER_HOUR
+        } else {
+            self.cfg.ai_per_hour as usize
         }
-        q.len() < limit
     }
 
-    /// Run `work` on its own thread; its result comes back through [`Ki::collect`].
-    fn spawn(&mut self, stage: Stage3, job: Job, log: String, work: impl FnOnce() -> (Option<String>, Result<String, String>) + Send + 'static) -> bool {
+    /// Room for `needed` more HTTP requests of `stage` this hour?
+    fn allowed(&self, stage: Stage3, needed: usize) -> bool {
+        let limit = self.limit(stage);
+        self.sent[stage as usize].lock().is_ok_and(|mut q| has_room(&mut q, Instant::now(), limit, needed))
+    }
+
+    /// Run `work` on its own thread; its result comes back through [`Ki::collect`]. `work`
+    /// must pass its [`Gate`] before every request.
+    fn spawn(&mut self, stage: Stage3, job: Job, log: String, work: impl FnOnce(&Gate) -> (Option<String>, Result<String, String>) + Send + 'static) -> bool {
+        let i = stage as usize;
+        let gate = Gate { gen: self.gens[i].clone(), mine: self.gens[i].load(Ordering::SeqCst), sent: self.sent[i].clone(), limit: self.limit(stage), stage, log: Some(self.dir.clone()) };
+        let gen = gate.mine;
         let done = self.done.clone();
         let ctrl = self.ctrl;
+        append_log(&self.dir, &log);
         let started = std::thread::Builder::new().name("ki".into()).spawn(move || {
-            let (model, result) = work();
+            let (model, result) = work(&gate);
             if let Ok(mut d) = done.lock() {
-                d.push(Done { job, model, result });
+                d.push(Done { job, gen, model, result });
             }
             unsafe { PostMessageW(ctrl, WM_KI, 0, 0) };
         });
         if started.is_err() {
             return false;
         }
-        self.busy[stage as usize] = true;
-        self.sent[stage as usize].push_back(Instant::now());
-        append_log(&self.dir, &log);
+        self.busy[i] = true;
         true
     }
 
@@ -588,14 +784,15 @@ impl Ki {
         let now = Instant::now();
         if self.cfg.ai_local && !self.busy[0] && now >= self.next_mood && is_local(&self.cfg.ai_local_url) {
             self.next_mood = now + self.interval();
-            if self.allowed(Stage3::Mood) {
+            if self.allowed(Stage3::Mood, if self.models[0].is_some() { 1 } else { 2 }) {
                 let prompt = self.mood_prompt(cat, input, watch);
                 let base = self.cfg.ai_local_url.clone();
-                let wanted = self.models[0].clone().unwrap_or_else(|| self.cfg.ai_local_model.clone());
+                let checked = self.models[0].clone();
+                let wanted = self.cfg.ai_local_model.clone();
                 let log = format!("→ lokal (Stimmung): {prompt}");
-                self.spawn(Stage3::Mood, Job::Mood, log, move || match ollama_model(&base, &wanted, false) {
+                self.spawn(Stage3::Mood, Job::Mood, log, move |gate| match ollama_model(gate, &base, checked, &wanted, false) {
                     Ok(m) => {
-                        let r = ollama_generate(&base, &m, &prompt, None);
+                        let r = ollama_generate(gate, &base, &m, &prompt, None);
                         (Some(m), r)
                     }
                     Err(e) => (None, Err(e)),
@@ -605,7 +802,7 @@ impl Ki {
         let awake = !cat.is_asleep() && !cat.playing() && cat_rect.width() > 0;
         if self.cfg.ai_vision && !self.busy[1] && now >= self.next_vision && awake && is_local(&self.cfg.ai_local_url) {
             self.next_vision = now + self.interval().max(Duration::from_secs(240));
-            if self.allowed(Stage3::Vision) {
+            if self.allowed(Stage3::Vision, if self.models[1].is_some() { 1 } else { 2 }) {
                 let side = (cat_rect.width().max(cat_rect.height()) * 3).clamp(240, 720);
                 let (cx, cy) = ((cat_rect.left + cat_rect.right) / 2, (cat_rect.top + cat_rect.bottom) / 2);
                 let b = cat.world().bounds;
@@ -615,13 +812,14 @@ impl Ki {
                 if let Some(png) = capture(r, 256) {
                     let b64 = json::base64(&png);
                     let base = self.cfg.ai_local_url.clone();
-                    let wanted = self.models[1].clone().unwrap_or_else(|| self.cfg.ai_vision_model.clone());
+                    let checked = self.models[1].clone();
+                    let wanted = self.cfg.ai_vision_model.clone();
                     let prompt = vision_prompt();
                     let log = format!("→ lokal (Bild {side}×{side} px um die Katze, nur im Speicher): {prompt}");
                     let job = Job::Vision { origin: (left, top), size: (side, side) };
-                    let started = self.spawn(Stage3::Vision, job, log, move || match ollama_model(&base, &wanted, true) {
+                    let started = self.spawn(Stage3::Vision, job, log, move |gate| match ollama_model(gate, &base, checked, &wanted, true) {
                         Ok(m) => {
-                            let r = ollama_generate(&base, &m, &prompt, Some(&b64));
+                            let r = ollama_generate(gate, &base, &m, &prompt, Some(&b64));
                             (Some(m), r)
                         }
                         Err(e) => (None, Err(e)),
@@ -679,6 +877,15 @@ impl Ki {
         let mut fx = Effects::default();
         let done: Vec<Done> = self.done.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
         for d in done {
+            let stage = d.job.stage();
+            if d.gen != self.gens[stage as usize].load(Ordering::SeqCst) {
+                // Switched off or changed meanwhile: the answer must change nothing.
+                append_log(&self.dir, &format!("✗ {}: {}", stage_label(stage), "Antwort verworfen (ausgeschaltet oder geändert)"));
+                if stage == Stage3::Vision && !self.busy[1] {
+                    fx.looking = Some(false);
+                }
+                continue;
+            }
             match d.job {
                 Job::Mood => {
                     self.busy[0] = false;
@@ -810,7 +1017,7 @@ impl Ki {
             Some(enc) => {
                 if config::write_atomic(&self.dir.join(KEY_FILE), &enc).is_ok() {
                     self.key = Some(key.to_string());
-                    self.models[2] = None;
+                    self.cancel(Stage3::Chat);
                     append_log(&self.dir, "API-Schlüssel gespeichert (verschlüsselt für diesen Windows-Benutzer)");
                     chat::set_mode(Mode::Chat, &self.chat_intro());
                     chat::append("✓", tr("Schlüssel gespeichert. Sag Hallo!", "Key saved. Say hello!"));
@@ -927,7 +1134,9 @@ impl Ki {
             chat::append("…", tr("Sie überlegt noch.", "She's still thinking."));
             return;
         }
-        if !self.allowed(Stage3::Chat) {
+        let checked = self.models[2].clone();
+        let lookup = checked.is_none() && (self.cfg.ai_cloud_model.is_empty() || self.cfg.ai_cloud_model == "auto");
+        if !self.allowed(Stage3::Chat, if lookup { 2 } else { 1 }) {
             chat::append("⚠", tr("Genug geredet für diese Stunde.", "Enough talking for this hour."));
             return;
         }
@@ -956,11 +1165,11 @@ impl Ki {
         }
         messages.push_str(&format!("{{\"role\":\"user\",\"content\":{}}}]", quote(&sent)));
         let system = self.persona(cat);
-        let wanted = self.models[2].clone().unwrap_or_else(|| self.cfg.ai_cloud_model.clone());
+        let wanted = self.cfg.ai_cloud_model.clone();
         let log = format!("→ Claude: system={} messages={messages}", quote(&system));
-        let started = self.spawn(Stage3::Chat, Job::Chat { sent }, log, move || match claude_model(&key, &wanted) {
+        let started = self.spawn(Stage3::Chat, Job::Chat { sent }, log, move |gate| match claude_model(gate, &key, checked, &wanted) {
             Ok(m) => {
-                let r = claude_chat(&key, &m, &system, &messages);
+                let r = claude_chat(gate, &key, &m, &system, &messages);
                 (Some(m), r)
             }
             Err(e) => (None, Err(e)),
@@ -1048,7 +1257,7 @@ impl Ki {
             }
         }
         m.push(Item::Separator);
-        let used: usize = self.sent.iter().map(|q| q.iter().filter(|t| t.elapsed() < Duration::from_secs(3600)).count()).sum();
+        let used: usize = self.sent.iter().map(|q| q.lock().map_or(0, |q| q.iter().filter(|t| t.elapsed() < HOUR).count())).sum();
         m.push(Item::Label(format!("{}: {}", tr("Anfragen in der letzten Stunde", "Requests in the last hour"), used)));
         m.push(Item::Action(ID_LOG, tr("Protokoll ansehen (ki.log)", "View the log (ki.log)").into(), true));
         m.push(Item::Action(ID_FORGET, tr("Erinnerungen löschen", "Delete memories").into(), !self.notes.is_empty() || !self.history.is_empty()));
@@ -1067,8 +1276,8 @@ impl Ki {
             ID_LOCAL => {
                 if !c.ai_local
                     && !self.consent(tr(
-                        "Ein Sprachmodell auf diesem PC (Ollama, http://127.0.0.1:11434) bekommt dann ab und zu: Uhrzeit, wie lange du schon arbeitest oder Pause machst, den Namen des Programms im Vordergrund (nicht den Fenstertitel) und ihre Stimmung. Nichts verlässt den PC. Höchstens so viele Anfragen pro Stunde, wie in katze.ini steht; jede steht in ki.log.\n\nEinschalten?",
-                        "A language model on this PC (Ollama, http://127.0.0.1:11434) then gets, now and then: the time, how long you have been working or pausing, the name of the program in front (not the window title) and her mood. Nothing leaves the PC. At most as many requests per hour as katze.ini says; each one is in ki.log.\n\nSwitch on?",
+                        "Ein Sprachmodell auf diesem PC (Ollama) bekommt dann ab und zu: Uhrzeit, wie lange du schon arbeitest oder Pause machst, den Namen des Programms im Vordergrund (nicht den Fenstertitel) und ihre Stimmung. Das geht nur direkt an Ollama auf diesem PC (127.0.0.1 oder ::1, ohne Proxy, ohne Weiterleitungen); Cloud-Modelle von Ollama werden abgelehnt. Höchstens so viele Anfragen pro Stunde, wie in katze.ini steht (auch die Suche nach einem passenden Modell zählt); jede steht in ki.log.\n\nEinschalten?",
+                        "A language model on this PC (Ollama) then gets, now and then: the time, how long you have been working or pausing, the name of the program in front (not the window title) and her mood. It goes only straight to Ollama on this PC (127.0.0.1 or ::1, no proxy, no redirects); Ollama cloud models are refused. At most as many requests per hour as katze.ini says (looking up a fitting model counts too); each one is in ki.log.\n\nSwitch on?",
                     ))
                 {
                     return None;
@@ -1080,8 +1289,8 @@ impl Ki {
             ID_VISION => {
                 if !c.ai_vision
                     && !self.consent(tr(
-                        "Ein Bildmodell auf diesem PC (Ollama) sieht dann ab und zu einen kleinen, verkleinerten Ausschnitt des Bildschirms rund um die Katze, damit sie etwa einem Ball in einem Video nachschauen kann. Der Ausschnitt bleibt im Speicher, wird nie gespeichert und nur an 127.0.0.1 geschickt. Während sie hinsieht, trägt das Symbol im Infobereich einen Punkt.\n\nEinschalten?",
-                        "A vision model on this PC (Ollama) then sees, now and then, a small scaled-down crop of the screen around the cat, so she can watch a ball in a video, for example. The crop stays in memory, is never saved and is only sent to 127.0.0.1. While she looks, the tray icon shows a dot.\n\nSwitch on?",
+                        "Ein Bildmodell auf diesem PC (Ollama) sieht dann ab und zu einen kleinen, verkleinerten Ausschnitt des Bildschirms rund um die Katze, damit sie etwa einem Ball in einem Video nachschauen kann. Der Ausschnitt bleibt im Speicher, wird nie gespeichert und nur direkt an Ollama auf diesem PC geschickt (127.0.0.1 oder ::1, ohne Proxy, ohne Weiterleitungen); Cloud-Modelle von Ollama werden abgelehnt. Während sie hinsieht, trägt das Symbol im Infobereich einen Punkt.\n\nEinschalten?",
+                        "A vision model on this PC (Ollama) then sees, now and then, a small scaled-down crop of the screen around the cat, so she can watch a ball in a video, for example. The crop stays in memory, is never saved and is only sent straight to Ollama on this PC (127.0.0.1 or ::1, no proxy, no redirects); Ollama cloud models are refused. While she looks, the tray icon shows a dot.\n\nSwitch on?",
                     ))
                 {
                     return None;
@@ -1111,6 +1320,7 @@ impl Ki {
             ID_KEY => {
                 let _ = std::fs::remove_file(self.dir.join(KEY_FILE));
                 self.key = None;
+                self.cancel(Stage3::Chat);
                 self.open_chat();
                 return None;
             }
@@ -1168,6 +1378,114 @@ mod tests {
         assert!(!is_local("http://192.168.0.5:11434"));
         assert!(!is_local("https://example.com"));
         assert!(!is_local("http://localhost.example.com"));
+    }
+
+    #[test]
+    fn local_stages_connect_to_loopback_only() {
+        assert_eq!(loopback("http://localhost:11434"), Some("127.0.0.1"));
+        assert_eq!(loopback("http://127.0.0.1:11434/x"), Some("127.0.0.1"));
+        assert_eq!(loopback("http://[::1]:11434"), Some("::1"));
+        assert_eq!(loopback("http://127.0.0.1@example.com/"), None);
+        assert_eq!(loopback("https://127.0.0.1:11434"), None);
+        assert_eq!(loopback("http://127.0.0.2:11434"), None);
+    }
+
+    #[test]
+    fn cloud_models_are_recognised() {
+        for n in ["gpt-oss:120b-cloud", "glm-4.6:cloud", "qwen3-coder:480b-cloud", "Kimi-K2:1T-Cloud", "library/deepseek-v3.1:671b-cloud", "foo-cloud"] {
+            assert!(is_cloud_model(n), "{n}");
+        }
+        for n in ["llama3.2", "llama3.2:latest", "moondream:1.8b", "gemma3:4b", "wordcloud:7b", "cloudy:1b"] {
+            assert!(!is_cloud_model(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn cloud_models_are_never_picked() {
+        let tags = json::parse(
+            r#"{"models":[
+                {"name":"gpt-oss:120b-cloud","remote_host":"https://ollama.com:443","remote_model":"gpt-oss:120b"},
+                {"name":"sneaky:latest","remote_model":"big"},
+                {"name":"llava-remote:latest","remote_host":"https://ollama.com:443"},
+                {"name":"llama3.2:latest","remote_host":""},
+                {"name":"moondream:latest"}
+            ]}"#,
+        )
+        .unwrap();
+        // Auto: the first local fit, never a remote one.
+        assert_eq!(pick_ollama_model(&tags, "auto", false).unwrap(), "llama3.2:latest");
+        assert_eq!(pick_ollama_model(&tags, "", true).unwrap(), "moondream:latest");
+        // Named: must be installed and local.
+        assert_eq!(pick_ollama_model(&tags, "llama3.2", false).unwrap(), "llama3.2:latest");
+        assert_eq!(pick_ollama_model(&tags, "moondream:latest", true).unwrap(), "moondream:latest");
+        assert!(pick_ollama_model(&tags, "gpt-oss:120b-cloud", false).is_err());
+        assert!(pick_ollama_model(&tags, "sneaky", false).is_err());
+        assert!(pick_ollama_model(&tags, "llava-remote", true).is_err());
+        assert!(pick_ollama_model(&tags, "glm-4.6:cloud", false).is_err(), "a cloud name is refused even if not listed");
+        assert!(pick_ollama_model(&tags, "mistral", false).is_err(), "not installed");
+        // Only remote vision models: nothing is picked.
+        let only_remote = json::parse(r#"{"models":[{"name":"llava:latest","remote_host":"https://ollama.com:443"}]}"#).unwrap();
+        assert!(pick_ollama_model(&only_remote, "auto", true).is_err());
+    }
+
+    fn gate(limit: usize) -> Gate {
+        Gate { gen: Arc::new(AtomicU64::new(7)), mine: 7, sent: Default::default(), limit, stage: Stage3::Mood, log: None }
+    }
+
+    #[test]
+    fn a_new_generation_stops_the_job() {
+        let g = gate(10);
+        assert!(g.pass().is_ok());
+        g.gen.fetch_add(1, Ordering::SeqCst);
+        assert!(!g.live());
+        assert!(g.pass().is_err());
+        assert_eq!(g.sent.lock().unwrap().len(), 1, "a stale job's attempt is not counted");
+    }
+
+    #[test]
+    fn every_request_counts_against_the_limit() {
+        let g = gate(3);
+        // A model lookup and two retries of one job: three requests.
+        assert!(g.pass().is_ok());
+        assert!(g.pass().is_ok());
+        assert!(g.pass().is_ok());
+        assert!(g.pass().is_err(), "the fourth request in the hour is refused");
+        assert_eq!(g.sent.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_hour_slides() {
+        let t0 = Instant::now();
+        let mut q = VecDeque::new();
+        assert!(take_slot(&mut q, t0, 2));
+        assert!(take_slot(&mut q, t0 + Duration::from_secs(10), 2));
+        assert!(!take_slot(&mut q, t0 + Duration::from_secs(20), 2));
+        assert!(!has_room(&mut q, t0 + Duration::from_secs(20), 2, 1));
+        // The first one is more than an hour old: room for one, not for two.
+        let later = t0 + HOUR + Duration::from_secs(5);
+        assert!(has_room(&mut q, later, 2, 1));
+        assert!(!has_room(&mut q, later, 2, 2));
+        assert!(take_slot(&mut q, later, 2));
+    }
+
+    #[test]
+    fn switching_off_or_changing_a_stage_is_noticed() {
+        let mut on = Config::default();
+        (on.ai_local, on.ai_vision, on.ai_cloud) = (true, true, true);
+        let with = |f: &dyn Fn(&mut Config)| {
+            let mut c = on.clone();
+            f(&mut c);
+            stage_changes(&on, &c)
+        };
+        assert_eq!(with(&|_| {}), [false; 3]);
+        assert_eq!(with(&|c| c.ai_vision = false), [false, true, false]);
+        assert_eq!(with(&|c| c.ai_local = false), [true, false, false]);
+        assert_eq!(with(&|c| c.ai_cloud = false), [false, false, true]);
+        assert_eq!(with(&|c| c.ai_local_url = "http://[::1]:11434".into()), [true, true, false]);
+        assert_eq!(with(&|c| c.ai_local_model = "llama3.2".into()), [true, false, false]);
+        assert_eq!(with(&|c| c.ai_vision_model = "moondream".into()), [false, true, false]);
+        assert_eq!(with(&|c| c.ai_cloud_model = "claude-x".into()), [false, false, true]);
+        assert_eq!(with(&|c| (c.ai_per_hour, c.ai_bubbles) = (3, false)), [false; 3]);
     }
 
     #[test]

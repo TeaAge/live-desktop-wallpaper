@@ -196,6 +196,16 @@ extern "system" {
     pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
 }
 
+/// WinHTTP for the local AI stages: straight to this PC, no proxy, no redirects.
+pub const WINHTTP_ACCESS_TYPE_NO_PROXY: u32 = 1;
+pub const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+pub const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
+
+#[link(name = "winhttp")]
+extern "system" {
+    pub fn WinHttpSetOption(handle: isize, option: u32, buffer: *const c_void, len: u32) -> BOOL;
+}
+
 // ---- functions that only newer Windows versions have, looked up at run time -----------------
 
 type SetThreadDpiAwarenessContext = unsafe extern "system" fn(isize) -> isize;
