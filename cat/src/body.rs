@@ -261,6 +261,17 @@ impl Body {
         self.walk_to = None;
     }
 
+    /// Rehome at a reported ground point and let gravity find the current desktop below.
+    pub fn rehome_falling(&mut self, pos: V2) {
+        self.stop();
+        self.jump = None;
+        self.ride = None;
+        self.surface = None;
+        self.motion = Motion::Air { vel: v2(0.0, 0.0), to: None, t: 0.0, len: 0.0, startled: false };
+        self.pos = pos;
+        self.landed = 0.0;
+    }
+
     /// Picked up at the scruff.
     pub fn grab(&mut self, cursor: V2) {
         self.stop();

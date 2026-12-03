@@ -30,6 +30,12 @@ mod dxva;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]
+mod house_link;
+#[cfg(any(windows, test))]
+mod house_guest;
+#[cfg(any(windows, test))]
+mod house_protocol;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod launcher;

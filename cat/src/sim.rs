@@ -14,7 +14,7 @@ use crate::raster::{Image, Raster};
 use crate::rig::{Anatomy, Pose, Skeleton};
 use crate::rng::Rng;
 use crate::toys::{Toy, ToyKind};
-use crate::voice::{synth, Purr};
+use crate::voice::{synth, Call, Purr};
 use crate::world::{Desk, World};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -486,10 +486,7 @@ impl Cat {
         if user != User::Away {
             self.mood.present(dt, self.settings.sensitivity);
         }
-        let k = (-dt / 900.0).exp();
-        for b in self.brain.bias.iter_mut() {
-            *b = 1.0 + (*b - 1.0) * k;
-        }
+        self.decay_bias(dt);
 
         // ---- interruptions ---------------------------------------------------------------------
         let kind = self.brain.act.kind();
@@ -841,6 +838,46 @@ impl Cat {
 
     pub fn pos(&self) -> V2 {
         self.body.pos
+    }
+
+    fn decay_bias(&mut self, dt: f32) {
+        let k = (-dt / 900.0).exp();
+        for b in self.brain.bias.iter_mut() {
+            *b = 1.0 + (*b - 1.0) * k;
+        }
+    }
+
+    /// Keep the cat's feelings and needs going while the wallpaper owns her movement.
+    pub fn update_in_house(&mut self, dt: f32, input: &Input, asleep: bool) {
+        let dt = dt.clamp(0.0, 0.25);
+        self.time = input.now;
+        self.asleep = asleep;
+        self.purr_level = 0.0;
+        self.needs.tick(dt, &self.me, asleep, 0.0, input.hour);
+        if !input.away && input.idle < 300.0 {
+            self.mood.present(dt, self.settings.sensitivity);
+        }
+        self.decay_bias(dt);
+    }
+
+    /// A click on the sprite in the room is a short pet and a meow.
+    pub fn pet_in_house(&mut self, clicks: u32, now: f64) {
+        self.mood.petted(clicks as f32);
+        if self.settings.sounds && now - self.last_call >= 0.9 {
+            self.last_call = now;
+            self.calls.push((synth(Call::Meow, &mut self.rng, self.settings.size), 0));
+        }
+    }
+
+    /// Resume the desktop simulation at the house-reported feet position.
+    pub fn return_from_house(&mut self, pos: V2) {
+        let pos = self.world.nearest_monitor(pos).map_or(pos, |i| {
+            let r = self.world.desk.monitors[i].rect;
+            v2(pos.x.clamp(r.l, r.r - 1.0), pos.y.clamp(r.t, r.b - 1.0))
+        });
+        self.body.rehome_falling(pos);
+        self.paused = false;
+        self.asleep = false;
     }
 
     /// Weights from outside (an AI) on her activities, each 0.5..1.6; they fade back to

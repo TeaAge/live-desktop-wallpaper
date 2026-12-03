@@ -9,7 +9,9 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use windmill_cat::sprites::{Clip, Sprites, Tint, CELL, FOOT};
+use windmill_cat::sprites::{tint_for, Clip, Sprites, Tint, CELL, FOOT};
+
+use crate::house_protocol::{Intent, Mood, Request, Resident};
 
 use crate::gpu::{Gpu, Texture, FMT_RGBA8};
 use crate::scene::{Area, Ctx, Pace, Scene};
@@ -47,17 +49,19 @@ struct Canvas {
     w: usize,
     h: usize,
     px: Vec<u8>,
+    light: Option<Rc<Vec<[f32; 4]>>>,
 }
 
 impl Canvas {
     fn new(w: usize, h: usize) -> Canvas {
-        Canvas { w, h, px: vec![255; w * h * 4] }
+        Canvas { w, h, px: vec![255; w * h * 4], light: None }
     }
 
     fn set(&mut self, x: i32, y: i32, c: Rgb) {
         if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
             let i = (y as usize * self.w + x as usize) * 4;
-            self.px[i..i + 3].copy_from_slice(&c);
+            let c = self.light.as_ref().map_or(c, |light| apply_light(c, light[y as usize * self.w + x as usize]));
+            self.px[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
         }
     }
 
@@ -71,7 +75,7 @@ impl Canvas {
 
     /// A 50×50 sprite cell (straight RGBA) with its foot point at (x, y), mirrored for `left`,
     /// darkened by `light`, and only where `keep` allows.
-    fn sprite(&mut self, px: &[u8], x: i32, y: i32, left: bool, light: f32, keep: &dyn Fn(i32, i32) -> bool) {
+    fn sprite(&mut self, px: &[u8], x: i32, y: i32, left: bool, keep: &dyn Fn(i32, i32) -> bool) {
         let n = CELL as i32;
         let ox = x - if left { n - 1 - FOOT.0 } else { FOOT.0 };
         let oy = y - FOOT.1;
@@ -84,11 +88,25 @@ impl Canvas {
                 let dx = if left { n - 1 - sx } else { sx };
                 let (tx, ty) = (ox + dx, oy + sy);
                 if keep(tx, ty) {
-                    self.set(tx, ty, shade([p[0], p[1], p[2]], light));
+                    self.set(tx, ty, [p[0], p[1], p[2]]);
                 }
             }
         }
     }
+}
+
+// Ambient light and the lamp's existing warm elliptical blend, cached per canvas pixel.
+fn light_at(x: i32, y: i32, room: &Room, hour: f32) -> [f32; 4] {
+    let day = daylight(hour);
+    let dx = (x - room.lamp_x) as f32;
+    let dy = (y - (room.floor - 30)) as f32;
+    let d = (dx * dx / 4900.0 + dy * dy / 5000.0).sqrt();
+    let glow = (1.0 - day) * (1.0 - d).max(0.0) * 0.45;
+    [(0.45 + 0.55 * day) * (1.0 - glow), glow * 255.0, glow * 214.0, glow * 150.0]
+}
+
+fn apply_light(c: Rgb, light: [f32; 4]) -> Rgb {
+    std::array::from_fn(|i| (c[i] as f32 * light[0] + light[i + 1]).clamp(0.0, 255.0) as u8)
 }
 
 fn shade(c: Rgb, k: f32) -> Rgb {
@@ -197,7 +215,7 @@ impl Room {
     fn draw(&self, c: &mut Canvas, hour: f32, seed: u64) {
         let (w, h, floor) = (self.w, self.h, self.floor);
         let light = daylight(hour);
-        let l = |col: Rgb| shade(col, 0.45 + 0.55 * light);
+        let l = |col: Rgb| col;
         // Wallpaper: stripes and a small pattern.
         for y in 0..floor - 4 {
             for x in 0..w {
@@ -342,22 +360,6 @@ impl Room {
             let half = 4 + k / 2;
             c.rect(lx + 1 - half, floor - 78 + k, half * 2, 1, mix(l([226, 196, 140]), [255, 230, 160], glow));
         }
-        if glow > 0.05 {
-            let cy = floor - 30;
-            for y in (cy - 72).max(0)..h {
-                for x in (lx - 70).max(0)..(lx + 70).min(w) {
-                    let d = ((((x - lx) * (x - lx)) as f32) / 4900.0 + (((y - cy) * (y - cy)) as f32) / 5000.0).sqrt();
-                    if d < 1.0 {
-                        let i = (y as usize * c.w + x as usize) * 4;
-                        let k = glow * (1.0 - d) * 0.45;
-                        for (ch, warm) in [255.0f32, 214.0, 150.0].iter().enumerate() {
-                            let v = c.px[i + ch] as f32;
-                            c.px[i + ch] = (v + (warm - v) * k) as u8;
-                        }
-                    }
-                }
-            }
-        }
         // The dark insides of the houses, seen through the doors.
         for hs in &self.houses {
             let (dx, dy, dw, dh) = hs.door();
@@ -372,8 +374,8 @@ impl Room {
     }
 
     /// The fronts of the houses, drawn over the cats walking in and out.
-    fn draw_houses(&self, c: &mut Canvas, light: f32) {
-        let l = |col: Rgb| shade(col, 0.45 + 0.55 * light);
+    fn draw_houses(&self, c: &mut Canvas) {
+        let l = |col: Rgb| col;
         for hs in &self.houses {
             let top = hs.y - hs.h;
             for y in top - 12..hs.y {
@@ -467,6 +469,7 @@ struct Pet {
     level: Option<usize>,
     /// The house she is walking into or out of: drawn behind its front.
     behind: Option<usize>,
+    home: Option<usize>,
     meow_t: f32,
 }
 
@@ -480,13 +483,27 @@ impl Pet {
     }
 }
 
+struct GuestPet {
+    ticket: u32,
+    coat: usize,
+    look: usize,
+    sprites: Sprites,
+    mood: Mood,
+    arriving: bool,
+    leaving: bool,
+    clicks: u32,
+}
+
 pub struct CatHouse {
     looks: Vec<Sprites>,
+    guest: Option<GuestPet>,
     meow: Vec<Vec<u8>>,
     pets: Vec<Pet>,
     room: Option<Room>,
     bg: Option<Canvas>,
+    fronts: Vec<(usize, [u8; 3])>,
     bg_key: (i32, i32, i32),
+    lighting: Rc<Vec<[f32; 4]>>,
     canvas: Canvas,
     zoom: f32,
     tex: Option<Texture>,
@@ -520,11 +537,14 @@ impl CatHouse {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64) | 1;
         let mut s = CatHouse {
             looks,
+            guest: None,
             meow,
             pets: Vec::new(),
             room: None,
             bg: None,
+            fronts: Vec::new(),
             bg_key: (0, 0, -1),
+            lighting: Rc::new(Vec::new()),
             canvas: Canvas::new(1, 1),
             zoom: 1.0,
             tex: None,
@@ -573,10 +593,126 @@ impl CatHouse {
                 t: self.rng.range(0.0, 3.0),
                 level: None,
                 behind: None,
+                home: None,
                 meow_t: 0.0,
             });
         }
         self.pets = pets;
+        if let Some(guest) = &mut self.guest {
+            guest.arriving = true;
+            let look = guest.look;
+            self.place_guest(look);
+        }
+    }
+
+    fn place_guest(&mut self, look: usize) {
+        let room = self.room.as_ref().unwrap();
+        let i = self.pets.iter().position(|p| p.look == look).unwrap();
+        let may_emerge = self.pets[i].out() || self.pets.iter().filter(|p| p.out()).count() < self.wanted();
+        let home = (0..room.houses.len()).find(|&h| !self.pets.iter().any(|p| p.behind == Some(h)));
+        let p = &mut self.pets[i];
+        p.level = None;
+        p.home = home;
+        p.behind = None;
+        p.st = St::Inside(0.0);
+        p.t = 0.0;
+        p.meow_t = 0.0;
+        if let Some(h) = home {
+            p.x = room.houses[h].center();
+            p.y = room.houses[h].y as f32;
+            if may_emerge {
+                Self::emerge(p, room, h, false);
+            }
+        }
+        // Try again as soon as there is room if all the outdoor places were occupied.
+        self.next_swap = 0.0;
+    }
+
+    fn emerge(p: &mut Pet, room: &Room, h: usize, left: bool) {
+        p.x = room.houses[h].center() + if left { 6.0 } else { -6.0 };
+        p.y = room.houses[h].y as f32;
+        p.left = left;
+        p.behind = Some(h);
+        p.home = Some(h);
+        p.level = None;
+        p.st = St::Emerge(h);
+        p.t = 0.0;
+    }
+
+    fn clear_guest(&mut self) {
+        if let Some(guest) = self.guest.take() {
+            if let Some(p) = self.pets.iter_mut().find(|p| p.look == guest.look) {
+                // Return the pack counterpart to the roster, asleep inside until its next turn.
+                p.st = St::Inside(15.0);
+                p.t = 0.0;
+                p.behind = None;
+                p.level = None;
+                p.meow_t = 0.0;
+            }
+        }
+    }
+
+    pub fn exchange_guest(&mut self, request: Option<Request>, animate_exit: bool) -> bool {
+        if let Some(guest) = &self.guest {
+            let same = request.is_some_and(|r| r.ticket == guest.ticket);
+            if !same || (!animate_exit && request.is_some_and(|r| r.intent == Intent::Leave)) {
+                self.clear_guest();
+                return true;
+            }
+        }
+        let Some(request) = request else { return false };
+        if let Some(guest) = self.guest.as_mut() {
+            guest.mood = request.mood;
+            guest.leaving |= request.intent == Intent::Leave;
+            if !guest.leaving && guest.coat != request.coat {
+                let tint = tint_for(request.coat);
+                if let Ok(sprites) = Sprites::load(tint) {
+                    let old = self.pets.iter().position(|p| p.look == guest.look).unwrap();
+                    let new = self.pets.iter().position(|p| p.look == tint.cat).unwrap();
+                    self.pets[old].look = tint.cat;
+                    self.pets[new].look = guest.look;
+                    guest.coat = request.coat;
+                    guest.look = tint.cat;
+                    guest.sprites = sprites;
+                    return true;
+                }
+            }
+        } else if request.intent == Intent::Enter {
+            let tint = tint_for(request.coat);
+            if let Ok(sprites) = Sprites::load(tint) {
+                self.place_guest(tint.cat);
+                self.guest = Some(GuestPet {
+                    ticket: request.ticket,
+                    coat: request.coat,
+                    look: tint.cat,
+                    sprites,
+                    mood: request.mood,
+                    arriving: true,
+                    leaving: false,
+                    clicks: 0,
+                });
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn resident(&self) -> Option<Resident> {
+        let guest = self.guest.as_ref()?;
+        let p = self.pets.iter().find(|p| p.look == guest.look)?;
+        Some(Resident {
+            ticket: guest.ticket,
+            x: (p.x.round() * self.zoom) as i32,
+            y: (p.y.round() * self.zoom) as i32,
+            zoom: self.zoom as u32,
+            inside: !p.out() || p.behind.is_some(),
+            asleep: !p.out() || matches!(p.st, St::Lie(_, true)),
+            clicks: guest.clicks,
+        })
+    }
+
+    fn sprites_for<'a>(guest: Option<&'a GuestPet>, looks: &'a [Sprites], p: &Pet) -> &'a Sprites {
+        guest.filter(|g| g.look == p.look).map_or(&looks[p.look], |g| &g.sprites)
     }
 
     /// Something new to do, when the last thing is over.
@@ -588,6 +724,7 @@ impl CatHouse {
         let taken: Vec<usize> = self.pets.iter().filter_map(|q| q.level).collect();
         let busy: Vec<usize> = self.pets.iter().filter_map(|q| q.behind).collect();
         let r = self.rng.f();
+        let mood = self.guest.as_ref().filter(|g| g.look == self.pets[i].look).map_or(Mood::Normal, |g| g.mood);
         let st = if let Some(lv) = level {
             // On the cat tree: mostly rest there, then jump down.
             if lying {
@@ -608,8 +745,12 @@ impl CatHouse {
         } else if lying {
             St::GetUp
         } else {
-            let sleepy = if night { 0.35 } else { 0.15 };
-            let run = self.rng.f() < 0.12;
+            let sleepy = match mood {
+                Mood::Sleepy => 0.45,
+                Mood::Playful => 0.08,
+                Mood::Normal => if night { 0.35 } else { 0.15 },
+            };
+            let run = self.rng.f() < if mood == Mood::Playful { 0.55 } else { 0.12 };
             if r < 0.3 {
                 St::Walk { tx: self.rng.range(14.0, w - 14.0), ty: self.rng.range(y0, y1), run, next: Next::None }
             } else if r < 0.3 + sleepy {
@@ -645,16 +786,60 @@ impl CatHouse {
         p.t = 0.0;
     }
 
+    fn make_room(room: &Room, pets: &mut [Pet]) {
+        if pets.iter().any(|p| matches!(p.st, St::Enter(_) | St::Walk { next: Next::Enter(_), .. })) {
+            return;
+        }
+        let choice = pets.iter().enumerate()
+            .filter(|(_, p)| p.out() && p.level.is_none() && p.behind.is_none() && !matches!(p.st, St::Jump { .. } | St::Emerge(_)))
+            .flat_map(|(i, p)| room.houses.iter().enumerate()
+                .filter(|(h, _)| !pets.iter().any(|q| q.behind == Some(*h)))
+                .map(move |(h, house)| (i, h, (house.center() - p.x).abs() + (house.y as f32 - p.y).abs())))
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((i, h, _)) = choice {
+            let p = &mut pets[i];
+            let house = &room.houses[h];
+            let c = house.center();
+            p.st = St::Walk { tx: c + if p.x < c { -18.0 } else { 18.0 }, ty: house.y as f32, run: true, next: Next::Enter(h) };
+            p.t = 0.0;
+        }
+    }
+
     fn step(&mut self, dt: f32, night: bool, click: Option<(f32, f32)>, hover: Option<(f32, f32)>) {
         let want = self.wanted();
         let Some(room) = self.room.as_ref() else { return };
         let (y0, y1) = room.floor_band();
+        let departing = self.guest.as_ref().filter(|g| g.leaving).map(|g| g.look);
+        if let Some(p) = self.pets.iter_mut().find(|p| Some(p.look) == departing) {
+            match p.st {
+                St::Inside(_) => {
+                    let h = p.home.unwrap_or(0);
+                    Self::emerge(p, room, h, false);
+                }
+                St::Enter(h) => {
+                    p.left = !p.left;
+                    p.st = St::Emerge(h);
+                    p.t = 0.0;
+                }
+                St::Emerge(_) | St::Jump { .. } => {}
+                _ => {
+                    self.clear_guest();
+                    return;
+                }
+            }
+        }
         // A click: on a cat she meows; on the floor the nearest awake cat comes.
         if let Some((cx, cy)) = click {
-            let hit = self.pets.iter().position(|p| p.out() && p.behind.is_none() && (cx - p.x).abs() < 12.0 && cy < p.y + 2.0 && cy > p.y - 16.0);
+            let hit = self.pets.iter().enumerate()
+                .filter(|(_, p)| p.out() && p.behind.is_none() && (cx - p.x).abs() < 12.0 && cy < p.y + 2.0 && cy > p.y - 16.0)
+                .max_by(|a, b| a.1.y.total_cmp(&b.1.y))
+                .map(|(i, _)| i);
             if let Some(i) = hit {
                 let p = &mut self.pets[i];
-                if !matches!(p.st, St::Jump { .. }) {
+                if Some(p.look) != departing && !matches!(p.st, St::Jump { .. } | St::Emerge(_)) {
+                    if let Some(guest) = self.guest.as_mut().filter(|g| g.look == p.look) {
+                        guest.clicks = guest.clicks.wrapping_add(1);
+                    }
                     p.st = St::Meow;
                     p.t = 0.0;
                     p.left = cx < p.x;
@@ -665,7 +850,7 @@ impl CatHouse {
                     .pets
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| p.awake() && p.level.is_none() && p.behind.is_none() && !matches!(p.st, St::Jump { .. } | St::Emerge(_)))
+                    .filter(|(_, p)| Some(p.look) != departing && p.awake() && p.level.is_none() && p.behind.is_none() && !matches!(p.st, St::Jump { .. } | St::Emerge(_)))
                     .min_by(|a, b| d(a.1).total_cmp(&d(b.1)));
                 if let Some((i, _)) = best {
                     let p = &mut self.pets[i];
@@ -674,28 +859,32 @@ impl CatHouse {
                 }
             }
         }
-        // Now and then one comes out of a house.
+        let guest_waiting = self.guest.as_mut().and_then(|guest| {
+            let i = self.pets.iter().position(|p| p.look == guest.look)?;
+            let p = &self.pets[i];
+            guest.arriving &= !p.out();
+            matches!(p.st, St::Inside(t) if t <= 0.0).then_some((i, guest.arriving))
+        });
+        // Make space for a new arrival through the usual walk-and-enter sequence.
+        let out = self.pets.iter().filter(|p| p.out()).count();
+        if guest_waiting.is_some_and(|(_, arriving)| arriving) && out >= want {
+            Self::make_room(room, &mut self.pets);
+        }
+        // Check for a place for a waiting resident even between the usual random swaps.
         self.next_swap -= dt;
-        if self.next_swap <= 0.0 {
-            self.next_swap = self.rng.range(25.0, 70.0);
-            let out = self.pets.iter().filter(|p| p.out()).count();
+        if self.next_swap <= 0.0 || guest_waiting.is_some() {
+            if self.next_swap <= 0.0 {
+                self.next_swap = self.rng.range(25.0, 70.0);
+            }
             if out < want {
                 let waiting: Vec<usize> = self.pets.iter().enumerate().filter(|(_, p)| matches!(p.st, St::Inside(t) if t <= 0.0)).map(|(i, _)| i).collect();
                 let busy: Vec<usize> = self.pets.iter().filter_map(|q| q.behind).collect();
                 let free: Vec<usize> = (0..room.houses.len()).filter(|h| !busy.contains(h)).collect();
                 if !waiting.is_empty() && !free.is_empty() {
-                    let i = waiting[self.rng.below(waiting.len())];
-                    let h = free[self.rng.below(free.len())];
-                    let c = room.houses[h].center();
+                    let i = guest_waiting.map_or_else(|| waiting[self.rng.below(waiting.len())], |(i, _)| i);
+                    let h = self.pets[i].home.filter(|h| free.contains(h)).unwrap_or_else(|| free[self.rng.below(free.len())]);
                     let left = self.rng.f() < 0.5;
-                    let p = &mut self.pets[i];
-                    p.x = c + if left { 6.0 } else { -6.0 };
-                    p.y = room.houses[h].y as f32;
-                    p.left = left;
-                    p.behind = Some(h);
-                    p.level = None;
-                    p.st = St::Emerge(h);
-                    p.t = 0.0;
+                    Self::emerge(&mut self.pets[i], room, h, left);
                 }
             }
         }
@@ -713,7 +902,8 @@ impl CatHouse {
                 St::Idle(d) | St::Sit(d) | St::Groom(d) | St::Lie(d, _) => p.t >= d,
                 St::LieDown => {
                     if p.t >= 0.7 {
-                        let sleep = night || (p.look + i) % 2 == 0;
+                        let sleepy = self.guest.as_ref().is_some_and(|g| g.look == p.look && g.mood == Mood::Sleepy);
+                        let sleep = night || sleepy || (p.look + i) % 2 == 0;
                         p.st = St::Lie(if sleep { 40.0 } else { 12.0 } + (i as f32 * 7.3) % 20.0, sleep);
                         p.t = 0.0;
                     }
@@ -780,6 +970,7 @@ impl CatHouse {
                     if (p.left && p.x <= goal) || (!p.left && p.x >= goal) {
                         p.behind = None;
                         p.level = None;
+                        p.home = Some(h);
                         p.st = St::Inside(40.0 + (i as f32 * 13.7) % 80.0);
                         p.t = 0.0;
                     }
@@ -792,8 +983,10 @@ impl CatHouse {
                 St::Emerge(h) => {
                     // Out through the door, then forward onto the floor.
                     let c = room.houses[h].center();
-                    let v = WALK * dt;
-                    if (p.x - c).abs() < 20.0 {
+                    let speed = if Some(p.look) == departing { RUN } else { WALK };
+                    let v = speed * dt;
+                    let edge = c + if p.left { -20.0 } else { 20.0 };
+                    if (p.left && p.x > edge) || (!p.left && p.x < edge) {
                         p.x += if p.left { -v } else { v };
                     } else {
                         p.behind = None;
@@ -811,13 +1004,18 @@ impl CatHouse {
             }
         }
         for i in redo {
-            self.choose(i, night);
+            if Some(self.pets[i].look) != departing {
+                self.choose(i, night);
+            } else {
+                // A jump can finish on a platform; the next frame transfers her from there.
+                self.pets[i].st = St::Idle(0.0);
+            }
         }
     }
 
     /// The strip and frame for a cat's state.
     fn frame_of(&self, p: &Pet) -> (Clip, usize) {
-        let sp = &self.looks[p.look];
+        let sp = Self::sprites_for(self.guest.as_ref(), &self.looks, p);
         let f = |clip: Clip, fps: f32, t: f32| (clip, (t * fps) as usize % sp.len(clip).max(1));
         match p.st {
             St::Idle(_) => f(Clip::Idle, 7.0, p.t),
@@ -845,38 +1043,80 @@ impl CatHouse {
 
     fn draw(&mut self, hour: f32) {
         let Some(room) = self.room.as_ref() else { return };
-        let light = daylight(hour);
         let key = (room.w, room.h, (hour * 4.0) as i32);
         if self.bg.is_none() || self.bg_key != key {
+            let hour = key.2 as f32 / 4.0;
+            self.lighting = Rc::new((0..room.h).flat_map(|y| (0..room.w).map(move |x| light_at(x, y, room, hour))).collect());
             let mut bg = Canvas::new(room.w as usize, room.h as usize);
+            bg.light = Some(Rc::clone(&self.lighting));
             room.draw(&mut bg, hour, 0x5EED_0000 + (key.2 / 8) as u64);
+            let mut fronts = Canvas::new(bg.w, bg.h);
+            fronts.px.fill(0);
+            fronts.light = bg.light.clone();
+            room.draw_houses(&mut fronts);
+            self.fronts.clear();
+            self.fronts.extend(fronts.px.chunks_exact(4).enumerate()
+                .filter(|(_, c)| c[3] != 0).map(|(i, c)| (i * 4, [c[0], c[1], c[2]])));
             self.bg = Some(bg);
             self.bg_key = key;
         }
         if let Some(bg) = self.bg.as_ref() {
             self.canvas.px.copy_from_slice(&bg.px);
         }
-        let k = 0.5 + 0.5 * light;
+        self.canvas.light = Some(Rc::clone(&self.lighting));
         let mut order: Vec<usize> = (0..self.pets.len()).filter(|&i| self.pets[i].out()).collect();
         order.sort_by(|&a, &b| self.pets[a].y.total_cmp(&self.pets[b].y));
-        // Cats going in or out: behind the fronts, seen through the door only.
+        // Shadows lie on the room before any cat is drawn, even when two cats overlap.
+        let shadow_strength = 0.12 + 0.14 * (1.0 - daylight(hour));
+        for &i in &order {
+            let p = &self.pets[i];
+            if p.behind.is_some() || matches!(p.st, St::Jump { .. }) {
+                continue;
+            }
+            let (sx, sy) = (p.x.round() as i32, p.y.round() as i32);
+            for dy in -1i32..=1 {
+                for dx in -8i32..=8 {
+                    let d = (dx as f32 / 8.0).powi(2) + (dy as f32 / 2.0).powi(2);
+                    let (x, y) = (sx + dx, sy + dy);
+                    let on_surface = p.level.map_or(y >= room.floor, |lv| {
+                        let platform = &room.levels[lv];
+                        x >= platform.x0 && x < platform.x1 && y >= platform.y && y < platform.y + 4
+                    });
+                    if d < 1.0 && on_surface && x >= 0 && y >= 0 && x < room.w && y < room.h {
+                        let index = (y as usize * self.canvas.w + x as usize) * 4;
+                        let shade = 1.0 - (1.0 - d) * shadow_strength;
+                        for value in &mut self.canvas.px[index..index + 3] {
+                            *value = (*value as f32 * shade) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        // Cats going in or out: behind the fronts, seen through the door and at the approach.
         for &i in &order {
             let p = &self.pets[i];
             if let Some(h) = p.behind {
                 let (clip, fr) = self.frame_of(p);
                 let hs = &room.houses[h];
-                let keep = |x: i32, y: i32| hs.in_door(x, y) || !hs.bounds(x, y);
-                self.canvas.sprite(&self.looks[p.look].frame(clip, fr).px, p.x.round() as i32, p.y.round() as i32, p.left, k, &keep);
+                let left_side = if matches!(p.st, St::Enter(_)) { !p.left } else { p.left };
+                let keep = |x: i32, y: i32| {
+                    let approach = if left_side { x < hs.x } else { x >= hs.x + hs.w };
+                    hs.in_door(x, y) || !hs.bounds(x, y) && (approach || y >= hs.y)
+                };
+                self.canvas.sprite(&Self::sprites_for(self.guest.as_ref(), &self.looks, p).frame(clip, fr).px, p.x.round() as i32, p.y.round() as i32, p.left, &keep);
             }
         }
-        room.draw_houses(&mut self.canvas, light);
+        for &(i, color) in &self.fronts {
+            self.canvas.px[i..i + 3].copy_from_slice(&color);
+        }
         for &i in &order {
             let p = &self.pets[i];
             if p.behind.is_some() {
                 continue;
             }
+            let (sx, sy) = (p.x.round() as i32, p.y.round() as i32);
             let (clip, fr) = self.frame_of(p);
-            self.canvas.sprite(&self.looks[p.look].frame(clip, fr).px, p.x.round() as i32, p.y.round() as i32, p.left, k, &|_, _| true);
+            self.canvas.sprite(&Self::sprites_for(self.guest.as_ref(), &self.looks, p).frame(clip, fr).px, sx, sy, p.left, &|_, _| true);
             if p.meow_t > 0.0 && !self.meow.is_empty() {
                 let fi = ((1.0 - p.meow_t) * 6.0) as usize % self.meow.len();
                 let (mx, my) = (p.x.round() as i32 + if p.left { -14 } else { 6 }, p.y.round() as i32 - 30);
@@ -901,6 +1141,10 @@ fn local_hour() -> f32 {
 }
 
 impl Scene for CatHouse {
+    fn as_cat_house(&mut self) -> Option<&mut CatHouse> {
+        Some(self)
+    }
+
     fn title(&self) -> String {
         crate::library::builtin_title("katzenhaus").unwrap_or_default()
     }
@@ -929,14 +1173,17 @@ impl Scene for CatHouse {
         let dt = self.last.map_or(0.0, |l| (ctx.now - l).as_secs_f32()).min(0.25);
         self.last = Some(ctx.now);
         // WINDMILL_KATZENHAUS_STUNDE: a fixed hour, for pictures of day and night.
-        let hour = std::env::var("WINDMILL_KATZENHAUS_STUNDE").ok().and_then(|v| v.parse().ok()).unwrap_or_else(local_hour);
+        let hour = std::env::var("WINDMILL_KATZENHAUS_STUNDE").ok()
+            .and_then(|v| v.parse::<f32>().ok()).filter(|h| (0.0..24.0).contains(h)).unwrap_or_else(local_hour);
         let night = daylight(hour) < 0.3;
         let z = self.zoom;
         let hover = ctx.mouse.as_ref().map(|m| (m.x / z, m.y / z));
         let down = ctx.mouse.as_ref().is_some_and(|m| m.down);
         let click = if down && !self.was_down { hover } else { None };
         self.was_down = down;
-        self.step(dt, night, click, hover);
+        if self.playing {
+            self.step(dt, night, click, hover);
+        }
         self.draw(hour);
         let gpu = ctx.gpu;
         let (w, h) = (self.canvas.w, self.canvas.h);
@@ -960,6 +1207,109 @@ impl Scene for CatHouse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_is_shared_and_warm_near_the_lamp() {
+        let room = Room::new(320, 180);
+        let color = [120, 120, 120];
+        let near = apply_light(color, light_at(room.lamp_x, room.floor - 30, &room, 23.0));
+        let far = apply_light(color, light_at(0, room.floor - 30, &room, 23.0));
+        assert!(near[0] > far[0] && near[0] - near[2] > far[0] - far[2]);
+        let mut canvas = Canvas::new(320, 180);
+        let room_ref = &room;
+        canvas.light = Some(Rc::new((0..room.h).flat_map(|y| (0..room.w).map(move |x| light_at(x, y, room_ref, 12.0))).collect()));
+        canvas.set(50, 50, color);
+        assert_eq!(&canvas.px[(50 * 320 + 50) * 4..][..3], &apply_light(color, canvas.light.as_ref().unwrap()[50 * 320 + 50]));
+    }
+
+    #[test]
+    fn resident_uses_her_coat_and_the_same_houses_and_capacity() {
+        let mut s = CatHouse::new(Area { w: 800, h: 300, scale: 1.0, hwnd: 0 }).unwrap();
+        let request = Request { ticket: 1, room: 1, intent: Intent::Enter, coat: 7, ..Request::default() };
+        let tint = tint_for(request.coat);
+        let room = s.room.as_ref().unwrap();
+        let center = room.houses[0].center();
+        let floor = room.houses[0].y as f32;
+        // Put the pack counterpart out so the resident inherits its outdoor place.
+        let want = s.wanted();
+        let guest_index = s.pets.iter().position(|p| p.look == tint.cat).unwrap();
+        let num_pets = s.pets.len();
+        for (i, p) in s.pets.iter_mut().enumerate() {
+            p.st = if (i + num_pets - guest_index) % num_pets < want {
+                St::Idle(1000.0)
+            } else {
+                St::Inside(1000.0)
+            };
+        }
+        assert!(s.exchange_guest(Some(request), true));
+        assert_eq!(s.pets.iter().filter(|p| p.out()).count(), want);
+        assert_eq!(s.pets.iter().filter(|p| p.look == tint.cat).count(), 1);
+        let actual = CatHouse::sprites_for(s.guest.as_ref(), &s.looks, &s.pets[guest_index]);
+        let expected = Sprites::load(tint).unwrap();
+        assert_eq!(actual.frame(Clip::Idle, 0).px, expected.frame(Clip::Idle, 0).px);
+
+        let pet = &mut s.pets[guest_index];
+        pet.x = center + 29.0;
+        pet.y = floor;
+        pet.left = false;
+        pet.st = St::Enter(0);
+        pet.behind = Some(0);
+        s.step(0.25, false, None, None);
+        assert!(matches!(s.pets[guest_index].st, St::Inside(_)));
+        assert!(s.resident().unwrap().inside);
+        assert_eq!(s.pets.iter().filter(|p| p.out()).count(), want - 1);
+
+        s.pets[guest_index].st = St::Inside(0.0);
+        s.next_swap = 0.0;
+        s.step(0.05, false, None, None);
+        assert!(matches!(s.pets[guest_index].st, St::Emerge(0)));
+        assert_eq!(s.pets.iter().filter(|p| p.out()).count(), want);
+
+        let pet = &mut s.pets[guest_index];
+        pet.behind = None;
+        pet.st = St::Inside(30.0);
+        s.exchange_guest(Some(Request { intent: Intent::Leave, ..request }), true);
+        s.step(0.05, false, None, None);
+        assert!(matches!(s.pets[guest_index].st, St::Emerge(0)));
+        let mut seen_on_floor = false;
+        for _ in 0..50 {
+            s.step(0.05, false, None, None);
+            if let Some(p) = s.resident() {
+                seen_on_floor |= !p.inside;
+            }
+        }
+        assert!(seen_on_floor, "the resident left through the doorway");
+        assert!(s.resident().is_none());
+    }
+
+    #[test]
+    fn a_full_room_makes_space_for_the_arrival() {
+        let mut s = CatHouse::new(Area { w: 800, h: 300, scale: 1.0, hwnd: 0 }).unwrap();
+        let wanted = s.wanted();
+        let home = s.room.as_ref().unwrap().houses[0].center();
+        let floor = s.room.as_ref().unwrap().houses[0].y as f32;
+        let coat = 7;
+        let look = tint_for(coat).cat;
+        let mut outside = 0;
+        for p in &mut s.pets {
+            p.st = St::Inside(1000.0);
+            if p.look != look && outside < wanted {
+                p.st = St::Idle(1000.0);
+                p.x = home + 18.0;
+                p.y = floor;
+                outside += 1;
+            }
+        }
+        assert!(s.exchange_guest(Some(Request { ticket: 1, room: 1, coat, intent: Intent::Enter, ..Request::default() }), true));
+        assert!(s.resident().unwrap().inside);
+        let mut emerged = false;
+        for _ in 0..120 {
+            s.step(0.05, false, None, None);
+            assert!(s.pets.iter().filter(|p| p.out()).count() <= wanted);
+            emerged |= !s.resident().unwrap().inside;
+        }
+        assert!(emerged);
+    }
 
     #[test]
     fn no_cat_emerges_once_the_wanted_number_is_out() {

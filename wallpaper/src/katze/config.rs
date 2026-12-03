@@ -25,6 +25,7 @@ pub struct Config {
     pub pixel: bool,
     /// Other cats drop by now and then.
     pub visitors: bool,
+    pub live_in_cat_house: bool,
     pub primary_only: bool,
     pub hide_from_capture: bool,
     pub hotkey: bool,
@@ -60,6 +61,7 @@ impl Default for Config {
             quality: 1,
             pixel: true,
             visitors: true,
+            live_in_cat_house: true,
             primary_only: false,
             hide_from_capture: false,
             hotkey: true,
@@ -124,6 +126,7 @@ impl Config {
                 "lautstaerke" => c.volume = num(v).unwrap_or(0.6).clamp(0.0, 1.0),
                 "aussehen" => c.pixel = !v.trim().eq_ignore_ascii_case("fell"),
                 "besuch" => c.visitors = !matches!(v.trim().to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
+                "katzenhaus" => c.live_in_cat_house = on(v),
                 "qualitaet" => c.quality = QUALITY_NAMES.iter().position(|q| *q == v.to_lowercase()).or_else(|| v.parse().ok()).unwrap_or(1).min(2) as u8,
                 "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
                 "aufnahmen" => c.hide_from_capture = v.eq_ignore_ascii_case("verstecken"),
@@ -166,6 +169,7 @@ impl Config {
         kv("qualitaet", QUALITY_NAMES[self.quality.min(2) as usize]);
         kv("aussehen", if self.pixel { "pixel" } else { "fell" });
         kv("besuch", if self.visitors { "an" } else { "aus" });
+        kv("katzenhaus", word(self.live_in_cat_house));
         kv("monitore", if self.primary_only { "haupt" } else { "alle" });
         kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
         kv("tastenkuerzel", word(self.hotkey));
@@ -205,10 +209,17 @@ mod tests {
 
     #[test]
     fn round_trip_keeps_everything() {
-        let mut c = Config { name: "Minka".into(), size: 1.35, coat: 3, seed: 987654321, sounds: true, quality: 2, primary_only: true, ai_cloud: true, ..Config::default() };
+        let mut c = Config { name: "Minka".into(), size: 1.35, coat: 3, seed: 987654321, sounds: true, quality: 2, live_in_cat_house: false, primary_only: true, ai_cloud: true, ..Config::default() };
         c.other.push(("zukunft".into(), "42".into()));
         let back = Config::parse(&c.to_text());
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn cat_house_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().live_in_cat_house);
+        assert!(!Config::parse("katzenhaus=aus").live_in_cat_house);
+        assert!(Config::parse("katzenhaus=an").live_in_cat_house);
     }
 
     #[test]

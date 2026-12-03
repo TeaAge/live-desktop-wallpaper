@@ -18,6 +18,8 @@ use windmill_core::STYLES;
 use crate::desktop::{self, Cover, CoverCheck, Monitor, NativeWallpaper};
 use originals::{Originals, Target};
 use crate::gpu::{write_bmp, Gpu, SwapChain, Texture, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, FMT_BGRA8};
+use crate::house_link::{self, Link as HouseLink};
+use crate::house_protocol::{Intent as HouseIntent, Report as HouseReport, Request as HouseRequest, Resident as HouseResident, Room as HouseRoom};
 use crate::i18n::tr;
 use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
 use crate::library::{self, Kind};
@@ -276,6 +278,10 @@ struct Screen {
     last_frame: Instant,
     redraw: bool,
     playing: bool,
+    /// Position in the last presented frame, used to acknowledge a drawing handoff.
+    house_resident: Option<HouseResident>,
+    /// One cleanup frame can remove a transferred cat from a paused scene.
+    house_cleanup: bool,
     /// A still image handed to Windows' own wallpaper: no window of ours.
     native: bool,
     /// Which of Windows' wallpapers that changed (their originals are in the file).
@@ -318,6 +324,8 @@ impl Screen {
             last_frame: Instant::now(),
             redraw: true,
             playing: false,
+            house_resident: None,
+            house_cleanup: false,
             native: false,
             native_targets: Vec::new(),
             folder: Vec::new(),
@@ -419,6 +427,9 @@ struct App {
     power_notify: Vec<HANDLE>,
     gpu: Option<Rc<Gpu>>,
     screens: Vec<Screen>,
+    house_link: Option<HouseLink>,
+    house_request: Option<HouseRequest>,
+    next_house_poll: Instant,
     scale: f32,
     refresh: u32,
     pacer: Option<VBlankPacer>,
@@ -622,6 +633,9 @@ impl App {
             power_notify: Vec::new(),
             gpu: None,
             screens: Vec::new(),
+            house_link: if wallpaper { HouseLink::open() } else { None },
+            house_request: None,
+            next_house_poll: now,
             scale,
             refresh,
             pacer: None,
@@ -907,6 +921,8 @@ impl App {
                 unsafe { DestroyWindow(s.hwnd) };
             }
             s.hwnd = 0;
+            s.house_resident = None;
+            s.house_cleanup = false;
         }
     }
 
@@ -938,7 +954,9 @@ impl App {
         }
         // Keep the last frame for the crossfade.
         let fade_seconds = self.settings.fade;
-        let snap = if fade && fade_seconds > 0.0 { self.snapshot(i) } else { None };
+        // A crossfade would keep the old cat visible after the desktop takes her back.
+        let room_has_cat = self.screens[i].house_resident.is_some();
+        let snap = if fade && fade_seconds > 0.0 && !room_has_cat { self.snapshot(i) } else { None };
         let was_native = self.screens[i].native;
         self.screens[i].scene = None;
         self.screens[i].error = None;
@@ -973,6 +991,8 @@ impl App {
                 if self.set_native(i, &path) {
                     let s = &mut self.screens[i];
                     s.scene = None;
+                    s.house_resident = None;
+                    s.house_cleanup = false;
                     s.fade = None;
                     s.native = true;
                     s.swap = None;
@@ -1956,6 +1976,7 @@ impl App {
             }
             let m0 = Instant::now();
             self.maintain();
+            self.poll_house();
             let now = Instant::now();
             if self.stats.is_some() {
                 let took = now - m0;
@@ -2020,7 +2041,10 @@ impl App {
                     p.set_active(false);
                 }
                 self.set_hires_timer(false);
-                wait(if self.screens.iter().any(|s| s.covered.is_some()) { 250 } else { 1000 });
+                if self.screens.iter().any(|s| s.house_cleanup) {
+                    self.frame();
+                }
+                wait(if self.screens.iter().any(|s| s.covered.is_some() || s.house_resident.is_some() || s.house_cleanup) { 125 } else { 1000 });
                 continue;
             }
             if vsync_fps > 0 {
@@ -2384,6 +2408,48 @@ impl App {
         }
     }
 
+    /// Exchange ownership at a low rate without changing the animation's frame pacing.
+    fn poll_house(&mut self) {
+        let Some(link) = &self.house_link else { return };
+        let now = Instant::now();
+        if now < self.next_house_poll {
+            return;
+        }
+        self.next_house_poll = now + Duration::from_millis(100);
+        // Keep the previous packet if the writer happened to update it during the read.
+        if let Some(request) = link.request() {
+            self.house_request = Some(request);
+        }
+        let tick = house_link::tick();
+        let request = self.house_request.filter(|r| r.fresh(tick));
+        let shown = self.screens.iter().find(|s| s.hwnd != 0 && s.house_resident.is_some()).map(|s| s.hwnd as u32);
+        let mut report = HouseReport { tick, ..HouseReport::default() };
+        for s in self.screens.iter_mut().filter(|s| s.hwnd != 0 && s.swap.is_some()) {
+            let id = s.hwnd as u32;
+            if let Some(room) = s.scene.as_mut().and_then(|scene| scene.as_cat_house()) {
+                let active = room.resident().is_some();
+                if s.playing {
+                    let r = s.rect;
+                    report.rooms.push(HouseRoom { id, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+                }
+                let desired = request.filter(|r| {
+                    r.intent != HouseIntent::Offer && r.room == id && (s.playing || active) && shown.is_none_or(|visible| visible == id)
+                });
+                if room.exchange_guest(desired, s.playing) {
+                    s.redraw |= s.playing;
+                    s.house_cleanup |= s.house_resident.is_some() && room.resident().is_none();
+                }
+            } else if s.house_resident.is_some() {
+                // A wallpaper switch also needs to replace the old frame before we release it.
+                s.house_cleanup = true;
+            }
+            if let Some(p) = s.house_resident {
+                report.resident = Some(p);
+            }
+        }
+        link.write_report(&report);
+    }
+
     /// Draw every screen that is due.
     fn frame(&mut self) {
         let Some(gpu) = self.gpu.clone() else { return };
@@ -2401,7 +2467,7 @@ impl App {
         let mut shot = None;
         let mut lost = false;
         for i in 0..self.screens.len() {
-            if !self.drawing(&self.screens[i]) {
+            if !self.drawing(&self.screens[i]) && !self.screens[i].house_cleanup {
                 continue;
             }
             if !self.wallpaper {
@@ -2410,7 +2476,7 @@ impl App {
             self.lock_video(i);
             let pace = self.screens[i].scene.as_ref().map_or(Pace::Idle, |sc| sc.pace());
             let s = &self.screens[i];
-            let force = s.redraw || s.fade.is_some();
+            let force = s.redraw || s.fade.is_some() || s.house_cleanup;
             let due = force
                 || match pace {
                     Pace::Vsync(_) if s.send_at.is_some() => s.send_at.is_some_and(|t| t <= Instant::now()),
@@ -2490,10 +2556,17 @@ impl App {
                 if i < 2 {
                     self.counts[i] += 1;
                 }
-                if let Err(hr) = swap.present() {
-                    if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
-                        lost = true;
+                match swap.present() {
+                    Ok(()) => {
+                        s.house_resident = scene.as_cat_house().and_then(|room| room.resident()).map(|mut p| {
+                            p.x += s.rect.left;
+                            p.y += s.rect.top;
+                            p
+                        });
+                        s.house_cleanup = false;
                     }
+                    Err(hr) if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET => lost = true,
+                    Err(_) => {}
                 }
                 if self.stats.is_some() {
                     let sent = Instant::now();
@@ -2627,6 +2700,9 @@ impl App {
         let parents: Vec<HWND> = self.screens.iter().map(|s| s.parent).collect();
         self.pacer = None;
         self.detach_windows();
+        if let Some(link) = &self.house_link {
+            link.write_report(&HouseReport { tick: house_link::tick(), ..HouseReport::default() });
+        }
         for s in &mut self.screens {
             s.scene = None;
         }

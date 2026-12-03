@@ -83,6 +83,9 @@ pub trait Scene {
     fn as_windmill(&mut self) -> Option<&mut crate::scenes::windmill::WindmillScene> {
         None
     }
+    fn as_cat_house(&mut self) -> Option<&mut crate::scenes::cathouse::CatHouse> {
+        None
+    }
     /// A still image (can be handed to Windows' own wallpaper).
     fn still_image(&self) -> Option<&Path> {
         None

@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,6 +15,9 @@ use super::ki::{self, Ki};
 use super::{bubble, chat};
 use super::sprite::Sprite;
 use crate::i18n::{english, tr};
+use crate::house_guest::Handoff;
+use crate::house_link::{self, Link as HouseLink};
+use crate::house_protocol::{Intent, Mood as HouseMood, Request, Resident, Room};
 use crate::settings;
 use crate::win32::*;
 use windmill_cat::brain::Kind;
@@ -64,10 +68,12 @@ const ID_HOTKEY: u32 = 182;
 const ID_AUTOSTART: u32 = 183;
 const ID_OPEN_INI: u32 = 184;
 const ID_NEW_CAT: u32 = 185;
+const ID_CAT_HOUSE: u32 = 186;
 pub const ID_KI: u32 = 300;
 const ID_QUIT: u32 = 999;
 
 const SENSITIVITIES: [&str; 4] = ["aus", "gelassen", "normal", "diva"];
+static HOUSE_TICKETS: AtomicU32 = AtomicU32::new(1);
 
 // ---- log --------------------------------------------------------------------------------------
 
@@ -333,6 +339,13 @@ fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+fn new_house_ticket() -> u32 {
+    let counter = HOUSE_TICKETS.fetch_add(1, Ordering::Relaxed);
+    let pid = unsafe { GetCurrentProcessId() };
+    let ticket = pid.rotate_left(11) ^ unsafe { GetTickCount() } ^ counter.rotate_left(19);
+    ticket.max(1)
+}
+
 /// Days since 1970-01-01 of a civil date (proleptic Gregorian).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -504,6 +517,13 @@ struct Visitor {
     leave_at: Instant,
 }
 
+#[derive(Clone, Copy)]
+enum HouseAction {
+    Call,
+    Play(ToyKind),
+    Toggle,
+}
+
 struct App {
     ctrl: HWND,
     cfg: Config,
@@ -551,6 +571,11 @@ struct App {
     looking: bool,
     visitor: Option<Visitor>,
     next_visit: Instant,
+    house_link: Option<HouseLink>,
+    handoff: Option<Handoff>,
+    house_try_at: u32,
+    last_house_clicks: u32,
+    pending_house_actions: Vec<HouseAction>,
 }
 
 pub fn run() {
@@ -674,6 +699,7 @@ impl App {
         let ki = Ki::new(ctrl, &dir, &cfg);
         let bubble = Sprite::new(&toy_class, -1)?;
         bubble.exclude_from_capture(cfg.hide_from_capture);
+        let house_link = if cfg.live_in_cat_house { HouseLink::open() } else { None };
         let mut app = App {
             ctrl,
             icon: make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) * 2, cfg.coat, false),
@@ -721,6 +747,11 @@ impl App {
             visitor: None,
             // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
             next_visit: Instant::now() + if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() { Duration::from_secs(5) } else { Duration::from_secs(visit_pause()) },
+            house_link,
+            handoff: None,
+            house_try_at: house_link::tick(),
+            last_house_clicks: 0,
+            pending_house_actions: Vec::new(),
         };
         app.apply_hotkey();
         app.apply_sound();
@@ -734,7 +765,11 @@ impl App {
             if self.quit {
                 break;
             }
-            let fps = self.cat.fps().max(self.visitor.as_ref().map_or(0.0, |v| v.cat.fps())).clamp(1.0, 60.0);
+            let fps = if self.handoff.is_some() {
+                10.0
+            } else {
+                self.cat.fps().max(self.visitor.as_ref().map_or(0.0, |v| v.cat.fps())).clamp(1.0, 60.0)
+            };
             let due = self.last_frame + Duration::from_secs_f32(1.0 / fps);
             let now = Instant::now();
             if now < due {
@@ -810,8 +845,7 @@ impl App {
                 self.cat.event(Event::ToyRelease(id), &input);
             }
             Ev::Hotkey => {
-                let e = if self.cat.hidden { Event::Show } else { Event::Hide };
-                self.cat.event(e, &input);
+                self.house_action(HouseAction::Toggle);
             }
             Ev::Desk { foreground } => {
                 self.desk_dirty = true;
@@ -825,9 +859,7 @@ impl App {
             }
             Ev::Display => self.desk_dirty = true,
             Ev::Call => {
-                if self.cat.event(Event::Call, &input) == Reply::Ignored {
-                    log("Rufen: sie ignoriert es (beleidigt)");
-                }
+                self.house_action(HouseAction::Call);
             }
             Ev::Quit => self.quit = true,
             Ev::Taskbar => {
@@ -904,10 +936,22 @@ impl App {
             self.last_sense = Instant::now();
             self.desk_dirty = false;
         }
-        self.cat.update(dt, &self.input);
-        self.visits(dt, visible);
+        self.house_frame();
+        if let Some(handoff) = &self.handoff {
+            self.cat.update_in_house(dt, &self.input, handoff.last_position.is_none_or(|p| p.asleep));
+        } else {
+            self.cat.update(dt, &self.input);
+            self.visits(dt, visible);
+        }
         if self.ki.active() {
-            let fx = self.ki.tick(&self.cat, &self.input, &self.watch, self.sprite.rect());
+            let rect = match self.handoff {
+                Some(_) => self.house_position().filter(|p| !p.inside).map_or(RECT::default(), |p| {
+                    let z = p.zoom as i32;
+                    RECT { left: p.x - 12 * z, top: p.y - 20 * z, right: p.x + 12 * z, bottom: p.y + z }
+                }),
+                None => self.sprite.rect(),
+            };
+            let fx = self.ki.tick(&self.cat, &self.input, &self.watch, rect);
             self.apply_ki(fx);
         }
         self.draw();
@@ -918,6 +962,131 @@ impl App {
         if self.last_tip.elapsed() > Duration::from_secs(2) {
             self.last_tip = Instant::now();
             self.update_tray();
+        }
+    }
+
+    fn write_house_request(&self, now: u32) {
+        let Some(link) = self.house_link.as_ref() else { return };
+        let (ticket, room, intent) = self.handoff.as_ref().map_or((0, 0, Intent::Offer), |h| (h.ticket, h.room, h.intent()));
+        let mood = if self.cat.needs.energy < 0.28 {
+            HouseMood::Sleepy
+        } else if self.cat.needs.play > 0.68 {
+            HouseMood::Playful
+        } else {
+            HouseMood::Normal
+        };
+        link.write_request(&Request {
+            tick: now,
+            ticket,
+            room,
+            intent,
+            coat: self.cat.settings.coat % COATS.len(),
+            mood,
+        });
+    }
+
+    fn hide_house_windows(&mut self) {
+        self.sprite.hide();
+        self.sprite.set_clickable(false);
+        for (_, s) in &mut self.toys {
+            s.hide();
+        }
+        self.bubble.hide();
+        if let Some(v) = self.visitor.as_mut() {
+            v.sprite.hide();
+        }
+    }
+
+    fn house_position(&self) -> Option<Resident> {
+        self.handoff.as_ref().and_then(|h| h.last_position)
+    }
+
+    fn house_frame(&mut self) {
+        let Some(link) = self.house_link.as_ref() else { return };
+        let report = link.report();
+        let now = house_link::tick();
+        if let Some(p) = report.as_ref().filter(|r| r.fresh(now)).and_then(|r| r.resident) {
+            if self.handoff.as_ref().is_some_and(|h| h.ticket == p.ticket) {
+                let delta = p.clicks.wrapping_sub(self.last_house_clicks).min(100);
+                if delta > 0 {
+                    self.cat.pet_in_house(delta, self.input.now);
+                }
+                self.last_house_clicks = p.clicks;
+            }
+        }
+
+        if let Some(mut handoff) = self.handoff.take() {
+            if handoff.observe(now, report.as_ref()) {
+                self.handoff = Some(handoff);
+            } else {
+                if let Some(last) = handoff.last_position {
+                    self.cat.return_from_house(v2(last.x as f32, last.y as f32));
+                }
+                self.house_try_at = now.wrapping_add(30_000);
+                self.write_house_request(now); // Publish Offer before the next draw can show her.
+                for action in std::mem::take(&mut self.pending_house_actions) {
+                    self.apply_house_action(action);
+                }
+                if !self.cfg.live_in_cat_house {
+                    self.house_link = None;
+                }
+            }
+        } else if self.cfg.live_in_cat_house && !self.cat.hidden && !self.cat.playing() && !self.pressing_cat
+            && !self.input.fullscreen && !self.input.away
+            && report.as_ref().is_some_and(|r| r.fresh(now) && r.resident.is_none())
+            && now.wrapping_sub(self.house_try_at) < 0x8000_0000
+        {
+            if let Some(room) = report.as_ref().and_then(|r| self.choose_house_room(&r.rooms)) {
+                let ticket = new_house_ticket();
+                let last_host = report.as_ref().map_or(now, |r| r.tick);
+                self.last_house_clicks = 0;
+                self.handoff = Some(Handoff::new(room.id, ticket, now, last_host));
+                self.hide_house_windows(); // Never publish the claim while still visible.
+            } else {
+                self.house_try_at = now.wrapping_add(5_000);
+            }
+        }
+        self.write_house_request(now);
+    }
+
+    fn choose_house_room(&self, rooms: &[Room]) -> Option<Room> {
+        let p = self.cat.pos();
+        let primary = self.cat.world().desk.monitors.first().filter(|_| self.cfg.primary_only).map(|m| m.rect);
+        rooms.iter().copied().filter(|r| {
+            primary.is_none_or(|m| m.intersects(&windmill_cat::world::Rect::new(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32)))
+        }).min_by_key(|r| {
+            let x = p.x.clamp(r.left as f32, r.right as f32);
+            let y = p.y.clamp(r.top as f32, r.bottom as f32);
+            ((p.x - x).powi(2) + (p.y - y).powi(2)) as i64
+        })
+    }
+
+    fn house_action(&mut self, action: HouseAction) {
+        if let Some(h) = self.handoff.as_mut() {
+            h.leave();
+            self.pending_house_actions.push(action);
+        } else {
+            self.apply_house_action(action);
+        }
+    }
+
+    fn apply_house_action(&mut self, action: HouseAction) {
+        let input = self.input;
+        match action {
+            HouseAction::Call => {
+                if self.cat.event(Event::Call, &input) == Reply::Ignored {
+                    log("Rufen: sie ignoriert es (beleidigt)");
+                }
+            }
+            HouseAction::Play(kind) => {
+                if self.cat.event(Event::Play(kind), &input) == Reply::Ignored {
+                    log("Spielen: abgelehnt");
+                }
+            }
+            HouseAction::Toggle => {
+                let e = if self.cat.hidden { Event::Show } else { Event::Hide };
+                self.cat.event(e, &input);
+            }
         }
     }
 
@@ -973,6 +1142,11 @@ impl App {
     }
 
     fn draw(&mut self) {
+        if self.handoff.is_some() {
+            let op = if self.input.fullscreen || self.input.away { 0.0 } else { 1.0 };
+            self.draw_bubble(op);
+            return;
+        }
         let op = self.cat.opacity();
         match self.cat.render() {
             Some((img, at)) => self.sprite.show(img, at, op),
@@ -1024,27 +1198,35 @@ impl App {
             t = (life - 0.6).max(0.0);
             self.bubble_time = Some((Instant::now() - Duration::from_secs_f32(t), life));
         }
-        if t > life || !self.sprite.shown() || self.cat.hidden {
+        if t > life || (self.handoff.is_none() && !self.sprite.shown()) || self.cat.hidden {
             self.bubble.hide();
             self.bubble_time = None;
             return;
         }
         let fade = (t / 0.35).min(1.0).min((life - t) / 0.6).clamp(0.0, 1.0);
-        let pl = self.cat.placement();
-        let r = self.sprite.rect();
-        let head_x = pl.pos.x + pl.yaw.cos() * 9.0 * pl.scale;
+        let (head_x, head_y) = if self.handoff.is_some() {
+            let Some(p) = self.house_position().filter(|p| !p.inside && op > 0.0) else {
+                self.bubble.hide();
+                return;
+            };
+            (p.x + 4 * p.zoom as i32, p.y - 23 * p.zoom as i32)
+        } else {
+            let pl = self.cat.placement();
+            let x = pl.pos.x + (pl.yaw.cos() * 9.0 + 4.0) * pl.scale;
+            (x as i32, self.sprite.rect().top + (6.0 * pl.scale) as i32)
+        };
         let (ax, ay) = self.bubble_anchor;
         let (w, h) = (self.bubble_img.w as i32, self.bubble_img.h as i32);
         let b = self.cat.world().bounds;
-        let x = (head_x as i32 + (4.0 * pl.scale) as i32 - ax).clamp(b.l as i32, (b.r as i32 - w).max(b.l as i32));
-        let y = (r.top + (6.0 * pl.scale) as i32 - ay).clamp(b.t as i32, (b.b as i32 - h).max(b.t as i32));
+        let x = (head_x - ax).clamp(b.l as i32, (b.r as i32 - w).max(b.l as i32));
+        let y = (head_y - ay).clamp(b.t as i32, (b.b as i32 - h).max(b.t as i32));
         let img = std::mem::take(&mut self.bubble_img);
         self.bubble.show(&img, (x, y), fade * op);
         self.bubble_img = img;
     }
 
     fn show_bubble(&mut self, text: &str) {
-        let pos = self.cat.pos();
+        let pos = self.house_position().map_or_else(|| self.cat.pos(), |p| v2(p.x as f32, p.y as f32));
         let dpi = unsafe { monitor_dpi(MonitorFromPoint(POINT { x: pos.x as i32, y: pos.y as i32 }, super::desk::MONITOR_DEFAULTTONEAREST)) };
         self.bubble_anchor = bubble::render(text, dpi as f32 / 96.0, &mut self.bubble_img);
         let life = (5.0 + text.chars().count() as f32 * 0.07).min(11.0);
@@ -1140,6 +1322,16 @@ impl App {
             self.desk_dirty = true;
             self.last_sense = Instant::now() - Duration::from_secs(2);
         }
+        if self.cfg.live_in_cat_house != old.live_in_cat_house {
+            if self.cfg.live_in_cat_house {
+                self.house_link = HouseLink::open();
+                self.house_try_at = house_link::tick();
+            } else if let Some(h) = self.handoff.as_mut() {
+                h.leave();
+            } else {
+                self.house_link = None;
+            }
+        }
         if self.cfg.hide_from_capture != old.hide_from_capture {
             self.sprite.exclude_from_capture(self.cfg.hide_from_capture);
             self.bubble.exclude_from_capture(self.cfg.hide_from_capture);
@@ -1189,7 +1381,7 @@ impl App {
 
     fn apply_ki(&mut self, fx: ki::Effects) {
         if let Some(b) = fx.bubble {
-            if self.sprite.shown() && !self.cat.is_asleep() {
+            if self.handoff.is_some() || (self.sprite.shown() && !self.cat.is_asleep()) {
                 self.show_bubble(&b);
             }
         }
@@ -1202,9 +1394,8 @@ impl App {
         if let Some(w) = fx.weights {
             self.cat.set_bias(&w);
         }
-        if fx.call {
-            let input = self.input;
-            self.cat.event(Event::Call, &input);
+        if fx.call && self.handoff.is_none() {
+            self.cat.event(Event::Call, &self.input);
         }
         if let Some(p) = fx.look_at {
             self.cat.look_at(p);
@@ -1369,6 +1560,7 @@ impl App {
         }
         set.submenu(tr("Bildrate", "Frame rate"), q);
         set.separator();
+        set.item(ID_CAT_HOUSE, tr("Im Katzenhaus wohnen", "Live in the cat house"), c.live_in_cat_house, false);
         set.item(ID_PRIMARY, tr("Nur auf dem Hauptmonitor", "Main monitor only"), c.primary_only, false);
         set.item(ID_CAPTURE, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), c.hide_from_capture, false);
         set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
@@ -1416,24 +1608,26 @@ impl App {
         match id {
             ID_FEATHER | ID_LASER | ID_BALL => {
                 let kind = [ToyKind::Feather, ToyKind::Laser, ToyKind::Ball][(id - ID_FEATHER) as usize];
-                if self.cat.event(Event::Play(kind), &input) == Reply::Ignored {
-                    log("Spielen: abgelehnt");
-                }
+                self.house_action(HouseAction::Play(kind));
             }
             ID_STOP_PLAY => {
                 self.cat.event(Event::StopPlay, &input);
             }
             ID_TREAT => {
-                if self.cat.event(Event::Treat, &input) == Reply::NoTreats {
+                let ok = if self.handoff.is_some() {
+                    self.cat.mood.treat(input.day)
+                } else {
+                    self.cat.event(Event::Treat, &input) != Reply::NoTreats
+                };
+                if !ok {
                     self.notify(&self.cfg.name, tr("Für heute gab es genug Leckerli. Morgen wieder!", "That's enough treats for today. More tomorrow!"));
                 }
             }
             ID_CALL => {
-                self.cat.event(Event::Call, &input);
+                self.house_action(HouseAction::Call);
             }
             ID_HIDE => {
-                let e = if self.cat.hidden { Event::Show } else { Event::Hide };
-                self.cat.event(e, &input);
+                self.house_action(HouseAction::Toggle);
             }
             x if (ID_SIZE..ID_SIZE + SIZE_CHOICES.len() as u32).contains(&x) => {
                 c.size = SIZE_CHOICES[(x - ID_SIZE) as usize];
@@ -1461,6 +1655,10 @@ impl App {
             }
             ID_PRIMARY => {
                 c.primary_only = !c.primary_only;
+                self.apply(c, true);
+            }
+            ID_CAT_HOUSE => {
+                c.live_in_cat_house = !c.live_in_cat_house;
                 self.apply(c, true);
             }
             ID_CAPTURE => {
@@ -1511,6 +1709,9 @@ impl App {
 
     fn shutdown(&mut self) {
         log("Katze beendet sich");
+        if let Some(link) = &self.house_link {
+            link.write_request(&Request { tick: house_link::tick(), ..Request::default() });
+        }
         self.save_memory();
         if self.tray {
             let d = self.tray_data();

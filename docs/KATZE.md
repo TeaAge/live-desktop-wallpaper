@@ -33,6 +33,12 @@ sechs Katzen sind unterwegs, laufen, schlafen, putzen sich und springen auf den 
 und zu geht eine durch eine Tür nach Hause und eine andere kommt heraus. Ein Klick auf eine
 Katze lässt sie miauen, ein Klick auf den Boden ruft die nächste wache Katze herbei.
 
+## Living in the cat house
+
+When the cat house is active and **Live in the cat house** is enabled, the desktop cat can join the room as one of its cats. Her desktop window is hidden while she is represented in the scene; her mood, memory, menu, treats, and AI continue to run in the cat process. The setting is stored as `katzenhaus=an` or `katzenhaus=aus` in `katze.ini` and is on by default.
+
+The **Hide from screen capture** setting only applies to the desktop cat window. While she is drawn as part of the cat house wallpaper, that setting cannot exclude her from screenshots or screen sharing.
+
 ## Starten und beenden
 
 Die Katze ist ein eigener Prozess derselben `Windmuehle.exe` und läuft unabhängig vom
