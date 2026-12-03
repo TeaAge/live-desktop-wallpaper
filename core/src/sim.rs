@@ -488,14 +488,11 @@ impl Windmill {
             if i == self.pivot {
                 continue;
             }
-            let delta = if Some(i) == self.prev_pivot {
-                // The previous pivot lies exactly on the current line: it is met again after
-                // exactly half a turn.
-                PI
-            } else {
-                let d = (s * ((q.pos - p).angle() - self.angle)).rem_euclid(PI);
-                if d < ANGLE_EPS || d >= PI { PI } else { d }
-            };
+            // Every point, including the previous pivot, is measured from the current geometry.
+            // A point (nearly) on the line right now, like the pivot just left, is only met
+            // again after half a turn; once the line has moved on, its real angle is used.
+            let d = (s * ((q.pos - p).angle() - self.angle)).rem_euclid(PI);
+            let delta = if d < ANGLE_EPS || d >= PI { PI } else { d };
             if best.map_or(true, |(_, b)| delta < b) {
                 best = Some((i, delta));
             }
@@ -775,6 +772,46 @@ mod tests {
             ..Config::default()
         };
         Windmill::new(cfg, 1280.0, 720.0)
+    }
+
+    /// Two points, pivot on the right one, previous pivot (left one) lying on the line at angle 0.
+    fn two_point_after_hit() -> Windmill {
+        let mut w = make(2, 1, StartMode::Balanced, Rotation::Clockwise);
+        w.points[0].pos = Vec2::new(300.0, 360.0);
+        w.points[1].pos = Vec2::new(700.0, 360.0);
+        w.pivot = 1;
+        w.prev_pivot = Some(0);
+        w.angle = 0.0;
+        w.next = None;
+        w
+    }
+
+    #[test]
+    fn reversal_between_two_hits_finds_previous_pivot_at_real_angle() {
+        let mut w = two_point_after_hit();
+        // Right after the hit the previous pivot is half a turn away.
+        assert!((w.next_hit().unwrap().1 - PI).abs() < 1e-9);
+        w.advance(0.0, 0.125);
+        w.set_rotation(Rotation::CounterClockwise);
+        let (q, target) = w.next_hit().unwrap();
+        assert_eq!(q, 0);
+        assert!((w.angle - target - 0.125).abs() < 1e-9, "target {target}");
+    }
+
+    #[test]
+    fn resize_between_two_hits_finds_previous_pivot_at_real_angle() {
+        let mut w = two_point_after_hit();
+        w.advance(0.0, 0.125);
+        w.resize(2560.0, 1440.0);
+        let (q, target) = w.next_hit().unwrap();
+        assert_eq!(q, 0);
+        // The line goes through both points again after a full half turn from angle 0.
+        assert!((target - PI).abs() < 1e-9, "target {target}");
+        // Reversing after the resize still yields the real 0.125 rad distance.
+        w.set_rotation(Rotation::CounterClockwise);
+        let (q, target) = w.next_hit().unwrap();
+        assert_eq!(q, 0);
+        assert!((w.angle - target - 0.125).abs() < 1e-9, "target {target}");
     }
 
     #[test]
