@@ -252,6 +252,12 @@ impl Cat {
         text
     }
 
+    /// Ask her to do something now (she may do it a moment later, when she is not busy with a
+    /// fright or a game). For demos, tests and whatever wants to nudge her.
+    pub fn suggest(&mut self, kind: Kind) {
+        self.brain.want = Some(kind);
+    }
+
     /// The scene she lives in now (a map of a cat-themed wallpaper), or none. Its ledges join
     /// the windows and the taskbar as surfaces; a map that appears makes her happy; one that
     /// goes away takes its surfaces with it.

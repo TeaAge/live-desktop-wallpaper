@@ -284,6 +284,16 @@ impl Animator {
                     (c, f, 0)
                 }
                 Posture::Sit => (Clip::Sitting, 0, 0),
+                Posture::Stand | Posture::Sit if s.kind == Kind::Shake => {
+                    // Shaking her head: the pack's scratching strip is the nearest thing.
+                    let (c, f) = pick(Clip::Itch, 9.0, self.t);
+                    (c, f, 0)
+                }
+                Posture::Stand if s.kind == Kind::TailChase => {
+                    // Scrambling round and round: the run strip on the spot.
+                    let (c, f) = pick(Clip::Run, 14.0, self.t);
+                    (c, f, 0)
+                }
                 Posture::Stand if s.kind == Kind::Scratch => {
                     // Up against the post: the stretching strip, over and over.
                     let (c, f) = pick(Clip::Stretching, 5.0, self.t);

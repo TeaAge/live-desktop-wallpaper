@@ -65,7 +65,12 @@ of day and what happens on the screen:
 - hunting and racing around when she has too much energy,
 - inviting you to play, but only in pauses and at most every few hours,
 - greeting you when you come back after a while,
-- sulking when she is offended.
+- sulking when she is offended,
+- chasing her own tail (then a dizzy sit), rolling onto her back to squirm and kick, a sudden
+  fright and a sideways hop (then she washes as if nothing had happened), shaking her head or
+  body, sneezing or licking her nose, and standing up on her hind legs to look around. The
+  playful and energetic spin, the relaxed and affectionate roll, the timid spook, the curious
+  stand up; each performance has its own length, side and intensity.
 
 So that nothing repeats, an activity she has just done becomes less attractive for a while, and
 every execution is different: paths, pauses, glances, tail and ear movements, blinking,
@@ -97,6 +102,10 @@ When the mouse pointer rests briefly over her, you can click her:
   ignoring.
 
 Over time she develops preferences, for example laser over feather.
+
+The drawn cat (`aussehen=fell`) shows all of these; the pixel-art look has fewer pictures, so there
+the shake, the tail chase and the lookout use the nearest strips of the pack.
+`cargo run --release -p windmill-cat --example antics -- out.png` renders a contact sheet of them.
 
 ## Mood
 

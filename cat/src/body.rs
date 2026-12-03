@@ -199,6 +199,12 @@ impl Body {
         self.dir = dir;
     }
 
+    /// Turn on the spot at `rate` radians per second (chasing her own tail); call every frame.
+    pub fn spin(&mut self, rate: f32, dt: f32) {
+        self.yaw_target += rate * dt;
+        self.dir = if self.yaw_target.cos() >= 0.0 { 1.0 } else { -1.0 };
+    }
+
     /// Face the viewer (`k` = 1) or away (`k` = −1), with an offset to the side.
     pub fn face_viewer(&mut self, k: f32, side: f32) {
         let want = if k > 0.0 { PI / 2.0 } else { -PI / 2.0 } + side;

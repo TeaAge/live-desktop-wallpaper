@@ -440,6 +440,11 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Scratch => tr("kratzt am Kratzbaum", "is scratching the post"),
         Kind::Perch => tr("sitzt hoch oben", "is sitting up high"),
         Kind::Happy => tr("freut sich", "is happy"),
+        Kind::TailChase => tr("jagt ihren Schwanz", "is chasing her tail"),
+        Kind::Roll => tr("wälzt sich auf dem Rücken", "is rolling on her back"),
+        Kind::Spook => tr("hat sich erschreckt und springt", "got spooked and jumped"),
+        Kind::Shake => tr("schüttelt sich", "is shaking herself"),
+        Kind::Lookout => tr("macht Männchen und schaut sich um", "is standing up to look around"),
     }
 }
 

@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anim;
+pub mod antics;
 pub mod body;
 pub mod brain;
 pub mod coat;

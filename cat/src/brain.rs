@@ -226,9 +226,19 @@ pub enum Kind {
     Perch,
     /// Joy when a cat scene appears.
     Happy,
+    /// Chases her own tail.
+    TailChase,
+    /// Rolls onto her back and squirms.
+    Roll,
+    /// A sudden fright and a sideways hop.
+    Spook,
+    /// Shakes her head or body, sneezes, licks her nose.
+    Shake,
+    /// Stands up on her hind legs to look around.
+    Lookout,
 }
 
-pub const KINDS: usize = 31;
+pub const KINDS: usize = 36;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -263,6 +273,11 @@ impl Kind {
         Kind::Scratch,
         Kind::Perch,
         Kind::Happy,
+        Kind::TailChase,
+        Kind::Roll,
+        Kind::Spook,
+        Kind::Shake,
+        Kind::Lookout,
     ];
 
     /// A short lowercase name (for settings, logs and the AI).
@@ -299,6 +314,11 @@ impl Kind {
             Kind::Scratch => "scratch",
             Kind::Perch => "perch",
             Kind::Happy => "happy",
+            Kind::TailChase => "tailchase",
+            Kind::Roll => "roll",
+            Kind::Spook => "spook",
+            Kind::Shake => "shake",
+            Kind::Lookout => "lookout",
         }
     }
 
@@ -1730,6 +1750,7 @@ impl Brain {
         }
         v.extend(crate::social::urges(c, now));
         v.extend(crate::scene::urges(c, &|k| self.since(k, now)));
+        v.extend(crate::antics::urges(c, &|k| self.since(k, now)));
         for e in v.iter_mut() {
             e.1 *= self.novelty(e.0, now) * self.bias[kind_index(e.0)];
         }
@@ -1837,6 +1858,10 @@ impl Brain {
             Kind::House | Kind::Scratch | Kind::Perch | Kind::Happy => match crate::scene::make(c, k) {
                 Some(a) => a,
                 // Nothing like that in the scene (any more), or no way there.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
+            Kind::TailChase | Kind::Roll | Kind::Spook | Kind::Shake | Kind::Lookout => match crate::antics::make(c, k) {
+                Some(a) => a,
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
             },
             Kind::Startle => Box::new(Startle::new(c.rng)),
