@@ -21,6 +21,10 @@ pub struct Config {
     pub play_sounds: bool,
     pub volume: f32,
     pub quality: u8,
+    /// Pixel art (the Pet Cats Pack) or the drawn, furred cat.
+    pub pixel: bool,
+    /// Other cats drop by now and then.
+    pub visitors: bool,
     pub primary_only: bool,
     pub hide_from_capture: bool,
     pub hotkey: bool,
@@ -54,6 +58,8 @@ impl Default for Config {
             play_sounds: true,
             volume: 0.6,
             quality: 1,
+            pixel: true,
+            visitors: true,
             primary_only: false,
             hide_from_capture: false,
             hotkey: true,
@@ -115,6 +121,8 @@ impl Config {
                 "toene" => c.sounds = on(v),
                 "spieltoene" => c.play_sounds = on(v),
                 "lautstaerke" => c.volume = num(v).unwrap_or(0.6).clamp(0.0, 1.0),
+                "aussehen" => c.pixel = !v.trim().eq_ignore_ascii_case("fell"),
+                "besuch" => c.visitors = !matches!(v.trim().to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
                 "qualitaet" => c.quality = QUALITY_NAMES.iter().position(|q| *q == v.to_lowercase()).or_else(|| v.parse().ok()).unwrap_or(1).min(2) as u8,
                 "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
                 "aufnahmen" => c.hide_from_capture = v.eq_ignore_ascii_case("verstecken"),
@@ -155,6 +163,8 @@ impl Config {
         kv("spieltoene", word(self.play_sounds));
         kv("lautstaerke", &format!("{}", self.volume));
         kv("qualitaet", QUALITY_NAMES[self.quality.min(2) as usize]);
+        kv("aussehen", if self.pixel { "pixel" } else { "fell" });
+        kv("besuch", if self.visitors { "an" } else { "aus" });
         kv("monitore", if self.primary_only { "haupt" } else { "alle" });
         kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
         kv("tastenkuerzel", word(self.hotkey));

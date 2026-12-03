@@ -1,5 +1,6 @@
 //! The scenes a monitor can show.
 
+pub mod cathouse;
 pub mod glsl;
 pub mod picture;
 pub mod reaction;

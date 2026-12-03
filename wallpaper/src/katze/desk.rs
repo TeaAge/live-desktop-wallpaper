@@ -215,7 +215,10 @@ impl DeskWatch {
     pub fn fullscreen(&self) -> bool {
         unsafe {
             let mut state = 0i32;
-            if SHQueryUserNotificationState(&mut state) == 0 && matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) {
+            // "Busy" alone is not enough: Windows also says so for a monitor-sized window that
+            // cannot be seen, such as the hidden window of Wallpaper Alive, and the cat would stay
+            // away for good. Then the window in front has to really cover a monitor (below).
+            if SHQueryUserNotificationState(&mut state) == 0 && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) {
                 return true;
             }
             let fg = GetForegroundWindow();

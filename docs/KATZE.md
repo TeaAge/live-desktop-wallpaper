@@ -10,6 +10,29 @@ dazu (Abschnitt „Mit KI“); ohne KI ist sie genauso lebendig.
 
 Der Plan, aus dem sie entstanden ist, steht in [ZUKUNFT-KATZE.md](ZUKUNFT-KATZE.md).
 
+## Aussehen: Pixel-Art
+
+Sie trägt die Pixel-Art des [Pet Cats Pack](https://luizmelo.itch.io/pet-cat-pack) von
+LuizMelo (CC0, `cat/assets/petcats`): sechs Katzen mit Streifen fürs Laufen, Rennen, Sitzen,
+Hinlegen, Schlafen, Putzen, Kratzen, Strecken und Miauen. Ihr Verhalten bleibt ihr eigenes und
+wählt jeweils den passenden Streifen; vergrößert wird ohne Glätten. Jedes Fell im Menü ist
+eine der sechs Katzen mit leicht verschobenen Farben. `aussehen=fell` in `katze.ini` holt die
+gezeichnete Katze mit Fell zurück.
+
+## Besuch
+
+Alle 25 bis 70 Minuten kommt eine andere Katze aus dem Pack für ein paar Minuten vorbei,
+mit eigenem Charakter, und verschwindet dann wieder. Sie ist scheu: Klicks gehen durch sie
+hindurch. `besuch=aus` in `katze.ini` schaltet das ab.
+
+## Das Katzenhaus
+
+Unter den Hintergründen gibt es das **Katzenhaus**: ein Pixel-Zimmer mit Fenster (Himmel nach
+Uhrzeit, nachts dunkel mit Lampenlicht), Kratzbaum und drei kleinen Häusern. Zwei bis vier der
+sechs Katzen sind unterwegs, laufen, schlafen, putzen sich und springen auf den Kratzbaum; ab
+und zu geht eine durch eine Tür nach Hause und eine andere kommt heraus. Ein Klick auf eine
+Katze lässt sie miauen, ein Klick auf den Boden ruft die nächste wache Katze herbei.
+
 ## Starten und beenden
 
 Die Katze ist ein eigener Prozess derselben `Windmuehle.exe` und läuft unabhängig vom
@@ -101,10 +124,10 @@ solange ein anderes Programm Ton abspielt.
 
 ## Leistung
 
-Gezeichnet wird von einem eigenen Software-Renderer in ein kleines durchsichtiges Fenster
-genau um die Katze (`UpdateLayeredWindow`), nicht über den ganzen Bildschirm. Die Bildrate
-richtet sich nach dem, was sie tut: bis 60 Bilder/s beim Spielen und Springen, deutlich
-weniger im Sitzen und im Schlaf, einstellbar unter Einstellungen → Bildrate. Im Vollbild,
+Gezeichnet wird in ein kleines durchsichtiges Fenster genau um die Katze
+(`UpdateLayeredWindow`), nicht über den ganzen Bildschirm. In Pixel-Art braucht sie gut 1 %
+eines Kerns: 30 Bilder/s in Bewegung, 12 im Sitzen, 6 im Schlaf. Die gezeichnete Katze mit Fell
+läuft mit bis zu 60 Bilder/s und braucht deutlich mehr. Im Vollbild,
 bei gesperrtem oder ausgeschaltetem Bildschirm und im Remotedesktop ist sie unsichtbar und
 rechnet fast nichts.
 

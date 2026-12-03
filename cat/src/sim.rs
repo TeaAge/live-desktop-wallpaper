@@ -31,11 +31,13 @@ pub struct Settings {
     pub play_sounds: bool,
     /// 0 low, 1 medium, 2 high.
     pub quality: u8,
+    /// Pixel art from the Pet Cats Pack (true) or the drawn, furred cat.
+    pub pixel: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: 1.0, coat: 0, seed: 1, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1 }
+        Settings { size: 1.0, coat: 0, seed: 1, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1, pixel: true }
     }
 }
 
@@ -127,6 +129,10 @@ pub struct Cat {
     // Drawing.
     raster: Raster,
     img: Image,
+    /// The pixel look: the pack's strips for her coat (loaded for that coat), what to show.
+    sprites: Option<(usize, crate::sprites::Sprites)>,
+    animator: crate::sprites::Animator,
+    pick: Option<crate::sprites::Pick>,
     img_at: (i32, i32),
     pl: Placement,
     sk: Skeleton,
@@ -201,6 +207,9 @@ impl Cat {
             last_call: 0.0,
             raster: Raster::default(),
             img: Image::default(),
+            sprites: None,
+            animator: Default::default(),
+            pick: None,
             img_at: (0, 0),
             pl,
             sk,
@@ -451,7 +460,7 @@ impl Cat {
             User::Pause
         };
         self.over = if self.hit(input.cursor) { Some(self.part_at(input.cursor)) } else { None };
-        let gentle = self.over.is_some() && self.cursor_speed > 3.0 && self.cursor_speed < 160.0 && !input.button && !self.playing();
+        let gentle = self.over.is_some() && self.cursor_speed > 3.0 && self.cursor_speed < 450.0 && !input.button && !self.playing();
         self.stroke = if gentle { (self.stroke + dt * 2.2).min(1.0) } else { (self.stroke - dt * 1.2).max(0.0) };
         // Press and drag: pick her up.
         if let Some((p, _)) = self.press {
@@ -526,9 +535,10 @@ impl Cat {
             };
             self.set_act(Box::new(p), input.now);
         }
-        // Out of the way while someone works close by.
+        // Out of the way while someone types close by (a click elsewhere just before coming to
+        // her is no reason to run off: that is someone who wants to play).
         self.avoid_cd -= dt;
-        if user == User::Working && self.avoid_cd <= 0.0 && self.brain.act.calm() && self.body.on_ground() && !self.body.busy_moving() && !self.asleep {
+        if typing && self.avoid_cd <= 0.0 && self.brain.act.calm() && self.body.on_ground() && !self.body.busy_moving() && !self.asleep {
             let near = (input.cursor - self.body.pos).len() / s < 35.0;
             let on_busy = self.body.platform(&self.world).is_some_and(|i| self.world.platforms[i].busy);
             if near || on_busy {
@@ -593,6 +603,7 @@ impl Cat {
         self.lively = out.lively.max(if self.body.busy_moving() { 0.6 } else { 0.0 });
         self.purr_level = out.purr;
         for call in out.calls {
+            self.animator.meow();
             let samples = synth(call, &mut self.rng, self.settings.size);
             self.calls.push((samples, 0));
         }
@@ -618,6 +629,45 @@ impl Cat {
         // ---- the picture's geometry ------------------------------------------------------------
         self.pl = self.body.placement(&self.world);
         self.sk = Skeleton::build(&self.pose, &self.an);
+        if self.settings.pixel {
+            self.choose_sprite(dt);
+        }
+    }
+
+    /// Sprite pixels per screen pixel... the other way round: how much a pack pixel is
+    /// enlarged. The pack draws a cat about 22 pixels long for her ~50 cm.
+    fn sprite_zoom(&self) -> usize {
+        ((self.pl.scale / 0.45).round() as usize).clamp(2, 12)
+    }
+
+    fn choose_sprite(&mut self, dt: f32) {
+        use crate::body::Motion;
+        use crate::sprites::{posture, tint_for, Show, Sprites};
+        if self.sprites.as_ref().is_none_or(|(c, _)| *c != self.settings.coat) {
+            match Sprites::load(tint_for(self.settings.coat)) {
+                Ok(sp) => self.sprites = Some((self.settings.coat, sp)),
+                Err(_) => {
+                    self.settings.pixel = false;
+                    return;
+                }
+            }
+        }
+        let zoom = self.sprite_zoom() as f32;
+        let show = Show {
+            posture: posture(&self.pose),
+            kind: self.brain.act.kind(),
+            asleep: self.asleep,
+            speed: self.body.speed.abs() * self.pl.scale / zoom,
+            gait: self.body.gait,
+            air: matches!(self.body.motion, Motion::Air { .. }),
+            climb: match self.body.motion {
+                Motion::Climb { down, .. } => Some(!down),
+                _ => None,
+            },
+            held: self.body.held(),
+        };
+        let Some((_, sp)) = self.sprites.as_ref() else { return };
+        self.pick = Some(self.animator.update(dt, &show, sp));
     }
 
     fn senses(&self, input: &Input, user: User) -> Senses {
@@ -701,9 +751,9 @@ impl Cat {
 
     /// Should clicks on her body go to her (instead of through to the window below)?
     pub fn clickable(&self, input: &Input) -> bool {
-        // While working, she never catches a click; resting the pointer on her makes her
+        // While typing, she never catches a click; resting the pointer on her makes her
         // clickable for petting, picking up and starting play.
-        let working = input.keys < 2.0 || input.now - self.last_click < 1.0 && !self.dragging && self.press.is_none();
+        let working = input.keys < 2.0 && !self.dragging && self.press.is_none();
         (self.dragging || self.press.is_some() || self.inviting || self.playing() || (self.cursor_still > 0.25 || self.stroke > 0.1)) && !working
     }
 
@@ -711,6 +761,17 @@ impl Cat {
     pub fn render(&mut self) -> Option<(&Image, (i32, i32))> {
         if self.fade <= 0.0 {
             return None;
+        }
+        if self.settings.pixel {
+            if let (Some((_, sp)), Some(pick)) = (self.sprites.as_ref(), self.pick) {
+                let zoom = self.sprite_zoom();
+                let left = self.body.dir < 0.0;
+                let (w, h, foot) = crate::sprites::compose(sp.frame(pick.clip, pick.frame), zoom, left, pick.turn, &mut self.img.px);
+                self.img.w = w;
+                self.img.h = h;
+                self.img_at = (self.body.pos.x.round() as i32 - foot.0, self.body.pos.y.round() as i32 - foot.1);
+                return Some((&self.img, self.img_at));
+            }
         }
         let coat = &COATS[self.settings.coat % COATS.len()];
         let mut scene = model::build(&self.pose, &self.sk, &self.an, coat, &self.pl, self.settings.seed as u32);
@@ -736,16 +797,26 @@ impl Cat {
         if self.fade <= 0.0 {
             return 2.0;
         }
-        let q = self.settings.quality;
-        let top = [30.0, 50.0, 60.0][q.min(2) as usize];
-        if self.fade < 1.0 || self.lively > 0.5 || self.dragging || !self.body.on_ground() {
-            top
-        } else if self.body.busy_moving() {
-            top * 0.8
+        // Pixel art changes its picture about ten times a second; only moving across the screen
+        // needs more.
+        if self.settings.pixel {
+            return if self.fade < 1.0 || self.dragging || !self.body.on_ground() || self.body.busy_moving() {
+                30.0
+            } else if self.asleep {
+                6.0
+            } else {
+                12.0
+            };
+        }
+        // Rates that divide 60 Hz: anything else (40, 24) shows each picture for an uneven
+        // number of refreshes, and the motion looks mechanical.
+        let q = self.settings.quality.min(2) as usize;
+        if self.fade < 1.0 || self.lively > 0.5 || self.dragging || !self.body.on_ground() || self.body.busy_moving() {
+            [30.0, 60.0, 60.0][q]
         } else if self.asleep {
-            [8.0, 12.0, 15.0][q.min(2) as usize]
+            [10.0, 15.0, 15.0][q]
         } else {
-            [15.0, 24.0, 30.0][q.min(2) as usize]
+            [15.0, 30.0, 30.0][q]
         }
     }
 

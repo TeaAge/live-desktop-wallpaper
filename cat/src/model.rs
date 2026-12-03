@@ -5,7 +5,7 @@
 
 use crate::coat::{Coat, Region};
 use crate::math::*;
-use crate::raster::{Decal, HeadFrame, Layer, Prim, Scene, Shadow, Stroke};
+use crate::raster::{Decal, HeadFrame, Layer, Prim, Scene, Shadow, Stroke, Style};
 use crate::rig::{is_front, Anatomy, Pose, Skeleton, TAIL_N};
 
 /// Where and how the cat is drawn.
@@ -391,7 +391,7 @@ pub fn build(pose: &Pose, sk: &Skeleton, an: &Anatomy, coat: &Coat, pl: &Placeme
         shadows.push(Shadow { center: v2(cx, gy), half: v2(half_x * (1.0 + height * 0.01), 1.6 * s + height * 0.02 * s), alpha: 0.3 * fade });
     }
 
-    Scene { layers, shadows, head: Some(head_frame), coat: *coat, seed, light: v3(-0.35, 0.8, 0.55).norm(), puff: pose.puff, scale: s }
+    Scene { style: Style::Fur, layers, shadows, head: Some(head_frame), coat: *coat, seed, light: v3(-0.35, 0.8, 0.55).norm(), puff: pose.puff, scale: s }
 }
 
 /// Bounding box (min, max) of everything in the scene, in pixels.

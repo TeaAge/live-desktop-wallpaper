@@ -5,8 +5,9 @@ hinter die Desktop-Symbole, auf jedem Monitor:
 
 - **Simulationen**: die Windmühle aus der IMO 2011 (Aufgabe 2), Spiel des Lebens,
   Vogelschwarm, Reaktion und Diffusion, Doppelpendel, Lorenz-Attraktor, Fourier-Epizykel,
-  Sonnensystem in Echtzeit, Mandelbrot-Zoom, Himmel nach Tageszeit, Polarlicht, Plasma und ein
-  Klangspektrum, das auf den Ton des PCs reagiert.
+  Sonnensystem in Echtzeit, Mandelbrot-Zoom, Himmel nach Tageszeit, Polarlicht, Plasma, ein
+  Klangspektrum, das auf den Ton des PCs reagiert, und das Katzenhaus mit Pixel-Katzen
+  (siehe [docs/KATZE.md](docs/KATZE.md)).
 - **Shader**: eigene HLSL-Dateien und Shadertoy-GLSL (`mainImage`, `iTime`, `iMouse`, Ton
   als `iChannel0`).
 - **Videos**: eigener Decoder für H.264 und HEVC direkt auf der Grafikkarte (ohne

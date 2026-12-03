@@ -331,8 +331,40 @@ pub struct Shadow {
 }
 
 /// Everything needed to draw one frame of the cat.
+/// How the shapes are painted. The geometry (skeleton, pose, proportions) is the same for all:
+/// a style only changes the colouring, so every animation and every future animal works in
+/// every style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Style {
+    /// Soft fur with tufts, coat pattern, light and sheen.
+    #[default]
+    Fur,
+    /// A dark shadow cat, only the eyes show.
+    Silhouette,
+    /// Ink line art on paper; the coat pattern as ink strokes.
+    Ink,
+    /// Vector illustration: the coat in two tones and a dark outline.
+    Flat,
+    /// One soft pastel colour, round shading, a warm outline.
+    Pastel,
+    /// Low poly: light and shade in flat facets.
+    Facets,
+    /// Paper cut-out: flat tones, slightly torn edges, a shadow on what lies behind.
+    Paper,
+    /// Watercolour: light washes, pigment gathering at the edges, paper grain.
+    Wash,
+    /// Pixel art: drawn small with hard edges, every pixel one of the coat's colours in three
+    /// steps of light, the eyes one bright pixel each. Enlarge without smoothing.
+    Pixel,
+}
+
+impl Style {
+    pub const ALL: [Style; 9] = [Style::Fur, Style::Silhouette, Style::Ink, Style::Flat, Style::Pastel, Style::Facets, Style::Paper, Style::Wash, Style::Pixel];
+}
+
 #[derive(Clone, Debug)]
 pub struct Scene {
+    pub style: Style,
     pub layers: Vec<Layer>,
     pub shadows: Vec<Shadow>,
     pub head: Option<HeadFrame>,
@@ -390,8 +422,10 @@ impl Raster {
         if !self.fur.as_ref().is_some_and(|f| f.coat == scene.coat && f.seed == scene.seed) {
             self.fur = Some(FurTable::new(&scene.coat, scene.seed));
         }
-        for s in &scene.shadows {
-            self.shadow(s, w, h);
+        if scene.style != Style::Pixel {
+            for s in &scene.shadows {
+                self.shadow(s, w, h);
+            }
         }
         let mut order: Vec<usize> = (0..scene.layers.len()).collect();
         order.sort_by(|&a, &b| scene.layers[a].depth.total_cmp(&scene.layers[b].depth));
@@ -482,8 +516,11 @@ impl Raster {
         }
         self.prep = prep;
         self.fur = Some(fur);
-        for s in &layer.strokes {
-            self.stroke(s, w, h);
+        // Whiskers and the like are finer than a pixel of pixel art.
+        if scene.style != Style::Pixel {
+            for s in &layer.strokes {
+                self.stroke(s, w, h);
+            }
         }
     }
 
@@ -548,18 +585,42 @@ impl Raster {
         let Some(best) = best else { return };
         let acc = &mut self.acc[y * w + x];
         let gn = g.norm();
-        // Fur tufts at the outline: the edge is pushed outwards by soft noise along the body.
+        let style = scene.style;
         let cm = 1.0 / scene.scale.max(0.5);
-        let fuzz = layer.fuzz * (1.0 + scene.puff * 1.5);
-        let tuft = if d > -fuzz * 2.0 - 2.0 { 0.5 + 0.5 * fur.tuft(along * cm * 6.4 + vv * 8.0) } else { 0.5 };
-        let df = d - fuzz * tuft;
-        // Fur edges are a little soft.
-        let soft = 1.0 + 0.25 * scene.scale.min(6.0);
-        let cover = clamp01(0.5 - df / soft) * fade;
+        let df = match style {
+            Style::Fur => {
+                // Fur tufts at the outline: the edge is pushed outwards by soft noise along the body.
+                let fuzz = layer.fuzz * (1.0 + scene.puff * 1.5);
+                let tuft = if d > -fuzz * 2.0 - 2.0 { 0.5 + 0.5 * fur.tuft(along * cm * 6.4 + vv * 8.0) } else { 0.5 };
+                d - fuzz * tuft
+            }
+            // Torn paper and bleeding paint: a slow wobble along the edge.
+            Style::Paper => d - 1.1 * fur.noise(p.x * 0.3, p.y * 0.3),
+            Style::Wash => d - 1.8 * fur.noise(p.x * 0.1, p.y * 0.1),
+            _ => d,
+        };
+        // Fur edges are a little soft; drawn styles are crisp.
+        let soft = match style {
+            Style::Fur => 1.0 + 0.25 * scene.scale.min(6.0),
+            Style::Wash => 2.2,
+            _ => 1.0,
+        };
+        let cover = if style == Style::Pixel {
+            // Hard edges: a pixel is in or out.
+            if df <= 0.0 && fade > 0.5 { 1.0 } else { 0.0 }
+        } else {
+            clamp01(0.5 - df / soft) * fade
+        };
         // Shadow cast on the layers behind, outside this layer's outline.
-        if layer.shadow > 0.0 && d > -1.0 && acc[3] > 0.0 {
+        let cast = match style {
+            Style::Fur => 1.0,
+            Style::Paper => 2.4,
+            Style::Flat | Style::Facets => 0.4,
+            _ => 0.0,
+        };
+        if cast > 0.0 && layer.shadow > 0.0 && d > -1.0 && acc[3] > 0.0 {
             let reach = 2.5 + r * 0.25;
-            let sh = layer.shadow * (1.0 - smoothstep(-1.0, reach, d)) * fade;
+            let sh = (layer.shadow * cast).min(1.0) * (1.0 - smoothstep(-1.0, reach, d)) * fade;
             let f = 1.0 - sh * 0.55;
             acc[0] *= f;
             acc[1] *= f;
@@ -579,7 +640,8 @@ impl Raster {
             _ => V3::default(),
         };
         let spot = Spot { region: best.region, u, v: vv, head: head_pt, px: p };
-        let mut c = fur.color(&spot);
+        let pattern = fur.color(&spot);
+        let mut c = pattern;
         // Volume: the deeper inside, the more the normal faces the viewer.
         let depth = clamp01(-d / r.max(1.0));
         let nz = (1.0 - (1.0 - depth) * (1.0 - depth)).sqrt();
@@ -599,12 +661,148 @@ impl Raster {
         // A darker rim keeps the outline readable on any background.
         let rim = 1.0 - 0.28 * smoothstep(-2.2, 0.3, d);
         let lit = (amb + diffuse * 0.5) * grain * rim * layer.shade;
-        for v in c.iter_mut() {
-            *v = *v * lit + spec;
+        // Width of drawn outlines in pixels, growing a little with her size.
+        let line = (0.9 + 0.12 * scene.scale).clamp(1.0, 2.6);
+        let edge = clamp01((d + line) / 1.0); // 1 on the outline, 0 inside
+        let lum = |c: &Rgb| c[0] * 0.3 + c[1] * 0.55 + c[2] * 0.15;
+        let base_l = lum(&scene.coat.base).max(0.05);
+        match style {
+            Style::Fur => {
+                for v in c.iter_mut() {
+                    *v = *v * lit + spec;
+                }
+            }
+            Style::Silhouette => {
+                // Near black with a faint cool rim towards the light.
+                let rim_light = smoothstep(-3.0, 0.0, d) * clamp01(gn.dot(v2(l.x, -l.y)) * 0.8 + 0.2);
+                c = [0.07 + 0.10 * rim_light, 0.065 + 0.11 * rim_light, 0.09 + 0.16 * rim_light];
+            }
+            Style::Ink => {
+                let paper = [0.965, 0.945, 0.9];
+                let ink = [0.11, 0.1, 0.12];
+                c = paper;
+                // Darker parts of the coat (stripes, patches) become ink strokes.
+                let mark = clamp01((base_l - lum(&pattern)) / base_l * 2.2);
+                over(&mut c, ink, smoothstep(0.35, 0.6, mark) * 0.85);
+                over(&mut c, ink, edge);
+            }
+            Style::Flat => {
+                // Three colours of the coat, chosen hard, and one step of shade.
+                let pl = lum(&pattern);
+                let mut f = if pl < base_l * 0.72 {
+                    scene.coat.mark
+                } else if pl > base_l * 1.3 {
+                    scene.coat.white
+                } else {
+                    scene.coat.base
+                };
+                let tone = if diffuse > 0.3 { 1.0 } else { 0.84 };
+                for v in f.iter_mut() {
+                    *v *= tone * layer.shade.max(0.88);
+                }
+                c = f;
+                let outline = [scene.coat.mark[0] * 0.45, scene.coat.mark[1] * 0.45, scene.coat.mark[2] * 0.5];
+                let thick = clamp01((d + line * 1.4) / 1.0);
+                over(&mut c, outline, thick);
+            }
+            Style::Pastel => {
+                let peach = [0.99, 0.82, 0.69];
+                let cream = [1.0, 0.95, 0.88];
+                // Lighter towards the middle of each part, warmer towards the edges.
+                let mid = smoothstep(0.0, 0.8, depth);
+                c = [peach[0] + (cream[0] - peach[0]) * mid * 0.6, peach[1] + (cream[1] - peach[1]) * mid * 0.6, peach[2] + (cream[2] - peach[2]) * mid * 0.6];
+                let k = 0.86 + 0.14 * diffuse;
+                for v in c.iter_mut() {
+                    *v *= k * layer.shade.max(0.85);
+                }
+                over(&mut c, [0.72, 0.45, 0.4], edge);
+            }
+            Style::Facets => {
+                // Normals snapped to a few directions: flat facets of light.
+                let ang = gn.y.atan2(gn.x);
+                let step = std::f32::consts::PI / 3.0;
+                let qa = (ang / step).round() * step;
+                let qd = (depth * 2.0).floor() / 2.0 + 0.2;
+                let qz = (1.0 - (1.0 - qd.min(1.0)) * (1.0 - qd.min(1.0))).sqrt();
+                let qs = (1.0 - qz * qz).sqrt();
+                let qn = v3(qa.cos() * qs, -qa.sin() * qs, qz);
+                let li = 0.42 + 0.8 * qn.dot(l).max(0.0);
+                let mut f = scene.coat.base;
+                let mark = clamp01((base_l - lum(&pattern)) / base_l * 2.0);
+                for (i, v) in f.iter_mut().enumerate() {
+                    *v = (*v + (scene.coat.mark[i] - *v) * if mark > 0.45 { 0.7 } else { 0.0 }) * li * layer.shade;
+                }
+                c = f;
+            }
+            Style::Paper => {
+                let tint = match best.region {
+                    Region::Head | Region::Ear => 1.06,
+                    Region::FrontLeg | Region::HindLeg => 0.94,
+                    Region::Tail => 0.97,
+                    Region::Body => 1.0,
+                };
+                let mark = clamp01((base_l - lum(&pattern)) / base_l * 2.0);
+                let mut f = scene.coat.base;
+                for (i, v) in f.iter_mut().enumerate() {
+                    *v = (*v + (scene.coat.mark[i] - *v) * if mark > 0.5 { 0.85 } else { 0.0 }) * tint * layer.shade.max(0.9);
+                }
+                // Paper fibres.
+                let grain = 1.0 + 0.04 * fur.noise(p.x * 1.7, p.y * 1.7);
+                for v in f.iter_mut() {
+                    *v *= grain;
+                }
+                c = f;
+            }
+            Style::Pixel => {
+                // The nearest of the coat's own colours, no mixtures.
+                let coat = &scene.coat;
+                let palette = [coat.base, coat.mark, coat.third, coat.white, coat.pink];
+                let dist = |a: &Rgb, b: &Rgb| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+                let mut f = palette[0];
+                for q in &palette[1..] {
+                    if dist(q, &pattern) < dist(&f, &pattern) {
+                        f = *q;
+                    }
+                }
+                // Three steps of light: lit top, plain, shade below; the far side a step darker.
+                let mut k: f32 = if diffuse > 0.72 && depth < 0.75 { 1.14 } else if diffuse < 0.22 { 0.8 } else { 1.0 };
+                if layer.shade < 0.95 {
+                    k *= 0.8;
+                }
+                for v in f.iter_mut() {
+                    *v = (*v * k).min(1.0);
+                }
+                c = f;
+            }
+            Style::Wash => {
+                // A thin wash of the coat colour on paper, darker where pigment pools.
+                let paper = [0.97, 0.95, 0.91];
+                let wash = 0.78 + 0.18 * fur.noise(p.x * 0.08 + 7.0, p.y * 0.08);
+                let mut f = [0.0; 3];
+                for i in 0..3 {
+                    f[i] = paper[i] + (pattern[i] - paper[i]) * wash;
+                }
+                let pool = smoothstep(-5.0, -0.5, df) * 0.45;
+                for v in f.iter_mut() {
+                    *v *= (1.0 - pool) * (0.9 + 0.1 * diffuse) * (1.0 + 0.05 * fur.noise(p.x * 2.1, p.y * 2.1));
+                }
+                c = f;
+            }
         }
         if matches!(best.region, Region::Head | Region::Ear) {
-            for dec in &layer.decals {
-                decal(dec, p, &mut c);
+            if style == Style::Pixel {
+                // At this size an eye is one pixel: the one nearest its centre, in the iris colour.
+                for dec in &layer.decals {
+                    if let Decal::Eye { center, half, open, iris, alpha, .. } = *dec {
+                        if open > 0.35 && alpha > 0.5 && (p - center).len() <= (half.x * 0.6).max(0.72) {
+                            c = [(iris[0] * 1.2).min(1.0), (iris[1] * 1.2).min(1.0), (iris[2] * 1.2).min(1.0)];
+                        }
+                    }
+                }
+            } else {
+                for dec in &layer.decals {
+                    decal(dec, p, &mut c);
+                }
             }
         }
         let a = cover;
@@ -773,7 +971,7 @@ mod tests {
     fn a_ball_renders_with_soft_edges() {
         let mut layer = Layer::new(0.0, 2.0);
         layer.prims.push(Prim::ball(v2(20.0, 20.0), 10.0, Region::Body, 10.0));
-        let scene = Scene { layers: vec![layer], shadows: vec![], head: None, coat: COATS[0], seed: 1, light: v3(-0.3, 0.75, 0.6).norm(), puff: 0.0, scale: 3.0 };
+        let scene = Scene { style: Style::Fur, layers: vec![layer], shadows: vec![], head: None, coat: COATS[0], seed: 1, light: v3(-0.3, 0.75, 0.6).norm(), puff: 0.0, scale: 3.0 };
         let mut img = Image::default();
         Raster::default().render(&scene, &mut img, 40, 40);
         assert_eq!(img.alpha(20, 20), 255);

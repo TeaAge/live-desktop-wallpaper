@@ -418,6 +418,11 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
     }
 }
 
+/// Seconds until the next visit: 25 to 70 minutes.
+fn visit_pause() -> u64 {
+    1500 + (unix_now() * 1000.0) as u64 % 2700
+}
+
 fn cat_settings(c: &Config) -> Settings {
     Settings {
         size: c.size,
@@ -427,6 +432,7 @@ fn cat_settings(c: &Config) -> Settings {
         sounds: c.sounds,
         play_sounds: c.play_sounds,
         quality: c.quality,
+        pixel: c.pixel,
     }
 }
 
@@ -490,6 +496,14 @@ struct Audio {
     checked: Instant,
 }
 
+/// Another cat that drops by for a while: her own simulation and window, a different pack cat.
+/// Shy: clicks go through her.
+struct Visitor {
+    cat: Cat,
+    sprite: Sprite,
+    leave_at: Instant,
+}
+
 struct App {
     ctrl: HWND,
     cfg: Config,
@@ -535,6 +549,8 @@ struct App {
     bubble_anchor: (i32, i32),
     bubble_time: Option<(Instant, f32)>,
     looking: bool,
+    visitor: Option<Visitor>,
+    next_visit: Instant,
 }
 
 pub fn run() {
@@ -702,6 +718,9 @@ impl App {
             bubble_anchor: (0, 0),
             bubble_time: None,
             looking: false,
+            visitor: None,
+            // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
+            next_visit: Instant::now() + if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() { Duration::from_secs(5) } else { Duration::from_secs(visit_pause()) },
         };
         app.apply_hotkey();
         app.apply_sound();
@@ -715,7 +734,7 @@ impl App {
             if self.quit {
                 break;
             }
-            let fps = self.cat.fps().clamp(1.0, 60.0);
+            let fps = self.cat.fps().max(self.visitor.as_ref().map_or(0.0, |v| v.cat.fps())).clamp(1.0, 60.0);
             let due = self.last_frame + Duration::from_secs_f32(1.0 / fps);
             let now = Instant::now();
             if now < due {
@@ -879,10 +898,14 @@ impl App {
         if due {
             let desk = self.watch.sense(self.input.now);
             self.cat.set_desk(&desk);
+            if let Some(v) = self.visitor.as_mut() {
+                v.cat.set_desk(&desk);
+            }
             self.last_sense = Instant::now();
             self.desk_dirty = false;
         }
         self.cat.update(dt, &self.input);
+        self.visits(dt, visible);
         if self.ki.active() {
             let fx = self.ki.tick(&self.cat, &self.input, &self.watch, self.sprite.rect());
             self.apply_ki(fx);
@@ -895,6 +918,57 @@ impl App {
         if self.last_tip.elapsed() > Duration::from_secs(2) {
             self.last_tip = Instant::now();
             self.update_tray();
+        }
+    }
+
+    /// Now and then another cat comes by for a few minutes and then fades away again.
+    fn visits(&mut self, dt: f32, visible: bool) {
+        let now = Instant::now();
+        if self.visitor.is_none() {
+            if !self.cfg.visitors || !visible || self.cat.hidden || now < self.next_visit {
+                return;
+            }
+            let mut st = cat_settings(&self.cfg);
+            let seed = (unix_now() * 1000.0) as u64 ^ 0x5EED;
+            // Another of the pack's cats than hers.
+            let own = windmill_cat::sprites::tint_for(st.coat).cat;
+            let others: Vec<usize> = (0..9).filter(|&c| windmill_cat::sprites::tint_for(c).cat != own).collect();
+            st.coat = others[(seed % others.len() as u64) as usize];
+            st.seed = seed;
+            st.sounds = false;
+            let desk = self.watch.sense(self.input.now);
+            let coat = st.coat;
+            let cat = Cat::new(st, &desk, None, unix_now());
+            match Sprite::new(&self.toy_class, -2) {
+                Ok(sprite) => {
+                    sprite.exclude_from_capture(self.cfg.hide_from_capture);
+                    let stay = 360 + seed % 540;
+                    log(&format!("Besuch kommt (Fell {coat}, bleibt {} min)", stay / 60));
+                    self.visitor = Some(Visitor { cat, sprite, leave_at: now + Duration::from_secs(stay) });
+                }
+                Err(e) => {
+                    log(&format!("Besuchsfenster: {e}"));
+                    self.next_visit = now + Duration::from_secs(visit_pause());
+                }
+            }
+            return;
+        }
+        let input = self.input;
+        let Some(v) = self.visitor.as_mut() else { return };
+        if now >= v.leave_at && !v.cat.hidden {
+            v.cat.event(Event::Hide, &input);
+        }
+        v.cat.update(dt, &input);
+        let op = v.cat.opacity();
+        match v.cat.render() {
+            Some((img, at)) => v.sprite.show(img, at, op),
+            None => v.sprite.hide(),
+        }
+        v.sprite.set_clickable(false);
+        if v.cat.hidden && op <= 0.0 {
+            log("Besuch ist gegangen");
+            self.visitor = None;
+            self.next_visit = now + Duration::from_secs(visit_pause());
         }
     }
 
