@@ -68,10 +68,54 @@ fn latest() -> Result<UpdateInfo, String> {
     Ok(UpdateInfo { version, url, sha256: find_sha256(&notes) })
 }
 
-/// `1.10.0` > `1.9.3`.
+/// Whether version `a` is newer than `b`, compared the SemVer way: `1.10.0` > `1.9.3`, and
+/// a release beats its own preview (`1.2.0` > `1.2.0-preview.6`), previews compare their
+/// dot-separated identifiers (numbers numerically: `preview.10` > `preview.6`).
 pub fn newer(a: &str, b: &str) -> bool {
-    let parse = |v: &str| v.split(['.', '-']).take(3).map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    parse(a) > parse(b)
+    version_cmp(a, b) == std::cmp::Ordering::Greater
+}
+
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    // Split into numeric core and prerelease; build metadata (`+...`) is ignored.
+    fn split(v: &str) -> ([u64; 3], Option<&str>) {
+        let v = v.trim().trim_start_matches(['v', 'V']);
+        let v = v.split('+').next().unwrap_or("");
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (v, None),
+        };
+        let mut nums = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        let core = [nums.next().unwrap_or(0), nums.next().unwrap_or(0), nums.next().unwrap_or(0)];
+        (core, pre.filter(|p| !p.is_empty()))
+    }
+    let ((ca, pa), (cb, pb)) = (split(a), split(b));
+    ca.cmp(&cb).then_with(|| match (pa, pb) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater, // a release is newer than its preview
+        (Some(_), None) => Ordering::Less,
+        (Some(pa), Some(pb)) => {
+            let (mut ia, mut ib) = (pa.split('.'), pb.split('.'));
+            loop {
+                match (ia.next(), ib.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less, // fewer fields = lower
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(x), Some(y)) => {
+                        let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                            (Ok(x), Ok(y)) => x.cmp(&y),
+                            (Ok(_), Err(_)) => Ordering::Less, // numbers sort before words
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => x.cmp(y),
+                        };
+                        if ord != Ordering::Equal {
+                            return ord;
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 /// The SHA-256 the release notes name (a 64-digit hex word after "SHA-256").
@@ -259,6 +303,21 @@ mod tests {
         let (host, path) = split_url(&info.url).unwrap();
         let data = http_get(&host, &path).expect("download");
         assert_eq!(Some(hex(&sha256(&data))), info.sha256);
+    }
+
+    #[test]
+    fn semver_comparison_with_previews() {
+        assert!(newer("1.2.0", "1.2.0-preview.6"));
+        assert!(!newer("1.2.0-preview.6", "1.2.0"));
+        assert!(newer("1.2.0-preview.10", "1.2.0-preview.6"));
+        assert!(!newer("1.2.0-preview.6", "1.2.0-preview.10"));
+        assert!(!newer("1.2.0-preview.6", "1.2.0-preview.6"));
+        assert!(newer("1.2.1-preview.1", "1.2.0"));
+        assert!(newer("1.3.0", "1.2.9-preview.3"));
+        assert!(newer("v1.2.0", "1.2.0-preview.6"));
+        assert!(!newer("1.2.0+build5", "1.2.0"));
+        assert!(newer("1.2.0-preview.2", "1.2.0-preview"));
+        assert!(newer("1.2.0-rc.1", "1.2.0-preview.9"));
     }
 
     #[test]
