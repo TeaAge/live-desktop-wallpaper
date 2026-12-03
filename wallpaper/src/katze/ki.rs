@@ -451,6 +451,9 @@ impl Ki {
             key: None,
         };
         k.load();
+        let cfg = k.cfg.clone();
+        k.cfg.ai_local_url = String::from("http://127.0.0.1:11434");
+        k.configure(&cfg);
         k
     }
 
@@ -497,6 +500,24 @@ impl Ki {
     }
 
     pub fn configure(&mut self, cfg: &Config) {
+        // Another model or address: choose again.
+        if cfg.ai_local_url != self.cfg.ai_local_url || cfg.ai_local_model != self.cfg.ai_local_model {
+            self.models[0] = None;
+        }
+        if cfg.ai_local_url != self.cfg.ai_local_url || cfg.ai_vision_model != self.cfg.ai_vision_model {
+            self.models[1] = None;
+        }
+        if cfg.ai_cloud_model != self.cfg.ai_cloud_model {
+            self.models[2] = None;
+        }
+        let local = is_local(&cfg.ai_local_url);
+        for i in 0..2 {
+            if !local {
+                self.status[i] = tr("ki_lokal_adresse muss auf diesem PC sein (localhost)", "ki_lokal_adresse must be on this PC (localhost)").into();
+            } else if !is_local(&self.cfg.ai_local_url) {
+                self.status[i].clear();
+            }
+        }
         self.cfg = cfg.clone();
         if !cfg.ai_local {
             self.mood_word = None;
