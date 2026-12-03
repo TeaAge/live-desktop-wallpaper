@@ -124,7 +124,9 @@ fn manifest() -> String {
 
 fn version() -> [u16; 3] {
     let v = std::env::var("CARGO_PKG_VERSION").unwrap();
-    let mut parts = v.split(['.', '-']).map(|p| p.parse().unwrap_or(0));
+    // Purely numeric Windows file version: drop a prerelease/build suffix (`1.2.0-preview.7`).
+    let core = v.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.').map(|p| p.parse().unwrap_or(0));
     [parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0)]
 }
 

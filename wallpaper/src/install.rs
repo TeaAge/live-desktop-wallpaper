@@ -132,17 +132,20 @@ pub fn install() -> Result<PathBuf, String> {
         let up_to_date = std::fs::read(&target).is_ok_and(|t| t == mine);
         if !up_to_date {
             std::fs::create_dir_all(install_dir()).map_err(|e| format!("{}: {e}", install_dir().display()))?;
-            if std::fs::write(&target, &mine).is_err() {
-                // Probably locked because the old version is running (the wallpaper, or the
-                // desktop cat, who comes back right after).
-                stop_wallpaper();
-                let cat = crate::katze::running() != 0;
-                crate::katze::stop();
-                std::fs::write(&target, &mine).map_err(|e| format!("{}: {e}", target.display()))?;
-                if cat {
-                    let _ = crate::katze::start(&target);
-                }
+            // Write the complete new exe next to the old one first: if that fails (disk full),
+            // the installed version is untouched.
+            let staged = sibling(&target, "new");
+            stage_file(&staged, &mine)?;
+            // Stop the old version (the wallpaper, and the desktop cat, who comes back right
+            // after), then swap the files.
+            stop_wallpaper();
+            let cat = crate::katze::running() != 0;
+            crate::katze::stop();
+            let swapped = swap_in(&staged, &target);
+            if cat {
+                let _ = crate::katze::start(&target);
             }
+            swapped?;
         }
     }
     if let Some(lnk) = shortcut_path() {
@@ -150,6 +153,54 @@ pub fn install() -> Result<PathBuf, String> {
     }
     register_uninstall(&target);
     Ok(target)
+}
+
+/// `Windmuehle.exe` -> `Windmuehle.exe.<ext>` in the same folder.
+fn sibling(path: &Path, ext: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".");
+    name.push(ext);
+    PathBuf::from(name)
+}
+
+/// Write `data` to `path` completely and check the size; on any failure the partial file is
+/// removed again.
+fn stage_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    let result = std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display())).and_then(|()| {
+        match std::fs::metadata(path) {
+            Ok(m) if m.len() == data.len() as u64 => Ok(()),
+            Ok(m) => Err(format!("{}: {} of {} bytes written", path.display(), m.len(), data.len())),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// Replace `target` by `staged`: the old file is renamed to `.old`, the new one renamed into
+/// place; if that fails the old file is renamed back. (A running exe can be renamed on Windows,
+/// but not overwritten.)
+fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
+    let old = sibling(target, "old");
+    let fail = |e: std::io::Error| {
+        let _ = std::fs::remove_file(staged);
+        format!("{}: {e}", target.display())
+    };
+    let had_old = target.exists();
+    if had_old {
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(target, &old).map_err(fail)?;
+    }
+    if let Err(e) = std::fs::rename(staged, target) {
+        if had_old {
+            let _ = std::fs::rename(&old, target);
+        }
+        return Err(fail(e));
+    }
+    let _ = std::fs::remove_file(&old); // fails while the old exe still runs; next install retries
+    Ok(())
 }
 
 /// Remove everything [`install`], the wallpaper and the cat created: stops both, deletes the

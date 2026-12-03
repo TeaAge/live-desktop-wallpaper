@@ -43,11 +43,14 @@ if (-not $msvc) {
 $built = Join-Path $env:CARGO_TARGET_DIR 'release\windmill-wallpaper.exe'
 $dist = Join-Path $root 'dist'
 $target = Join-Path $dist 'windmill-wallpaper.exe'
+$targetRelease = Join-Path $dist 'Windmuehle.exe'
 
-# Windows locks a running exe: stop wallpapers started from the build output or from dist.
+# Windows locks a running exe: stop wallpapers started from the build output or from either
+# copy in dist (the copy named like the release download has another process name).
 function Stop-Wallpaper {
-    $running = Get-Process windmill-wallpaper -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $built -or $_.Path -eq $target }
+    $paths = @($built, $target, $targetRelease)
+    $running = @(Get-Process windmill-wallpaper, Windmuehle -ErrorAction SilentlyContinue |
+        Where-Object { $paths -contains $_.Path })
     if ($running) {
         Write-Host "Stopping the running wallpaper..."
         Start-Process $running[0].Path -ArgumentList '--beenden' -Wait
@@ -65,7 +68,7 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 Stop-Wallpaper
 Copy-Item $built $target -Force
 # The same exe under the name users download from the release page.
-Copy-Item $built (Join-Path $dist 'Windmuehle.exe') -Force
+Copy-Item $built $targetRelease -Force
 Write-Host "Built: $target ($([math]::Round((Get-Item $target).Length / 1KB)) KB) and dist\Windmuehle.exe"
 
 if ($Start) {
