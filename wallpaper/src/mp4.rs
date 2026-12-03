@@ -70,11 +70,6 @@ fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(data).into_iter().find(|(k, _)| k == kind).map(|(_, c)| c)
 }
 
-/// Whether `path` is an MP4 whose first video track is HEVC (`hvc1`/`hev1`).
-pub fn is_hevc(path: &Path) -> bool {
-    matches!(VideoTrack::open(path), Ok(Some(t)) if t.codec == Codec::Hevc)
-}
-
 impl VideoTrack {
     /// `Ok(None)` if the file is no MP4 with an H.264 or HEVC video track.
     pub fn open(path: &Path) -> Result<Option<Self>, String> {
