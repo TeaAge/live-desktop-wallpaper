@@ -172,9 +172,55 @@ impl House {
         (in_wall || in_roof) && !self.in_door(x, y)
     }
 
-    /// The area of the front and roof, for clipping.
-    fn bounds(&self, x: i32, y: i32) -> bool {
-        x >= self.x - 4 && x < self.x + self.w + 4 && y >= self.y - self.h - 12 && y < self.y
+    /// Where a cat stops beside the house before going in: her nose just short of the wall.
+    fn approach(&self, from_left: bool, reach: Reach) -> f32 {
+        (if from_left { self.x - 1 - reach.front } else { self.x + self.w + reach.front }) as f32
+    }
+
+    /// How far she walks in: until her tail has passed the door, so the front hides all of her.
+    fn inside(&self, toward_left: bool, reach: Reach) -> f32 {
+        let (dx, _, dw, _) = self.door();
+        (if toward_left { dx - 1 - reach.back } else { dx + dw + reach.back }) as f32
+    }
+
+    /// How far she walks out sideways: until her tail is clear of the wall.
+    fn exit(&self, toward_left: bool, reach: Reach) -> f32 {
+        (if toward_left { self.x - 1 - reach.back } else { self.x + self.w + reach.back }) as f32
+    }
+
+    /// For a cat behind the front: is this pixel of her visible? Through the door, and on the
+    /// side she comes from or goes to, past the wall. Never below or beside the far wall.
+    fn shows_behind(&self, x: i32, y: i32, left_side: bool) -> bool {
+        self.in_door(x, y) || if left_side { x < self.x } else { x >= self.x + self.w }
+    }
+}
+
+/// How far a walking cat's pixels reach in front of and behind her foot point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reach {
+    front: i32,
+    back: i32,
+}
+
+impl Reach {
+    /// Measured on the walk strips (facing right) of all looks.
+    fn of(looks: &[Sprites]) -> Reach {
+        let n = CELL as i32;
+        let mut r = Reach { front: 0, back: 0 };
+        for sp in looks {
+            for f in 0..sp.len(Clip::Walk) {
+                let px = &sp.frame(Clip::Walk, f).px;
+                for y in 0..n {
+                    for x in 0..n {
+                        if px[((y * n + x) * 4 + 3) as usize] >= 128 {
+                            r.front = r.front.max(x - FOOT.0);
+                            r.back = r.back.max(FOOT.0 - x);
+                        }
+                    }
+                }
+            }
+        }
+        r
     }
 }
 
@@ -192,6 +238,8 @@ struct Room {
     tree_x: i32,
     levels: Vec<Level>,
     lamp_x: i32,
+    /// The walking cats' extent, for going in and out of the houses.
+    reach: Reach,
 }
 
 impl Room {
@@ -205,7 +253,7 @@ impl Room {
         ];
         let tree_x = (w as f32 * 0.8) as i32;
         let levels = vec![Level { x0: tree_x - 4, x1: tree_x + 22, y: floor - 24 }, Level { x0: tree_x - 22, x1: tree_x + 4, y: floor - 58 }];
-        Room { w, h, floor, houses, tree_x, levels, lamp_x: (w as f32 * 0.93) as i32 }
+        Room { w, h, floor, houses, tree_x, levels, lamp_x: (w as f32 * 0.93) as i32, reach: Reach { front: 18, back: 18 } }
     }
 
     fn floor_band(&self) -> (f32, f32) {
@@ -578,7 +626,8 @@ impl CatHouse {
             return;
         }
         self.zoom = zoom;
-        let room = Room::new(w, h);
+        let mut room = Room::new(w, h);
+        room.reach = Reach::of(&self.looks);
         self.canvas = Canvas::new(w as usize, h as usize);
         self.bg = None;
         let (y0, y1) = room.floor_band();
@@ -839,7 +888,7 @@ impl CatHouse {
                     let fav = (self.rng.f() < 0.7).then(|| memory.favourite_house(&free)).flatten();
                     let h = fav.unwrap_or_else(|| free[self.rng.below(free.len())]);
                     let c = room.houses[h].center();
-                    St::Walk { tx: c + if px < c { -18.0 } else { 18.0 }, ty: room.houses[h].y as f32, run: false, next: Next::Enter(h) }
+                    St::Walk { tx: room.houses[h].approach(px < c, room.reach), ty: room.houses[h].y as f32, run: false, next: Next::Enter(h) }
                 }
             }
         };
@@ -862,7 +911,7 @@ impl CatHouse {
             let p = &mut pets[i];
             let house = &room.houses[h];
             let c = house.center();
-            p.st = St::Walk { tx: c + if p.x < c { -18.0 } else { 18.0 }, ty: house.y as f32, run: true, next: Next::Enter(h) };
+            p.st = St::Walk { tx: house.approach(p.x < c, room.reach), ty: house.y as f32, run: true, next: Next::Enter(h) };
             p.t = 0.0;
         }
     }
@@ -1051,7 +1100,7 @@ impl CatHouse {
                 }
                 St::Enter(h) => {
                     // Sideways through the door into the dark, until the front hides her.
-                    let goal = room.houses[h].center() + if p.left { -30.0 } else { 30.0 };
+                    let goal = room.houses[h].inside(p.left, room.reach);
                     let (x, reached) = walk_to_edge(p.x, goal, WALK, dt);
                     p.x = x;
                     if reached {
@@ -1072,10 +1121,9 @@ impl CatHouse {
                 }
                 St::Emerge(h) => {
                     // Out through the door, then forward onto the floor.
-                    let c = room.houses[h].center();
                     let speed = if Some(p.look) == departing { RUN } else { WALK };
                     let v = speed * dt;
-                    let edge = c + if p.left { -20.0 } else { 20.0 };
+                    let edge = room.houses[h].exit(p.left, room.reach);
                     if (p.left && p.x > edge) || (!p.left && p.x < edge) {
                         p.x = walk_to_edge(p.x, edge, speed, dt).0;
                     } else {
@@ -1224,10 +1272,7 @@ impl CatHouse {
                 let (clip, fr) = self.frame_of(p);
                 let hs = &room.houses[h];
                 let left_side = if matches!(p.st, St::Enter(_)) { !p.left } else { p.left };
-                let keep = |x: i32, y: i32| {
-                    let approach = if left_side { x < hs.x } else { x >= hs.x + hs.w };
-                    hs.in_door(x, y) || !hs.bounds(x, y) && (approach || y >= hs.y)
-                };
+                let keep = |x: i32, y: i32| hs.shows_behind(x, y, left_side);
                 self.canvas.sprite(&Self::sprites_for(self.guest.as_ref(), &self.looks, p).frame(clip, fr).px, p.x.round() as i32, p.y.round() as i32, p.left, &keep);
             }
         }
@@ -1334,6 +1379,57 @@ impl Scene for CatHouse {
 mod tests {
     use super::*;
 
+    /// Canvas pixels a walking cat covers with her foot point at (x, y).
+    fn walk_pixels(sp: &Sprites, frame: usize, x: i32, y: i32, left: bool) -> Vec<(i32, i32)> {
+        let n = CELL as i32;
+        let px = &sp.frame(Clip::Walk, frame).px;
+        let ox = x - if left { n - 1 - FOOT.0 } else { FOOT.0 };
+        let mut out = Vec::new();
+        for sy in 0..n {
+            for sx in 0..n {
+                if px[((sy * n + sx) * 4 + 3) as usize] >= 128 {
+                    out.push((ox + if left { n - 1 - sx } else { sx }, y - FOOT.1 + sy));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn going_in_and_out_of_a_house_never_cuts_or_pops_a_cat() {
+        let s = CatHouse::new(Area { w: 800, h: 300, scale: 1.0, hwnd: 0 }).unwrap();
+        let room = s.room.as_ref().unwrap();
+        let reach = room.reach;
+        assert!(reach.front > 5 && reach.back > 5, "{reach:?}");
+        let hs = &room.houses[1];
+        let over_wall = |(x, y): (i32, i32)| x >= hs.x && x < hs.x + hs.w && y < hs.y;
+        for sp in &s.looks {
+            for f in 0..sp.len(Clip::Walk) {
+                for from_left in [false, true] {
+                    // Arriving beside the house (in front of it), facing the door: nothing over the
+                    // wall, and everything stays visible once she counts as behind the front.
+                    let x = hs.approach(from_left, reach).round() as i32;
+                    let px = walk_pixels(sp, f, x, hs.y, !from_left);
+                    assert!(!px.iter().any(|&q| over_wall(q)), "approach from_left={from_left} frame {f}");
+                    assert!(px.iter().all(|&(qx, qy)| hs.shows_behind(qx, qy, from_left)), "cut on arrival, frame {f}");
+                    // Deep inside: nothing of her shows any more.
+                    let toward_left = !from_left;
+                    let x = hs.inside(toward_left, reach).round() as i32;
+                    let px = walk_pixels(sp, f, x, hs.y, toward_left);
+                    assert!(!px.iter().any(|&(qx, qy)| hs.shows_behind(qx, qy, from_left)), "still visible inside, frame {f}");
+                    // Coming out: when she stops counting as behind the front, none of her is over it.
+                    let x = hs.exit(toward_left, reach).round() as i32;
+                    let px = walk_pixels(sp, f, x, hs.y, toward_left);
+                    assert!(!px.iter().any(|&q| over_wall(q)), "pops over the wall on exit, frame {f}");
+                }
+            }
+        }
+        // Nothing of a cat behind the front shows below or beside the far wall.
+        assert!(!hs.shows_behind(hs.x + 2, hs.y + 1, false));
+        assert!(!hs.shows_behind(hs.x - 1, hs.y - 5, false));
+        assert!(hs.shows_behind(hs.x + hs.w, hs.y - 5, false));
+    }
+
     #[test]
     fn lighting_is_shared_and_warm_near_the_lamp() {
         let room = Room::new(320, 180);
@@ -1354,8 +1450,8 @@ mod tests {
         let request = Request { ticket: 1, room: 1, intent: Intent::Enter, coat: 7, ..Request::default() };
         let tint = tint_for(request.coat);
         let room = s.room.as_ref().unwrap();
-        let center = room.houses[0].center();
         let floor = room.houses[0].y as f32;
+        let goal_inside = room.houses[0].inside(false, room.reach);
         // Put the pack counterpart out so the resident inherits its outdoor place.
         let want = s.wanted();
         let guest_index = s.pets.iter().position(|p| p.look == tint.cat).unwrap();
@@ -1375,7 +1471,7 @@ mod tests {
         assert_eq!(actual.frame(Clip::Idle, 0).px, expected.frame(Clip::Idle, 0).px);
 
         let pet = &mut s.pets[guest_index];
-        pet.x = center + 29.0;
+        pet.x = goal_inside - 1.0;
         pet.y = floor;
         pet.left = false;
         pet.st = St::Enter(0);
@@ -1434,7 +1530,8 @@ mod tests {
         assert!(s.exchange_guest(Some(Request { ticket: 1, room: 1, coat, intent: Intent::Enter, ..Request::default() }), true));
         assert!(s.resident().unwrap().inside);
         let mut emerged = false;
-        for _ in 0..120 {
+        // The other cat walks all the way in before the arrival walks all the way out.
+        for _ in 0..240 {
             s.step(0.05, false, None, None);
             assert!(s.pets.iter().filter(|p| p.out()).count() <= wanted);
             emerged |= !s.resident().unwrap().inside;
