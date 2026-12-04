@@ -241,8 +241,21 @@ fn push(m: Msg) {
     QUEUE.with(|q| q.borrow_mut().push(m));
 }
 
+pub(crate) fn tab_labels() -> [&'static str; 4] {
+    [tr("Darstellung", "Look"), tr("Ton", "Sound"), tr("Wechsel", "Changing"), "System"]
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        crate::launcher_colors::DRAW_ITEM if lp != 0 => {
+            crate::launcher_colors::draw_combo(&*(lp as *const crate::launcher_colors::DrawItem)) as LRESULT
+        }
+        crate::launcher_colors::MEASURE_ITEM if lp != 0 => {
+            let dc = GetDC(hwnd);
+            let dpi = GetDeviceCaps(dc, LOGPIXELSX).max(96) as u32;
+            ReleaseDC(hwnd, dc);
+            crate::launcher_colors::measure_combo(&mut *(lp as *mut crate::launcher_colors::MeasureItem), dpi) as LRESULT
+        }
         WM_COMMAND => {
             if SUPPRESS_COMMANDS.get() { return 0; }
             // Buttons (and Enter/Esc via IsDialogMessage) send notification code 0.
@@ -769,8 +782,10 @@ impl Launcher {
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn control_ex(&self, ex: u32, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: u32) -> HWND {
+        let style = if class == "COMBOBOX" { style | crate::launcher_colors::OWNER_DRAW_COMBO } else { style };
         let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, self.px(x), self.px(y), self.px(w), self.px(h), self.hwnd, id as HMENU, self.hinst, std::ptr::null_mut());
         SendMessageW(c, WM_SETFONT, self.font as WPARAM, 1);
+        crate::launcher_colors::attach(c, class, style);
         c
     }
 
@@ -883,7 +898,7 @@ impl Launcher {
 
         // Right: tabs.
         self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS | WS_GROUP, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
-        for (i, name) in [tr("Darstellung", "Look"), tr("Ton", "Sound"), tr("Wechsel", "Changing"), "System"].iter().enumerate() {
+        for (i, name) in tab_labels().into_iter().enumerate() {
             let mut text = wide(name);
             let item = TCITEMW { mask: TCIF_TEXT, dwState: 0, dwStateMask: 0, pszText: text.as_mut_ptr(), cchTextMax: 0, iImage: -1, lParam: 0 };
             SendMessageW(self.tab, TCM_INSERTITEMW, i, &item as *const TCITEMW as LPARAM);
@@ -1843,7 +1858,7 @@ fn minutes_short(m: u32) -> String {
 }
 
 /// The text of an edit control.
-fn text(h: HWND) -> String {
+pub(crate) fn text(h: HWND) -> String {
     unsafe {
         let n = GetWindowTextLengthW(h).max(0) as usize;
         let mut buf = vec![0u16; n + 1];

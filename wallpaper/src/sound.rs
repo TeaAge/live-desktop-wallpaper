@@ -29,7 +29,6 @@ const IID_IAUDIO_RENDER_CLIENT: GUID = guid(0xf294acfc, 0x3146, 0x4483, [0xa7, 0
 const IID_IAUDIO_CAPTURE_CLIENT: GUID = guid(0xc8adbd64, 0xe71e, 0x48a0, [0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17]);
 const IID_IAUDIO_SESSION_MANAGER2: GUID = guid(0x77aa99a0, 0x1bd6, 0x484f, [0x8b, 0xc7, 0x2c, 0x65, 0x4c, 0x9a, 0x9b, 0x6f]);
 const IID_IAUDIO_SESSION_CONTROL2: GUID = guid(0xbfb7ff88, 0x7239, 0x4fc9, [0x8f, 0xa2, 0x07, 0xc9, 0x50, 0xbe, 0x9c, 0x6d]);
-const IID_IAUDIO_METER_INFORMATION: GUID = guid(0xc02216f6, 0x8c67, 0x4b5b, [0x9d, 0x00, 0xd0, 0x08, 0xe7, 0x3e, 0x00, 0x64]);
 
 const MF_MT_MAJOR_TYPE: GUID = guid(0x48eba18e, 0xf8c9, 0x4687, [0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f]);
 const MF_MT_SUBTYPE: GUID = guid(0xf7e34c9a, 0x42e8, 0x4714, [0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5]);
@@ -55,10 +54,15 @@ struct WaveFormat {
 
 const OUR_FORMAT: WaveFormat = WaveFormat { tag: 3, channels: 2, rate: RATE, bytes_per_sec: RATE * 8, block_align: 8, bits: 32, extra: 0 };
 
+unsafe fn device_enumerator() -> Result<Com, String> {
+    let mut en = Com::null();
+    check(CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, std::ptr::null_mut(), 0x17, &IID_IMM_DEVICE_ENUMERATOR, &mut en.0), "Audio endpoint enumerator")?;
+    Ok(en)
+}
+
 /// The default render device.
 unsafe fn default_device() -> Result<Com, String> {
-    let mut en = Com::null();
-    check(CoCreateInstance(&CLSID_MM_DEVICE_ENUMERATOR, std::ptr::null_mut(), 0x17, &IID_IMM_DEVICE_ENUMERATOR, &mut en.0), "Audiogeräte")?;
+    let en = device_enumerator()?;
     let mut dev = Com::null();
     check(vcall!(en, 4, fn(u32, u32, *mut *mut c_void) -> i32, 0, 0, &mut dev.0), "Standard-Audiogerät")?;
     Ok(dev)
@@ -484,10 +488,14 @@ unsafe fn decode_thread(path: &Path, stream: &Stream, quit: &AtomicBool) {
 
 // ---- is another program playing something? ----------------------------------------------------
 
-/// Watches the audio sessions of the default output device, on a thread of its own: asking
-/// every session for its level takes 100 ms and more with a browser playing, and on the main
-/// thread that held up two frames a second. It is asked only while something can be heard,
-/// at most every 3 s.
+/// Small hold for applications that briefly stop and restart their audio stream.
+const SESSION_RELEASE_DELAY: Duration = Duration::from_secs(3);
+
+fn session_is_playing(last_active: Option<Instant>, now: Instant) -> bool {
+    last_active.is_some_and(|last| now.saturating_duration_since(last) < SESSION_RELEASE_DELAY)
+}
+
+/// Reports playback activity independently of the audio signal level.
 pub struct SessionWatch {
     playing: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -503,25 +511,20 @@ impl SessionWatch {
             .name("audio-sitzungen".into())
             .spawn(move || unsafe {
                 CoInitializeEx(std::ptr::null_mut(), 0);
-                if let Some(sessions) = Sessions::new() {
-                    // Asking every session costs ~100 ms of CPU with a browser open. First a
-                    // single look at the whole output: in silence that is all it takes.
-                    let meter = default_device().ok().and_then(|dev| activate(&dev, &IID_IAUDIO_METER_INFORMATION).ok());
-                    let mut full_at: Option<Instant> = None;
-                    while !q.load(Ordering::Relaxed) {
-                        let mut peak = 1.0f32;
-                        if let Some(m) = &meter {
-                            vcall!(m, 3, fn(*mut f32) -> i32, &mut peak);
-                        }
-                        if peak < 0.002 {
-                            p.store(false, Ordering::Relaxed);
-                            full_at = None;
-                        } else if full_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
-                            p.store(sessions.others_playing(), Ordering::Relaxed);
-                            full_at = Some(Instant::now());
-                        }
-                        std::thread::park_timeout(Duration::from_millis(500));
+                let mut sessions = None;
+                let mut refresh = Instant::now();
+                let mut last_active = None;
+                while !q.load(Ordering::Relaxed) {
+                    let now = Instant::now();
+                    if now >= refresh {
+                        sessions = Sessions::new();
+                        refresh = now + Duration::from_secs(3);
                     }
+                    if sessions.as_ref().is_some_and(Sessions::others_playing) {
+                        last_active = Some(Instant::now());
+                    }
+                    p.store(session_is_playing(last_active, Instant::now()), Ordering::Relaxed);
+                    std::thread::park_timeout(Duration::from_millis(500));
                 }
                 CoUninitialize();
             })
@@ -529,7 +532,7 @@ impl SessionWatch {
         Some(SessionWatch { playing, quit, thread: Some(thread) })
     }
 
-    /// True if a session of another process was audible at the last look (at most ½ s ago).
+    /// True while another audio session runs and briefly after its last active sample.
     pub fn others_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
     }
@@ -545,56 +548,72 @@ impl Drop for SessionWatch {
 }
 
 struct Sessions {
-    manager: Com,
+    managers: Vec<Com>,
     own_pid: u32,
 }
 
 impl Sessions {
     fn new() -> Option<Self> {
         unsafe {
-            let dev = default_device().ok()?;
-            let manager = activate(&dev, &IID_IAUDIO_SESSION_MANAGER2).ok()?;
-            Some(Sessions { manager, own_pid: GetCurrentProcessId() })
+            let device_enum = device_enumerator().ok()?;
+            let mut collection = Com::null();
+            // eRender, DEVICE_STATE_ACTIVE. Include apps routed to a different output.
+            check(vcall!(device_enum, 3, fn(u32, u32, *mut *mut c_void) -> i32, 0, 1, &mut collection.0), "Audio outputs").ok()?;
+            let mut count = 0u32;
+            check(vcall!(collection, 3, fn(*mut u32) -> i32, &mut count), "Audio output count").ok()?;
+            let managers = (0..count).filter_map(|index| {
+                let mut device = Com::null();
+                check(vcall!(collection, 4, fn(u32, *mut *mut c_void) -> i32, index, &mut device.0), "Audio output").ok()?;
+                activate(&device, &IID_IAUDIO_SESSION_MANAGER2).ok()
+            }).collect();
+            Some(Sessions { managers, own_pid: GetCurrentProcessId() })
         }
     }
 
-    /// True if a session of another process is audible right now (meter above silence).
+    /// Check stream state. Silence does not make a running stream inactive.
     fn others_playing(&self) -> bool {
         unsafe {
-            let mut en = Com::null();
-            if vcall!(self.manager, 5, fn(*mut *mut c_void) -> i32, &mut en.0) < 0 {
-                return false;
-            }
-            let mut count = 0i32;
-            vcall!(en, 3, fn(*mut i32) -> i32, &mut count);
-            for i in 0..count {
-                let mut ctl = Com::null();
-                if vcall!(en, 4, fn(i32, *mut *mut c_void) -> i32, i, &mut ctl.0) < 0 {
-                    continue;
+            // The cat and wallpaper run in separate processes of the same app.
+            let peers = [crate::install::running(), crate::katze::running()].map(|window| {
+                let mut pid = 0;
+                if window != 0 {
+                    GetWindowThreadProcessId(window, &mut pid);
                 }
-                let Ok(ctl2) = ctl.query(&IID_IAUDIO_SESSION_CONTROL2) else { continue };
-                if vcall!(ctl2, 15, fn() -> i32) == 0 {
-                    continue; // system sounds
-                }
-                let mut pid = 0u32;
-                vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut pid);
-                if pid == self.own_pid {
-                    continue;
-                }
-                let mut state = 0u32;
-                vcall!(ctl, 3, fn(*mut u32) -> i32, &mut state);
-                if state != 1 {
-                    continue; // not active
-                }
-                let Ok(meter) = ctl.query(&IID_IAUDIO_METER_INFORMATION) else { continue };
-                let mut peak = 0f32;
-                vcall!(meter, 3, fn(*mut f32) -> i32, &mut peak);
-                if peak > 0.002 {
-                    return true;
-                }
-            }
-            false
+                pid
+            });
+            self.managers.iter().any(|manager| self.output_is_active(manager, &peers))
         }
+    }
+
+    unsafe fn output_is_active(&self, manager: &Com, peers: &[u32; 2]) -> bool {
+        let mut en = Com::null();
+        if vcall!(manager, 5, fn(*mut *mut c_void) -> i32, &mut en.0) < 0 {
+            return false;
+        }
+        let mut count = 0i32;
+        if vcall!(en, 3, fn(*mut i32) -> i32, &mut count) < 0 {
+            return false;
+        }
+        for i in 0..count {
+            let mut ctl = Com::null();
+            if vcall!(en, 4, fn(i32, *mut *mut c_void) -> i32, i, &mut ctl.0) < 0 {
+                continue;
+            }
+            let Ok(ctl2) = ctl.query(&IID_IAUDIO_SESSION_CONTROL2) else { continue };
+            if vcall!(ctl2, 15, fn() -> i32) == 0 {
+                continue; // system sounds
+            }
+            let mut pid = 0u32;
+            if vcall!(ctl2, 14, fn(*mut u32) -> i32, &mut pid) < 0 || pid == self.own_pid || peers.contains(&pid) {
+                continue;
+            }
+            let mut state = 0u32;
+            if vcall!(ctl, 3, fn(*mut u32) -> i32, &mut state) < 0 || state != 1 {
+                continue; // not active
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -820,5 +839,20 @@ mod tests {
         assert_eq!(out, vec![0.25, 0.25, 0.25, 0.25, 1.0, 0.5, 1.0, 0.5]);
         assert_eq!(m.voices[0].pos, 2);
         assert_eq!(m.streams[0].played.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn short_stream_interruptions_do_not_unmute_sound() {
+        let start = Instant::now();
+        assert!(!session_is_playing(None, start));
+        assert!(session_is_playing(Some(start), start + Duration::from_millis(2900)));
+        assert!(!session_is_playing(Some(start), start + SESSION_RELEASE_DELAY));
+        let resumed = start + Duration::from_secs(2);
+        assert!(session_is_playing(Some(resumed), start + SESSION_RELEASE_DELAY));
     }
 }
