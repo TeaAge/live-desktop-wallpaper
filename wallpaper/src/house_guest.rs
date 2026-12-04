@@ -48,7 +48,7 @@ mod tests {
     use crate::house_protocol::Room;
 
     fn report(tick: u32, inside: bool) -> Report {
-        Report { tick, rooms: vec![Room { id: 2, left: 0, top: 0, right: 800, bottom: 600 }], resident: Some(Resident { ticket: 42, inside, ..Resident::default() }) }
+        Report { tick, rooms: vec![Room { id: 2, left: 0, top: 0, right: 800, bottom: 600, map: None }], resident: Some(Resident { ticket: 42, inside, ..Resident::default() }) }
     }
 
     #[test]

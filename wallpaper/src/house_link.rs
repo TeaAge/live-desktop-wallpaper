@@ -56,7 +56,7 @@ pub struct Link {
 
 impl Link {
     pub fn open() -> Option<Self> {
-        let name = wide("Local\\WindmillCatHouse_v1");
+        let name = wide("Local\\WindmillCatHouse_v2");
         let bytes = std::mem::size_of::<Shared>();
         // INVALID_HANDLE_VALUE creates a zero-initialized, page-file-backed mapping.
         let mapping = unsafe { CreateFileMappingW(-1, std::ptr::null(), PAGE_READWRITE, 0, bytes as u32, name.as_ptr()) };

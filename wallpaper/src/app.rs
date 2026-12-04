@@ -375,6 +375,7 @@ const ID_UPDATE: u32 = 607;
 const ID_CAT: u32 = 608;
 const ID_FIT: u32 = 610;
 const ID_MONITORS: u32 = 620;
+const ID_DESIGN: u32 = 630;
 const ID_QUIT: u32 = 699;
 const ID_SCENE: u32 = 1000;
 
@@ -1462,6 +1463,8 @@ impl App {
     }
 
     fn show_menu(&mut self) {
+        crate::theme::refresh(self.settings.design);
+        crate::theme::menu();
         let s = self.settings.clone();
         let root = Menu::new();
         for line in self.status_line().lines() {
@@ -1572,6 +1575,11 @@ impl App {
             root.item(ID_PAUSE_COVERED, tr("Ruhen, wenn verdeckt", "Rest when covered"), s.pause_when_covered, false);
             root.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart_here(), false);
         }
+        let design = Menu::new();
+        for (i, label) in [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
+            design.item(ID_DESIGN + i as u32, label, s.design == i as u32, true);
+        }
+        root.submenu(tr("Design", "Appearance"), design);
         root.item(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), crate::katze::running() != 0, false);
         if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
             root.separator();
@@ -1613,6 +1621,8 @@ impl App {
             self.playlist_next = None;
         } else if let Some(k) = index(ID_FIT, 2) {
             new.fit = k as u32;
+        } else if let Some(k) = index(ID_DESIGN, 3) {
+            new.design = k as u32;
         } else if let Some(k) = index(ID_MONITORS, 3) {
             new.monitor_mode = k as u32;
         } else if let Some(i) = index(ID_STYLE, STYLES.len()) {
@@ -2430,7 +2440,10 @@ impl App {
                 let active = room.resident().is_some();
                 if s.playing {
                     let r = s.rect;
-                    report.rooms.push(HouseRoom { id, left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+                    report.rooms.push(HouseRoom {
+                        id, left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+                        map: room.interaction_map(r.left, r.top),
+                    });
                 }
                 let desired = request.filter(|r| {
                     r.intent != HouseIntent::Offer && r.room == id && (s.playing || active) && shown.is_none_or(|visible| visible == id)

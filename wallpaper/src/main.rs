@@ -20,6 +20,8 @@ mod progress;
 mod settings;
 
 #[cfg(windows)]
+mod theme;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod com;
@@ -39,6 +41,8 @@ mod house_protocol;
 mod install;
 #[cfg(windows)]
 mod launcher;
+#[cfg(windows)]
+mod launcher_preview;
 #[cfg(windows)]
 mod picture;
 #[cfg(windows)]

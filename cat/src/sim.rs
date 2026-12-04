@@ -5,6 +5,7 @@ use crate::anim::{Animator, Drive, EarMode};
 use crate::body::{Body, Motion};
 use crate::brain::{Act, Brain, Ctx, Kind, Out, Part, Senses, Startle, User};
 use crate::coat::COATS;
+use crate::house::HouseMemory;
 use crate::math::*;
 use crate::model::{self, camera_dir, project, unproject, view_rot, Placement};
 use crate::mood::{Mood, Needs, Personality, Sensitivity, Stage};
@@ -99,6 +100,7 @@ pub struct Cat {
     brain: Brain,
     rng: Rng,
     pub mood: Mood,
+    pub house_memory: HouseMemory,
     pub needs: Needs,
     pub me: Personality,
     pub toys: Vec<Toy>,
@@ -141,6 +143,7 @@ pub struct Cat {
     inviting: bool,
     time: f64,
     asleep: bool,
+    social_command: Option<(crate::social::SocialAction, V2)>,
 }
 
 impl Cat {
@@ -172,6 +175,7 @@ impl Cat {
         let pl = body.placement(&world);
         let sk = Skeleton::build(&pose, &an);
         Cat {
+            social_command: None,
             purr: Purr::new(settings.seed as u32),
             settings,
             an,
@@ -182,6 +186,7 @@ impl Cat {
             brain,
             rng,
             mood,
+            house_memory: memory.map_or_else(HouseMemory::default, HouseMemory::load),
             needs,
             me,
             toys: Vec::new(),
@@ -225,7 +230,9 @@ impl Cat {
     pub fn memory(&self) -> String {
         let mut m = self.mood.clone();
         m.last_seen = self.time;
-        m.save(&self.needs)
+        let mut memory = m.save(&self.needs);
+        memory.push_str(&self.house_memory.save());
+        memory
     }
 
     pub fn world(&self) -> &World {
@@ -869,6 +876,14 @@ impl Cat {
         }
     }
 
+    /// Greet the room once its welcome animation is visible.
+    pub fn greet_house(&mut self, now: f64) {
+        if self.settings.sounds && now - self.last_call >= 0.9 {
+            self.last_call = now;
+            self.calls.push((synth(Call::Trill, &mut self.rng, self.settings.size), 0));
+        }
+    }
+
     /// Resume the desktop simulation at the house-reported feet position.
     pub fn return_from_house(&mut self, pos: V2) {
         let pos = self.world.nearest_monitor(pos).map_or(pos, |i| {
@@ -879,6 +894,49 @@ impl Cat {
         self.paused = false;
         self.asleep = false;
     }
+
+    /// Snapshot for the host's shared social group; stable IDs belong to the host.
+    pub fn social_view(&self, id: u64) -> crate::social::AnimalView {
+        let busy = matches!(self.activity(), Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::Startle | Kind::Recover);
+        crate::social::AnimalView {
+            id, pos: self.body.pos, surface: self.body.surface, scale: self.body.scale.x,
+            ready: !self.hidden && !self.paused && !self.dragging && self.body.on_ground() && !busy,
+        }
+    }
+
+    /// Apply one group signal. Existing direct user interactions always take precedence.
+    pub fn apply_social(&mut self, signal: crate::social::SocialSignal, now: f64) {
+        use crate::social::SocialAction;
+        if !self.social_view(signal.id).ready { self.social_command = None; return; }
+        let changed = self.social_command.map_or(true, |(action, target)| action != signal.action || (target - signal.target).len() > 25.0);
+        if !changed { return; }
+        self.social_command = Some((signal.action, signal.target));
+        match signal.action {
+            SocialAction::Approach | SocialAction::Chase | SocialAction::Avoid => {
+                let Some(surface) = self.body.surface else { return };
+                let goal = crate::body::Goal { surface, at: signal.target };
+                let gait = if signal.action == SocialAction::Chase { crate::anim::Gait::Trot } else { crate::anim::Gait::Walk };
+                let rest = Box::new(crate::brain::RestAct::new(&mut self.rng, crate::brain::Rest::Sit, 2.0));
+                self.set_act(Box::new(crate::brain::Travel::new(goal, gait, rest)), now);
+            }
+            SocialAction::Greet => {
+                self.body.turn(if signal.partner.x >= self.body.pos.x { 1.0 } else { -1.0 }, false);
+                let act = Box::new(crate::brain::Greet::new(&mut self.rng));
+                self.set_act(act, now);
+            }
+            SocialAction::Groom => {
+                let act = Box::new(crate::brain::Groom::new(&mut self.rng, 1));
+                self.set_act(act, now);
+            }
+            SocialAction::Nap => {
+                let act = Box::new(crate::brain::Nap::new(&mut self.rng, &self.needs, &self.me, &self.mood));
+                self.set_act(act, now);
+            }
+        }
+    }
+
+    /// Release a previous social command when the group no longer emits a signal for this cat.
+    pub fn clear_social(&mut self) { self.social_command = None; }
 
     /// Weights from outside (an AI) on her activities, each 0.5..1.6; they fade back to
     /// neutral within about half an hour.
@@ -970,10 +1028,12 @@ mod tests {
             if i % 2000 == 0 {
                 let _ = cat.render();
             }
-            kinds.insert(format!("{:?}", cat.activity()));
+            kinds.insert(cat.activity());
             assert!(cat.pos().x.is_finite() && cat.pos().y.is_finite());
         }
         assert!(kinds.len() >= 5, "{kinds:?}");
+        let short_gestures = Kind::GESTURES.iter().filter(|kind| kinds.contains(kind)).count();
+        assert!(short_gestures >= 3, "too little spontaneous variety: {kinds:?}");
         assert!(cat.body.on_ground() || !cat.body.busy_moving());
     }
 

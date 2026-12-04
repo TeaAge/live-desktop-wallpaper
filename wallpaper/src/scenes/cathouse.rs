@@ -9,9 +9,10 @@
 use std::rc::Rc;
 use std::time::Instant;
 
+use windmill_cat::house::{walk_to_edge, HouseMemory};
 use windmill_cat::sprites::{tint_for, Clip, Sprites, Tint, CELL, FOOT};
 
-use crate::house_protocol::{Intent, Mood, Request, Resident};
+use crate::house_protocol::{Intent, Mood, Request, Resident, RoomMap};
 
 use crate::gpu::{Gpu, Texture, FMT_RGBA8};
 use crate::scene::{Area, Ctx, Pace, Scene};
@@ -437,6 +438,8 @@ enum Next {
     None,
     Enter(usize),
     Climb(usize),
+    Scratch,
+    Greet(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -448,6 +451,9 @@ enum St {
     GetUp,
     Groom(f32),
     Stretch,
+    Welcome,
+    Scratch,
+    Greet,
     Meow,
     Walk { tx: f32, ty: f32, run: bool, next: Next },
     Jump { x0: f32, y0: f32, x1: f32, y1: f32, dur: f32, level: Option<usize> },
@@ -490,6 +496,8 @@ struct GuestPet {
     sprites: Sprites,
     mood: Mood,
     arriving: bool,
+    welcomed: bool,
+    memory: HouseMemory,
     leaving: bool,
     clicks: u32,
 }
@@ -601,15 +609,17 @@ impl CatHouse {
         if let Some(guest) = &mut self.guest {
             guest.arriving = true;
             let look = guest.look;
-            self.place_guest(look);
+            let memory = guest.memory;
+            self.place_guest(look, memory);
         }
     }
 
-    fn place_guest(&mut self, look: usize) {
+    fn place_guest(&mut self, look: usize, memory: HouseMemory) {
         let room = self.room.as_ref().unwrap();
         let i = self.pets.iter().position(|p| p.look == look).unwrap();
         let may_emerge = self.pets[i].out() || self.pets.iter().filter(|p| p.out()).count() < self.wanted();
-        let home = (0..room.houses.len()).find(|&h| !self.pets.iter().any(|p| p.behind == Some(h)));
+        let free: Vec<_> = (0..room.houses.len()).filter(|&h| !self.pets.iter().any(|p| p.behind == Some(h))).collect();
+        let home = memory.favourite_house(&free).or_else(|| free.get(self.rng.below(free.len())).copied());
         let p = &mut self.pets[i];
         p.level = None;
         p.home = home;
@@ -680,7 +690,7 @@ impl CatHouse {
         } else if request.intent == Intent::Enter {
             let tint = tint_for(request.coat);
             if let Ok(sprites) = Sprites::load(tint) {
-                self.place_guest(tint.cat);
+                self.place_guest(tint.cat, request.memory);
                 self.guest = Some(GuestPet {
                     ticket: request.ticket,
                     coat: request.coat,
@@ -688,6 +698,8 @@ impl CatHouse {
                     sprites,
                     mood: request.mood,
                     arriving: true,
+                    welcomed: false,
+                    memory: request.memory,
                     leaving: false,
                     clicks: 0,
                 });
@@ -708,7 +720,38 @@ impl CatHouse {
             inside: !p.out() || p.behind.is_some(),
             asleep: !p.out() || matches!(p.st, St::Lie(_, true)),
             clicks: guest.clicks,
+            memory: guest.memory,
+            welcomed: guest.welcomed,
         })
+    }
+
+    pub fn interaction_map(&self, left: i32, top: i32) -> Option<RoomMap> {
+        let room = self.room.as_ref()?;
+        let z = self.zoom as i32;
+        let x_at = |x| left + x * z;
+        let y_at = |y| top + y * z;
+        let mut map = RoomMap {
+            doors: std::array::from_fn(|i| {
+                let (x, y, w, h) = room.houses[i].door();
+                [x_at(x), y_at(y), x_at(x + w), y_at(y + h)]
+            }),
+            platforms: std::array::from_fn(|i| {
+                let p = &room.levels[i];
+                [x_at(p.x0), y_at(p.y), x_at(p.x1), y_at(p.y + 4)]
+            }),
+            post: [x_at(room.tree_x + 3), y_at(room.floor + 6)],
+            naps: std::array::from_fn(|i| {
+                let p = &room.levels[i];
+                [x_at((p.x0 + p.x1) / 2), y_at(p.y)]
+            }),
+            ..RoomMap::default()
+        };
+        for p in &self.pets {
+            if p.out() && p.behind.is_none() {
+                map.cats[p.look] = Some([x_at(p.x.round() as i32), y_at(p.y.round() as i32)]);
+            }
+        }
+        Some(map)
     }
 
     fn sprites_for<'a>(guest: Option<&'a GuestPet>, looks: &'a [Sprites], p: &Pet) -> &'a Sprites {
@@ -724,7 +767,9 @@ impl CatHouse {
         let taken: Vec<usize> = self.pets.iter().filter_map(|q| q.level).collect();
         let busy: Vec<usize> = self.pets.iter().filter_map(|q| q.behind).collect();
         let r = self.rng.f();
-        let mood = self.guest.as_ref().filter(|g| g.look == self.pets[i].look).map_or(Mood::Normal, |g| g.mood);
+        let guest = self.guest.as_ref().filter(|g| g.look == self.pets[i].look);
+        let mood = guest.map_or(Mood::Normal, |g| g.mood);
+        let memory = guest.map_or_else(HouseMemory::default, |g| g.memory);
         let st = if let Some(lv) = level {
             // On the cat tree: mostly rest there, then jump down.
             if lying {
@@ -751,7 +796,23 @@ impl CatHouse {
                 Mood::Normal => if night { 0.35 } else { 0.15 },
             };
             let run = self.rng.f() < if mood == Mood::Playful { 0.55 } else { 0.12 };
-            if r < 0.3 {
+            if r < 0.11 {
+                let (tx, ty) = (room.tree_x as f32 - 9.0, y0);
+                St::Walk { tx, ty, run: false, next: Next::Scratch }
+            } else if r < 0.24 {
+                let candidates: Vec<_> = self.pets.iter()
+                    .filter(|p| p.look != self.pets[i].look && p.level.is_none() && p.behind.is_none() && matches!(p.st, St::Idle(_) | St::Sit(_)))
+                    .map(|p| p.look).collect();
+                let friend = (self.rng.f() < 0.7).then(|| memory.favourite_cat(&candidates)).flatten();
+                let other = friend.or_else(|| candidates.get(self.rng.below(candidates.len())).copied());
+                if let Some(other) = other.and_then(|look| self.pets.iter().find(|p| p.look == look)) {
+                    let approach = if px < other.x { -16.0 } else { 16.0 };
+                    let tx = (other.x + approach).clamp(0.0, w);
+                    St::Walk { tx, ty: other.y, run: false, next: Next::Greet(other.look) }
+                } else {
+                    St::Idle(2.0)
+                }
+            } else if r < 0.36 {
                 St::Walk { tx: self.rng.range(14.0, w - 14.0), ty: self.rng.range(y0, y1), run, next: Next::None }
             } else if r < 0.3 + sleepy {
                 St::LieDown
@@ -775,7 +836,8 @@ impl CatHouse {
                 if free.is_empty() {
                     St::Idle(3.0)
                 } else {
-                    let h = free[self.rng.below(free.len())];
+                    let fav = (self.rng.f() < 0.7).then(|| memory.favourite_house(&free)).flatten();
+                    let h = fav.unwrap_or_else(|| free[self.rng.below(free.len())]);
                     let c = room.houses[h].center();
                     St::Walk { tx: c + if px < c { -18.0 } else { 18.0 }, ty: room.houses[h].y as f32, run: false, next: Next::Enter(h) }
                 }
@@ -889,6 +951,7 @@ impl CatHouse {
             }
         }
         let mut redo = Vec::new();
+        let mut meetings = Vec::new();
         for (i, p) in self.pets.iter_mut().enumerate() {
             p.t += dt;
             p.meow_t = (p.meow_t - dt).max(0.0);
@@ -911,6 +974,17 @@ impl CatHouse {
                 }
                 St::GetUp => p.t >= 0.6,
                 St::Stretch => p.t >= 1.45,
+                St::Scratch => p.t >= 2.2,
+                St::Greet => p.t >= 1.4,
+                St::Welcome => {
+                    if p.t >= 1.1 {
+                        let home = self.guest.as_ref().and_then(|g| g.memory.favourite_house(&[0, 1, 2]));
+                        let tx = home.map_or(room.tree_x as f32 - 20.0, |h| room.houses[h].center());
+                        p.st = St::Walk { tx, ty: y0 + 5.0, run: true, next: Next::None };
+                        p.t = 0.0;
+                    }
+                    false
+                }
                 St::Meow => {
                     if p.t <= dt * 1.5 {
                         p.meow_t = 1.0;
@@ -926,6 +1000,18 @@ impl CatHouse {
                         p.y = ty;
                         match next {
                             Next::None => true,
+                            Next::Scratch => {
+                                p.left = p.x > room.tree_x as f32;
+                                p.st = St::Scratch;
+                                p.t = 0.0;
+                                false
+                            }
+                            Next::Greet(look) => {
+                                p.st = St::Idle(1.0);
+                                p.t = 0.0;
+                                meetings.push((i, look));
+                                false
+                            }
                             Next::Enter(h) => {
                                 p.behind = Some(h);
                                 p.left = room.houses[h].center() < p.x;
@@ -966,11 +1052,15 @@ impl CatHouse {
                 St::Enter(h) => {
                     // Sideways through the door into the dark, until the front hides her.
                     let goal = room.houses[h].center() + if p.left { -30.0 } else { 30.0 };
-                    p.x += if p.left { -WALK * dt } else { WALK * dt };
-                    if (p.left && p.x <= goal) || (!p.left && p.x >= goal) {
+                    let (x, reached) = walk_to_edge(p.x, goal, WALK, dt);
+                    p.x = x;
+                    if reached {
                         p.behind = None;
                         p.level = None;
                         p.home = Some(h);
+                        if let Some(guest) = self.guest.as_mut().filter(|g| g.look == p.look) {
+                            guest.memory.visited(h);
+                        }
                         p.st = St::Inside(40.0 + (i as f32 * 13.7) % 80.0);
                         p.t = 0.0;
                     }
@@ -987,12 +1077,18 @@ impl CatHouse {
                     let v = speed * dt;
                     let edge = c + if p.left { -20.0 } else { 20.0 };
                     if (p.left && p.x > edge) || (!p.left && p.x < edge) {
-                        p.x += if p.left { -v } else { v };
+                        p.x = walk_to_edge(p.x, edge, speed, dt).0;
                     } else {
                         p.behind = None;
                         p.y += v * 0.8;
                         if p.y >= y0 + 4.0 {
-                            p.st = St::Idle(1.0);
+                            let welcome = self.guest.as_mut().filter(|g| g.look == p.look && !g.welcomed && !g.leaving);
+                            p.st = if let Some(guest) = welcome {
+                                guest.welcomed = true;
+                                St::Welcome
+                            } else {
+                                St::Idle(1.0)
+                            };
                             p.t = 0.0;
                         }
                     }
@@ -1003,7 +1099,28 @@ impl CatHouse {
                 redo.push(i);
             }
         }
+        for (i, look) in meetings {
+            let Some(j) = self.pets.iter().position(|p| p.look == look) else { continue };
+            let (a, b) = (&self.pets[i], &self.pets[j]);
+            if (a.x - b.x).abs() > 22.0 || (a.y - b.y).abs() > 5.0 || b.behind.is_some() || !matches!(b.st, St::Idle(_) | St::Sit(_)) {
+                continue;
+            }
+            let left = a.x > b.x;
+            let guest_look = self.guest.as_ref().map(|g| g.look);
+            let greeted = if guest_look == Some(a.look) { Some(b.look) } else if guest_look == Some(b.look) { Some(a.look) } else { None };
+            if let Some((guest, other)) = self.guest.as_mut().zip(greeted) {
+                guest.memory.greeted(other);
+            }
+            for (p, left) in [(i, left), (j, !left)] {
+                self.pets[p].st = St::Greet;
+                self.pets[p].left = left;
+                self.pets[p].t = 0.0;
+            }
+        }
         for i in redo {
+            if matches!(self.pets[i].st, St::Greet) {
+                continue;
+            }
             if Some(self.pets[i].look) != departing {
                 self.choose(i, night);
             } else {
@@ -1033,6 +1150,8 @@ impl CatHouse {
                 _ => f(Clip::Itch, 9.0, p.t),
             },
             St::Stretch => (Clip::Stretching, ((p.t * 9.0) as usize).min(sp.len(Clip::Stretching) - 1)),
+            St::Welcome | St::Scratch => f(Clip::Stretching, 12.0, p.t),
+            St::Greet => f(Clip::Idle, 4.0, p.t),
             St::Meow => f(Clip::Meow, 8.0, p.t),
             St::Walk { run: true, .. } => f(Clip::Run, 14.0, p.t),
             St::Walk { .. } | St::Enter(_) | St::Emerge(_) => f(Clip::Walk, 10.0, p.t),
@@ -1066,6 +1185,12 @@ impl CatHouse {
         self.canvas.light = Some(Rc::clone(&self.lighting));
         let mut order: Vec<usize> = (0..self.pets.len()).filter(|&i| self.pets[i].out()).collect();
         order.sort_by(|&a, &b| self.pets[a].y.total_cmp(&self.pets[b].y));
+        for p in self.pets.iter().filter(|p| matches!(p.st, St::Scratch)) {
+            let fall = (p.t * 14.0) as i32 % 6;
+            for dy in 0..3 {
+                self.canvas.set(room.tree_x + dy, room.floor + 2 - fall - dy, [228, 199, 144]);
+            }
+        }
         // Shadows lie on the room before any cat is drawn, even when two cats overlap.
         let shadow_strength = 0.12 + 0.14 * (1.0 - daylight(hour));
         for &i in &order {
@@ -1116,7 +1241,8 @@ impl CatHouse {
             }
             let (sx, sy) = (p.x.round() as i32, p.y.round() as i32);
             let (clip, fr) = self.frame_of(p);
-            self.canvas.sprite(&Self::sprites_for(self.guest.as_ref(), &self.looks, p).frame(clip, fr).px, sx, sy, p.left, &|_, _| true);
+            let hop = if matches!(p.st, St::Welcome) { ((p.t * 7.0).sin().max(0.0) * 2.0).round() as i32 } else { 0 };
+            self.canvas.sprite(&Self::sprites_for(self.guest.as_ref(), &self.looks, p).frame(clip, fr).px, sx, sy - hop, p.left, &|_, _| true);
             if p.meow_t > 0.0 && !self.meow.is_empty() {
                 let fi = ((1.0 - p.meow_t) * 6.0) as usize % self.meow.len();
                 let (mx, my) = (p.x.round() as i32 + if p.left { -14 } else { 6 }, p.y.round() as i32 - 30);
@@ -1257,6 +1383,11 @@ mod tests {
         s.step(0.25, false, None, None);
         assert!(matches!(s.pets[guest_index].st, St::Inside(_)));
         assert!(s.resident().unwrap().inside);
+        assert_eq!(s.resident().unwrap().memory.visits[0], 1);
+        let map = s.interaction_map(100, -40).unwrap();
+        assert_eq!(map.cats[tint.cat], None);
+        let (door_x, door_y, door_w, door_h) = s.room.as_ref().unwrap().houses[0].door();
+        assert_eq!(map.doors[0], [100 + door_x * 2, -40 + door_y * 2, 100 + (door_x + door_w) * 2, -40 + (door_y + door_h) * 2]);
         assert_eq!(s.pets.iter().filter(|p| p.out()).count(), want - 1);
 
         s.pets[guest_index].st = St::Inside(0.0);

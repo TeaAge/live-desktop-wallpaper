@@ -218,6 +218,8 @@ pub const WM_SETFONT: u32 = 0x0030;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
+pub const WM_CTLCOLOREDIT: u32 = 0x0133;
+pub const WM_CTLCOLORLISTBOX: u32 = 0x0134;
 pub const WM_CTLCOLORBTN: u32 = 0x0135;
 pub const CB_ADDSTRING: u32 = 0x0143;
 pub const CB_GETCURSEL: u32 = 0x0147;
@@ -464,6 +466,7 @@ extern "system" {
     pub fn GetSysColor(index: i32) -> u32;
     pub fn GetSysColorBrush(index: i32) -> HBRUSH;
     pub fn FillRect(hdc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+    pub fn EnumChildWindows(hwnd: HWND, callback: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>, param: LPARAM) -> BOOL;
     pub fn GetMessagePos() -> u32;
     pub fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> BOOL;
     pub fn GetKeyState(key: i32) -> i16;
@@ -479,6 +482,7 @@ extern "system" {
     pub fn GetLastError() -> u32;
     pub fn CloseHandle(h: HANDLE) -> BOOL;
     pub fn LoadLibraryW(name: *const u16) -> HINSTANCE;
+    pub fn FreeLibrary(module: HINSTANCE) -> BOOL;
     pub fn GetProcAddress(module: HINSTANCE, name: *const u8) -> *const c_void;
     pub fn GetCurrentProcessId() -> u32;
     pub fn GetTickCount64() -> u64;
@@ -518,6 +522,7 @@ extern "system" {
         pitch: u32,
         face: *const u16,
     ) -> isize;
+    pub fn CreateSolidBrush(color: u32) -> HBRUSH;
     pub fn SetBkColor(hdc: HDC, color: u32) -> u32;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
     pub fn SetTextColor(hdc: HDC, color: u32) -> u32;

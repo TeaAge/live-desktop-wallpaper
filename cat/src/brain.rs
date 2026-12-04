@@ -193,9 +193,21 @@ pub enum Kind {
     Eat,
     Play,
     Travel,
+    Rake,
+    EarScratch,
+    Shake,
+    Sneeze,
+    NoseLick,
+    TailChase,
+    BunnyKick,
+    RollInvite,
+    Bunt,
+    Fit,
+    Bask,
+    Peek,
 }
 
-pub const KINDS: usize = 22;
+pub const KINDS: usize = 34;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -221,7 +233,21 @@ impl Kind {
         Kind::Eat,
         Kind::Play,
         Kind::Travel,
+        Kind::Rake,
+        Kind::EarScratch,
+        Kind::Shake,
+        Kind::Sneeze,
+        Kind::NoseLick,
+        Kind::TailChase,
+        Kind::BunnyKick,
+        Kind::RollInvite,
+        Kind::Bunt,
+        Kind::Fit,
+        Kind::Bask,
+        Kind::Peek,
     ];
+
+    pub const GESTURES: [Kind; 12] = [Kind::Rake, Kind::EarScratch, Kind::Shake, Kind::Sneeze, Kind::NoseLick, Kind::TailChase, Kind::BunnyKick, Kind::RollInvite, Kind::Bunt, Kind::Fit, Kind::Bask, Kind::Peek];
 
     /// A short lowercase name (for settings, logs and the AI).
     pub fn name(self) -> &'static str {
@@ -248,6 +274,18 @@ impl Kind {
             Kind::Eat => "eat",
             Kind::Play => "play",
             Kind::Travel => "travel",
+            Kind::Rake => "rake",
+            Kind::EarScratch => "earscratch",
+            Kind::Shake => "shake",
+            Kind::Sneeze => "sneeze",
+            Kind::NoseLick => "noselick",
+            Kind::TailChase => "tailchase",
+            Kind::BunnyKick => "bunnykick",
+            Kind::RollInvite => "rollinvite",
+            Kind::Bunt => "bunt",
+            Kind::Fit => "fit",
+            Kind::Bask => "bask",
+            Kind::Peek => "peek",
         }
     }
 
@@ -1677,6 +1715,26 @@ impl Brain {
         if c.mood.welcome {
             v.push((Kind::Greet, 2.0));
         }
+        if c.body.on_ground() && !c.body.busy_moving() {
+            let platform = c.body.platform(c.w).map(|i| &c.w.platforms[i]);
+            let narrow = platform.is_some_and(|p| p.width() < 65.0 * c.scale());
+            let ball = c.toys.iter().any(|t| t.kind == crate::toys::ToyKind::Ball && (t.pos - c.body.pos).len() < c.scale() * 28.0);
+            let scores = [
+                (Kind::Rake, 0.35 + n.groom * 0.46),
+                (Kind::EarScratch, 0.40 + n.groom * 0.50),
+                (Kind::Shake, 0.44 + n.groom * 0.4),
+                (Kind::Sneeze, 0.38 + me.curious * 0.22),
+                (Kind::NoseLick, 0.45 + n.groom * 0.36),
+                (Kind::TailChase, if !work && n.energy > 0.35 { 0.38 + me.playful * 0.55 } else { 0.0 }),
+                (Kind::BunnyKick, if ball { 1.02 } else { 0.0 }),
+                (Kind::RollInvite, if pause && s.cursor_dist < 110.0 { 0.51 + n.play * 0.47 } else { 0.0 }),
+                (Kind::Bunt, if pause && s.cursor_dist < 40.0 && s.cursor_still > 0.6 { 0.5 + me.cuddly * 0.5 } else { 0.0 }),
+                (Kind::Fit, if narrow { 0.60 + (1.0 - n.energy) * 0.44 } else { 0.0 }),
+                (Kind::Bask, if (10.0..17.0).contains(&s.hour) && !work { 0.48 + (1.0 - n.energy) * 0.43 } else { 0.0 }),
+                (Kind::Peek, if s.news.is_some() && self.since(Kind::Peek, now) > 400.0 { 0.69 + me.curious * 0.4 } else { 0.0 }),
+            ];
+            v.extend(scores.into_iter().filter(|(kind, score)| *score > 0.0 && self.since(*kind, now) > 110.0));
+        }
         for e in v.iter_mut() {
             e.1 *= self.novelty(e.0, now) * self.bias[kind_index(e.0)];
         }
@@ -1778,6 +1836,7 @@ impl Brain {
             Kind::Avoid => Box::new(Avoid::new()),
             Kind::Startle => Box::new(Startle::new(c.rng)),
             Kind::Recover => Box::new(Recover::new(c.rng)),
+            k if Kind::GESTURES.contains(&k) => Box::new(crate::gesture::Gesture::new(k, c.rng)),
             _ => {
                 let kind = RestAct::pick(c.rng, c.needs);
                 let len = rng_len(c, 12.0, 70.0);

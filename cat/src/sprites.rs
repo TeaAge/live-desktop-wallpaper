@@ -258,6 +258,18 @@ impl Animator {
         } else if self.meow > 0.0 {
             let (c, f) = pick(Clip::Meow, 9.0, 0.55 - self.meow);
             (c, f, 0)
+        } else if let Some((clip, fps)) = match s.kind {
+            Kind::Rake | Kind::BunnyKick | Kind::RollInvite => Some((Clip::Stretching, 8.0)),
+            Kind::EarScratch | Kind::Shake => Some((Clip::Itch, 9.0)),
+            Kind::Sneeze | Kind::Bunt => Some((Clip::Meow, 6.0)),
+            Kind::NoseLick => Some((Clip::Lick1, 7.0)),
+            Kind::TailChase => Some((Clip::Run, 9.0)),
+            Kind::Peek => Some((Clip::Idle, 4.0)),
+            _ => None,
+        } {
+            let (clip, frame) = pick(clip, fps, self.t);
+            let turn = if s.kind == Kind::Peek { -1 } else { 0 };
+            (clip, frame, turn)
         } else {
             match s.posture {
                 Posture::Lie if s.asleep => {

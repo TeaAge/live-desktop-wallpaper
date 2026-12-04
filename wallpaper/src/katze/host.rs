@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::config::{self, Config, SIZE_CHOICES};
+use super::config::{self, Config, COMPANION_SLOTS, SIZE_CHOICES};
 use super::desk::DeskWatch;
+use super::dragon::DragonHost;
 use super::ffi::*;
 use super::ki::{self, Ki};
 use super::{bubble, chat};
@@ -69,7 +70,11 @@ const ID_AUTOSTART: u32 = 183;
 const ID_OPEN_INI: u32 = 184;
 const ID_NEW_CAT: u32 = 185;
 const ID_CAT_HOUSE: u32 = 186;
+const ID_DRAGON: u32 = 187;
+const ID_DRAGON_FREQ: u32 = 190;
 pub const ID_KI: u32 = 300;
+const ID_COMPANION_ADD: u32 = 490;
+const ID_COMPANION_FIRST: u32 = 500;
 const ID_QUIT: u32 = 999;
 
 const SENSITIVITIES: [&str; 4] = ["aus", "gelassen", "normal", "diva"];
@@ -104,8 +109,8 @@ fn init_log() {
 
 enum Ev {
     Tray(u32),
-    CatDown,
-    CatUp,
+    CatDown(u8),
+    CatUp(u8),
     CatMenu,
     ToyDown(u32),
     ToyUp(u32),
@@ -197,12 +202,12 @@ unsafe extern "system" fn cat_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_LBUTTONDOWN => {
             SetCapture(hwnd);
             CAT_DOWN.with(|d| d.set(true));
-            push(Ev::CatDown);
+            push(Ev::CatDown(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u8));
             0
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
             if CAT_DOWN.with(|d| d.replace(false)) {
-                push(Ev::CatUp);
+                push(Ev::CatUp(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u8));
                 if msg == WM_LBUTTONUP {
                     ReleaseCapture();
                 }
@@ -428,6 +433,18 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Eat => tr("frisst ein Leckerli", "is eating a treat"),
         Kind::Play => tr("spielt", "is playing"),
         Kind::Travel => tr("ist unterwegs", "is on her way"),
+        Kind::Rake => tr("kratzt mit den Vorderpfoten", "is scratching"),
+        Kind::EarScratch => tr("kratzt sich am Ohr", "is scratching an ear"),
+        Kind::Shake => tr("schüttelt sich", "is shaking herself"),
+        Kind::Sneeze => tr("niest", "is sneezing"),
+        Kind::NoseLick => tr("leckt sich die Nase", "is licking her nose"),
+        Kind::TailChase => tr("jagt ihren Schwanz", "is chasing her tail"),
+        Kind::BunnyKick => tr("strampelt mit den Hinterpfoten", "is bunny-kicking"),
+        Kind::RollInvite => tr("rollt sich zum Spielen auf den Rücken", "is rolling over to play"),
+        Kind::Bunt => tr("reibt ihren Kopf", "is rubbing her head"),
+        Kind::Fit => tr("kuschelt sich in eine enge Ecke", "is settling in a tight spot"),
+        Kind::Bask => tr("sonnt sich", "is basking"),
+        Kind::Peek => tr("späht um die Ecke", "is peeking"),
     }
 }
 
@@ -517,6 +534,78 @@ struct Visitor {
     leave_at: Instant,
 }
 
+struct Companion {
+    slot: u8,
+    cfg: Config,
+    cat: Cat,
+    sprite: Sprite,
+    toy_sprites: Vec<(u32, Sprite)>,
+    memory_path: PathBuf,
+    pressing: bool,
+}
+
+impl Companion {
+    fn open(slot: u8, dir: &Path, class: &[u16], desk: &windmill_cat::world::Desk, template: &Config, now: f64) -> Result<Self, String> {
+        let path = dir.join(format!("katze-{slot}.ini"));
+        let mut cfg = Config::load(&path);
+        if cfg.seed == 0 {
+            cfg.seed = new_seed();
+            cfg.name = config::default_name(cfg.seed, english());
+            cfg.coat = (template.coat + usize::from(slot)) % COATS.len();
+            cfg.sounds = template.sounds;
+            cfg.save(&path).map_err(|e| e.to_string())?;
+        }
+        let memory_path = dir.join(format!("katze-{slot}-gedaechtnis.txt"));
+        let memory = std::fs::read_to_string(&memory_path).ok();
+        let cat = Cat::new(cat_settings(&cfg), &Self::scale_desk(desk, template.size, cfg.size), memory.as_deref(), now);
+        let sprite = Sprite::new(class, slot as isize)?;
+        sprite.exclude_from_capture(template.hide_from_capture);
+        Ok(Self { slot, cfg, cat, sprite, toy_sprites: Vec::new(), memory_path, pressing: false })
+    }
+
+    fn scale_desk(desk: &windmill_cat::world::Desk, main_size: f32, size: f32) -> windmill_cat::world::Desk {
+        let mut desk = desk.clone();
+        for m in &mut desk.monitors {
+            m.scale *= size / main_size.max(0.5);
+        }
+        desk
+    }
+
+    fn save(&self) {
+        if let Err(e) = config::write_atomic(&self.memory_path, self.cat.memory().as_bytes()) {
+            log(&format!("Companion {} memory: {e}", self.slot));
+        }
+    }
+
+    fn frame(&mut self, dt: f32, input: &Input, toy_class: &[u16], exclude: bool, toy_img: &mut Image) {
+        self.cat.update(dt, input);
+        let opacity = self.cat.opacity();
+        match self.cat.render() {
+            Some((img, at)) => self.sprite.show(img, at, opacity),
+            None => self.sprite.hide(),
+        }
+        self.sprite.set_clickable(self.pressing || self.sprite.shown() && self.cat.clickable(input) && self.cat.hit(input.cursor));
+        self.toy_sprites.retain(|(id, _)| self.cat.toys.iter().any(|t| t.id == *id));
+        let scale = self.cat.placement().scale;
+        for toy in &self.cat.toys {
+            let window = if let Some(i) = self.toy_sprites.iter().position(|(id, _)| *id == toy.id) {
+                &mut self.toy_sprites[i].1
+            } else {
+                let Ok(sprite) = Sprite::new(toy_class, 0) else { continue };
+                sprite.exclude_from_capture(exclude);
+                self.toy_sprites.push((toy.id, sprite));
+                &mut self.toy_sprites.last_mut().unwrap().1
+            };
+            if self.sprite.shown() {
+                let at = toy.render(toy_img, scale);
+                window.show(toy_img, at, opacity);
+            } else {
+                window.hide();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum HouseAction {
     Call,
@@ -567,9 +656,16 @@ struct App {
     bubble: Sprite,
     bubble_img: Image,
     bubble_anchor: (i32, i32),
+    bubble_text: String,
+    theme_stamp: Option<SystemTime>,
     bubble_time: Option<(Instant, f32)>,
     looking: bool,
     visitor: Option<Visitor>,
+    companion_class: Vec<u16>,
+    companions: Vec<Companion>,
+    social: windmill_cat::social::SocialGroup,
+    social_path: PathBuf,
+    dragon: Option<DragonHost>,
     next_visit: Instant,
     house_link: Option<HouseLink>,
     handoff: Option<Handoff>,
@@ -699,7 +795,14 @@ impl App {
         let ki = Ki::new(ctrl, &dir, &cfg);
         let bubble = Sprite::new(&toy_class, -1)?;
         bubble.exclude_from_capture(cfg.hide_from_capture);
+        let mut dragon = match DragonHost::new(&toy_class, &dir, cfg.seed, cfg.hide_from_capture) {
+            Ok(d) => Some(d),
+            Err(e) => { log(&format!("Dragon window: {e}")); None }
+        };
+        if let Some(d) = dragon.as_mut() { d.set_frequency(cfg.dragon_frequency); }
         let house_link = if cfg.live_in_cat_house { HouseLink::open() } else { None };
+        let social_path = dir.join("katze-beziehungen.txt");
+        let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::social::SocialGroup::default, |s| windmill_cat::social::SocialGroup::load(&s));
         let mut app = App {
             ctrl,
             icon: make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) * 2, cfg.coat, false),
@@ -742,9 +845,16 @@ impl App {
             bubble,
             bubble_img: Image::default(),
             bubble_anchor: (0, 0),
+            bubble_text: String::new(),
+            theme_stamp: settings::stamp(&settings::path()),
             bubble_time: None,
             looking: false,
             visitor: None,
+            companion_class: cat_class,
+            companions: Vec::new(),
+            social,
+            social_path,
+            dragon,
             // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
             next_visit: Instant::now() + if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() { Duration::from_secs(5) } else { Duration::from_secs(visit_pause()) },
             house_link,
@@ -753,6 +863,8 @@ impl App {
             last_house_clicks: 0,
             pending_house_actions: Vec::new(),
         };
+        crate::theme::refresh_saved();
+        app.refresh_companions();
         app.apply_hotkey();
         app.apply_sound();
         app.add_tray();
@@ -765,11 +877,16 @@ impl App {
             if self.quit {
                 break;
             }
-            let fps = if self.handoff.is_some() {
+            let base_fps = if self.handoff.is_some() {
                 10.0
             } else {
                 self.cat.fps().max(self.visitor.as_ref().map_or(0.0, |v| v.cat.fps())).clamp(1.0, 60.0)
             };
+            let dragon_fps = self.dragon.as_ref()
+                .filter(|_| self.cfg.dragon && !self.input.fullscreen && !self.input.away && self.handoff.is_none())
+                .and_then(DragonHost::fps)
+                .unwrap_or(0.0);
+            let fps = self.companions.iter().fold(base_fps.max(dragon_fps), |best, c| best.max(c.cat.fps())).clamp(1.0, 60.0);
             let due = self.last_frame + Duration::from_secs_f32(1.0 / fps);
             let now = Instant::now();
             if now < due {
@@ -829,13 +946,25 @@ impl App {
                     self.show_menu();
                 }
             }
-            Ev::CatDown => {
+            Ev::CatDown(0) => {
                 self.pressing_cat = true;
                 self.cat.event(Event::Press(input.cursor), &input);
             }
-            Ev::CatUp => {
+            Ev::CatUp(0) => {
                 self.pressing_cat = false;
                 self.cat.event(Event::Release(input.cursor), &input);
+            }
+            Ev::CatDown(slot) => {
+                if let Some(c) = self.companions.iter_mut().find(|c| c.slot == slot) {
+                    c.pressing = true;
+                    c.cat.event(Event::Press(input.cursor), &input);
+                }
+            }
+            Ev::CatUp(slot) => {
+                if let Some(c) = self.companions.iter_mut().find(|c| c.slot == slot) {
+                    c.pressing = false;
+                    c.cat.event(Event::Release(input.cursor), &input);
+                }
             }
             Ev::CatMenu => self.show_menu(),
             Ev::ToyDown(id) => {
@@ -854,10 +983,19 @@ impl App {
                     for (_, s) in &self.toys {
                         s.raise();
                     }
+                    for c in &self.companions {
+                        c.sprite.raise();
+                        for (_, toy) in &c.toy_sprites {
+                            toy.raise();
+                        }
+                    }
                     self.bubble.raise();
                 }
             }
-            Ev::Display => self.desk_dirty = true,
+            Ev::Display => {
+                self.desk_dirty = true;
+                self.refresh_theme();
+            },
             Ev::Call => {
                 self.house_action(HouseAction::Call);
             }
@@ -923,6 +1061,11 @@ impl App {
             self.input.fullscreen = self.fullscreen;
             self.input.away = self.away || self.display_off;
             self.check_config_file();
+            let stamp = settings::stamp(&settings::path());
+            if stamp != self.theme_stamp {
+                self.theme_stamp = stamp;
+                self.refresh_theme();
+            }
         }
         let visible = self.cat.opacity() > 0.0 || !(self.input.fullscreen || self.input.away || self.cat.hidden);
         let since = self.last_sense.elapsed();
@@ -930,6 +1073,9 @@ impl App {
         if due {
             let desk = self.watch.sense(self.input.now);
             self.cat.set_desk(&desk);
+            for c in &mut self.companions {
+                c.cat.set_desk(&Companion::scale_desk(&desk, self.cfg.size, c.cfg.size));
+            }
             if let Some(v) = self.visitor.as_mut() {
                 v.cat.set_desk(&desk);
             }
@@ -937,6 +1083,7 @@ impl App {
             self.desk_dirty = false;
         }
         self.house_frame();
+        self.step_companions(dt);
         if let Some(handoff) = &self.handoff {
             self.cat.update_in_house(dt, &self.input, handoff.last_position.is_none_or(|p| p.asleep));
         } else {
@@ -954,6 +1101,10 @@ impl App {
             let fx = self.ki.tick(&self.cat, &self.input, &self.watch, rect);
             self.apply_ki(fx);
         }
+        let desk_for_dragon = self.cat.world().desk.clone();
+        if let Some(d) = self.dragon.as_mut() {
+            d.frame(dt, &desk_for_dragon, &self.input, self.cfg.dragon && self.handoff.is_none(), self.cfg.primary_only);
+        }
         self.draw();
         self.sound(dt);
         if self.last_save.elapsed() > Duration::from_secs(120) {
@@ -962,6 +1113,51 @@ impl App {
         if self.last_tip.elapsed() > Duration::from_secs(2) {
             self.last_tip = Instant::now();
             self.update_tray();
+        }
+    }
+
+    fn refresh_companions(&mut self) {
+        self.companions.retain(|c| {
+            let active = self.cfg.companions.contains(&c.slot);
+            if !active {
+                c.save();
+            }
+            active
+        });
+        let Some(dir) = self.cfg_path.parent() else { return };
+        let desk = &self.cat.world().desk;
+        for &slot in &self.cfg.companions {
+            if self.companions.iter().any(|c| c.slot == slot) {
+                continue;
+            }
+            match Companion::open(slot, dir, &self.companion_class, desk, &self.cfg, self.input.now.max(unix_now())) {
+                Ok(c) => self.companions.push(c),
+                Err(e) => log(&format!("Companion {slot}: {e}")),
+            }
+        }
+    }
+
+    fn step_companions(&mut self, dt: f32) {
+        if self.companions.is_empty() {
+            self.cat.clear_social();
+            return;
+        }
+        let id = |slot: u8, cat: &Cat| (cat.settings.seed.rotate_left(8) & !0xff) | u64::from(slot);
+        let mut views = Vec::with_capacity(self.companions.len() + 1);
+        if self.handoff.is_none() {
+            views.push(self.cat.social_view(id(1, &self.cat)));
+        }
+        views.extend(self.companions.iter().map(|c| c.cat.social_view(id(c.slot, &c.cat))));
+        let signals = self.social.update(dt, self.input.day, &views);
+        for (slot, cat) in std::iter::once((1, &mut self.cat)).chain(self.companions.iter_mut().map(|c| (c.slot, &mut c.cat))) {
+            if let Some(&signal) = signals.iter().find(|signal| signal.id == id(slot, cat)) {
+                cat.apply_social(signal, self.input.now);
+            } else {
+                cat.clear_social();
+            }
+        }
+        for c in &mut self.companions {
+            c.frame(dt, &self.input, &self.toy_class, self.cfg.hide_from_capture, &mut self.toy_img);
         }
     }
 
@@ -982,6 +1178,7 @@ impl App {
             intent,
             coat: self.cat.settings.coat % COATS.len(),
             mood,
+            memory: self.cat.house_memory,
         });
     }
 
@@ -1006,7 +1203,11 @@ impl App {
         let report = link.report();
         let now = house_link::tick();
         if let Some(p) = report.as_ref().filter(|r| r.fresh(now)).and_then(|r| r.resident) {
-            if self.handoff.as_ref().is_some_and(|h| h.ticket == p.ticket) {
+            if let Some(handoff) = self.handoff.as_ref().filter(|h| h.ticket == p.ticket && h.intent() == Intent::Enter) {
+                self.cat.house_memory.learn_from(p.memory);
+                if p.welcomed && handoff.last_position.is_none_or(|old| !old.welcomed) {
+                    self.cat.greet_house(self.input.now);
+                }
                 let delta = p.clicks.wrapping_sub(self.last_house_clicks).min(100);
                 if delta > 0 {
                     self.cat.pet_in_house(delta, self.input.now);
@@ -1225,7 +1426,18 @@ impl App {
         self.bubble_img = img;
     }
 
+    fn refresh_theme(&mut self) {
+        crate::theme::refresh_saved();
+        crate::theme::redraw(chat::window());
+        if self.bubble_time.is_some() {
+            let pos = self.house_position().map_or_else(|| self.cat.pos(), |p| v2(p.x as f32, p.y as f32));
+            let dpi = unsafe { monitor_dpi(MonitorFromPoint(POINT { x: pos.x as i32, y: pos.y as i32 }, super::desk::MONITOR_DEFAULTTONEAREST)) };
+            self.bubble_anchor = bubble::render(&self.bubble_text, dpi as f32 / 96.0, &mut self.bubble_img);
+        }
+    }
+
     fn show_bubble(&mut self, text: &str) {
+        self.bubble_text = text.to_owned();
         let pos = self.house_position().map_or_else(|| self.cat.pos(), |p| v2(p.x as f32, p.y as f32));
         let dpi = unsafe { monitor_dpi(MonitorFromPoint(POINT { x: pos.x as i32, y: pos.y as i32 }, super::desk::MONITOR_DEFAULTTONEAREST)) };
         self.bubble_anchor = bubble::render(text, dpi as f32 / 96.0, &mut self.bubble_img);
@@ -1246,25 +1458,40 @@ impl App {
             return;
         }
         self.mono.resize(want, 0.0);
-        self.cat.audio(&mut self.mono);
+        self.stereo.resize(want * 2, 0.0);
+        self.stereo.fill(0.0);
+        let bounds = self.cat.world().bounds;
+        let house_x = self.house_position().map(|p| p.x as f32);
+        let mut voices = 0;
+        for (i, cat) in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)).enumerate() {
+            cat.audio(&mut self.mono);
+            if self.mono.iter().all(|v| v.abs() < 1e-5) {
+                continue;
+            }
+            voices += 1;
+            let position = (i == 0).then_some(house_x).flatten().unwrap_or_else(|| cat.pos().x);
+            let x = ((position - bounds.l) / bounds.w().max(1.0)).clamp(0.0, 1.0);
+            let angle = (0.5 + (x - 0.5) * 0.7) * std::f32::consts::FRAC_PI_2;
+            let (left, right) = (angle.cos() * std::f32::consts::SQRT_2, angle.sin() * std::f32::consts::SQRT_2);
+            for (frame, sample) in self.stereo.chunks_exact_mut(2).zip(&self.mono) {
+                frame[0] += sample * left;
+                frame[1] += sample * right;
+            }
+        }
         let Some(a) = self.audio.as_mut() else { return };
         if a.checked.elapsed() > Duration::from_secs(3) {
             a.checked = Instant::now();
             a.others = a.sessions.as_ref().is_some_and(|s| s.others_playing());
         }
         a.out.set_volume(if a.others { 0.0 } else { self.cfg.volume });
-        if self.mono.iter().all(|v| v.abs() < 1e-5) {
+        if voices == 0 {
             return; // nothing to hear: let the audio device rest
         }
-        // From where she is: left or right.
-        let w = self.cat.world().bounds;
-        let x = ((self.cat.pos().x - w.l) / w.w().max(1.0)).clamp(0.0, 1.0);
-        let a_ = (0.5 + (x - 0.5) * 0.7) * std::f32::consts::FRAC_PI_2;
-        let (gl, gr) = (a_.cos() * std::f32::consts::SQRT_2, a_.sin() * std::f32::consts::SQRT_2);
-        self.stereo.clear();
-        for &s in &self.mono {
-            self.stereo.push(s * gl);
-            self.stereo.push(s * gr);
+        if voices > 1 {
+            let gain = 1.0 / (voices as f32).sqrt();
+            for s in &mut self.stereo {
+                *s *= gain;
+            }
         }
         a.stream.push(&self.stereo);
     }
@@ -1272,7 +1499,7 @@ impl App {
     // ---- settings ---------------------------------------------------------------------------
 
     fn apply_sound(&mut self) {
-        let want = self.cfg.sounds || self.cfg.play_sounds;
+        let want = self.cfg.sounds || self.cfg.play_sounds || self.companions.iter().any(|c| c.cfg.sounds || c.cfg.play_sounds);
         if want && self.audio.is_none() {
             let out = crate::sound::SoundOut::new(self.cfg.volume);
             let stream = out.add_stream();
@@ -1307,6 +1534,9 @@ impl App {
             self.cfg_stamp = std::fs::metadata(&self.cfg_path).and_then(|m| m.modified()).ok();
         }
         if self.cfg.seed != old.seed {
+            if let Some(h) = self.handoff.as_mut() {
+                h.leave();
+            }
             // Another cat: she starts with no memories.
             let _ = std::fs::remove_file(&self.mem_path);
             self.ki.forget();
@@ -1315,6 +1545,9 @@ impl App {
             self.toys.clear();
         } else {
             self.cat.settings = cat_settings(&self.cfg);
+        }
+        if self.cfg.companions != old.companions {
+            self.refresh_companions();
         }
         if self.cfg.size != old.size || self.cfg.primary_only != old.primary_only {
             self.watch.size = self.cfg.size;
@@ -1332,8 +1565,17 @@ impl App {
                 self.house_link = None;
             }
         }
+        if self.cfg.dragon_frequency != old.dragon_frequency {
+            if let Some(d) = self.dragon.as_mut() { d.set_frequency(self.cfg.dragon_frequency); }
+        }
         if self.cfg.hide_from_capture != old.hide_from_capture {
             self.sprite.exclude_from_capture(self.cfg.hide_from_capture);
+            for c in &self.companions {
+                c.sprite.exclude_from_capture(self.cfg.hide_from_capture);
+                for (_, toy) in &c.toy_sprites {
+                    toy.exclude_from_capture(self.cfg.hide_from_capture);
+                }
+            }
             self.bubble.exclude_from_capture(self.cfg.hide_from_capture);
             for (_, s) in &self.toys {
                 s.exclude_from_capture(self.cfg.hide_from_capture);
@@ -1375,6 +1617,14 @@ impl App {
             log(&format!("Gedächtnis speichern: {e}"));
         }
         self.ki.save();
+        for c in &self.companions {
+            c.save();
+        }
+        if !self.companions.is_empty() || self.social_path.is_file() {
+            if let Err(e) = config::write_atomic(&self.social_path, self.social.save().as_bytes()) {
+                log(&format!("Cat relationships: {e}"));
+            }
+        }
     }
 
     // ---- AI ------------------------------------------------------------------------------------
@@ -1504,6 +1754,8 @@ impl App {
     }
 
     fn show_menu(&mut self) {
+        crate::theme::refresh_saved();
+        crate::theme::menu();
         let c = self.cfg.clone();
         let root = Menu::new();
         root.label(&self.status());
@@ -1561,6 +1813,12 @@ impl App {
         set.submenu(tr("Bildrate", "Frame rate"), q);
         set.separator();
         set.item(ID_CAT_HOUSE, tr("Im Katzenhaus wohnen", "Live in the cat house"), c.live_in_cat_house, false);
+        set.item(ID_DRAGON, tr("Seltenen Drachenbesuch erlauben", "Allow rare dragon visits"), c.dragon, false);
+        let dragon_frequency = Menu::new();
+        for (i,(de,en)) in [("Selten", "Rare"), ("Gelegentlich", "Occasional"), ("Etwas öfter", "A little more often")].iter().enumerate() {
+            dragon_frequency.item(ID_DRAGON_FREQ+i as u32, tr(de,en), c.dragon_frequency as usize==i, true);
+        }
+        set.submenu(tr("Drachenbesuche", "Dragon visits"), dragon_frequency);
         set.item(ID_PRIMARY, tr("Nur auf dem Hauptmonitor", "Main monitor only"), c.primary_only, false);
         set.item(ID_CAPTURE, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), c.hide_from_capture, false);
         set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
@@ -1569,6 +1827,22 @@ impl App {
         set.item(ID_OPEN_INI, tr("Einstellungsdatei öffnen", "Open the settings file"), false, false);
         set.item(ID_NEW_CAT, tr("Eine andere Katze …", "A different cat …"), false, false);
         root.submenu(tr("Einstellungen", "Settings"), set);
+        let companion_menu = Menu::new();
+        if COMPANION_SLOTS.clone().any(|n| !c.companions.contains(&n)) {
+            companion_menu.item(ID_COMPANION_ADD, tr("Katze hinzufügen …", "Add a cat …"), false, false);
+        }
+        for c in &self.companions {
+            let pet = Menu::new();
+            pet.label(&format!("{} {}", c.cfg.name, doing(c.cat.activity(), c.cat.is_asleep(), c.cat.hidden)));
+            let id = ID_COMPANION_FIRST + u32::from(c.slot) * 4;
+            pet.item(id, tr("Rufen", "Call"), false, false);
+            pet.item(id + 1, tr("Leckerli", "Treat"), false, false);
+            let title = if c.cat.hidden { tr("Zeigen", "Show") } else { tr("Verstecken", "Hide") };
+            pet.item(id + 2, title, false, false);
+            pet.item(id + 3, tr("Entfernen", "Remove"), false, false);
+            companion_menu.submenu(&c.cfg.name, pet);
+        }
+        root.submenu(tr("Weitere Katzen", "Other cats"), companion_menu);
         root.submenu(tr("KI (optional)", "AI (optional)"), self.ki_menu());
         root.separator();
         root.item(ID_QUIT, tr("Beenden", "Quit"), false, false);
@@ -1606,6 +1880,30 @@ impl App {
         let input = self.input;
         let mut c = self.cfg.clone();
         match id {
+            ID_COMPANION_ADD => {
+                if let Some(slot) = COMPANION_SLOTS.clone().find(|n| !c.companions.contains(n)) {
+                    c.companions.push(slot);
+                    c.companions.sort_unstable();
+                    self.apply(c, true);
+                }
+            }
+            id if (ID_COMPANION_FIRST + 8..ID_COMPANION_FIRST + 24).contains(&id) => {
+                let slot = ((id - ID_COMPANION_FIRST) / 4) as u8;
+                if let Some(other) = self.companions.iter_mut().find(|c| c.slot == slot) {
+                    let event = match (id - ID_COMPANION_FIRST) % 4 {
+                        0 => Some(Event::Call),
+                        1 => Some(Event::Treat),
+                        2 => Some(if other.cat.hidden { Event::Show } else { Event::Hide }),
+                        _ => None,
+                    };
+                    if let Some(event) = event {
+                        other.cat.event(event, &input);
+                    } else {
+                        c.companions.retain(|&n| n != slot);
+                        self.apply(c, true);
+                    }
+                }
+            }
             ID_FEATHER | ID_LASER | ID_BALL => {
                 let kind = [ToyKind::Feather, ToyKind::Laser, ToyKind::Ball][(id - ID_FEATHER) as usize];
                 self.house_action(HouseAction::Play(kind));
@@ -1660,6 +1958,14 @@ impl App {
             ID_CAT_HOUSE => {
                 c.live_in_cat_house = !c.live_in_cat_house;
                 self.apply(c, true);
+            }
+            ID_DRAGON => {
+                c.dragon = !c.dragon;
+                self.apply(c, true);
+            }
+            x if (ID_DRAGON_FREQ..ID_DRAGON_FREQ+3).contains(&x) => {
+                c.dragon_frequency=(x-ID_DRAGON_FREQ) as u8;
+                self.apply(c,true);
             }
             ID_CAPTURE => {
                 c.hide_from_capture = !c.hide_from_capture;
@@ -1734,6 +2040,7 @@ impl App {
         }
         self.ki.shutdown();
         self.bubble.hide();
+        if let Some(d) = self.dragon.as_mut() { d.shutdown(); }
         self.toys.clear();
         self.sprite.hide();
         self.audio = None;

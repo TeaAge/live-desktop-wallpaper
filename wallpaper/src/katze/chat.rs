@@ -73,6 +73,18 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
+        WM_ERASEBKGND if crate::theme::dark(false) => {
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect);
+            FillRect(wp as HDC, &rect, crate::theme::brush(false));
+            1
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN if crate::theme::dark(false) => {
+            crate::theme::control_color(wp as HDC, msg != WM_CTLCOLORBTN)
+        }
+        WM_CTLCOLORSTATIC if crate::theme::dark(false) => {
+            crate::theme::control_color(wp as HDC, lp == item(ID_LOG))
+        }
         WM_CTLCOLORSTATIC => {
             // The read-only conversation on a white background.
             if lp == item(ID_LOG) {
@@ -80,6 +92,11 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 return GetSysColorBrush(COLOR_WINDOW);
             }
             DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_SETTINGCHANGE => {
+            crate::theme::refresh_saved();
+            crate::theme::redraw(hwnd);
+            0
         }
         WM_CLOSE => {
             DestroyWindow(hwnd);
@@ -151,6 +168,8 @@ pub fn open(notify: HWND, title: &str, intro: &str, mode: Mode, history: &[(bool
             return;
         }
         WINDOW.with(|x| x.set(hwnd));
+        crate::theme::refresh_saved();
+        crate::theme::title_bar(hwnd);
         let mut rc = RECT::default();
         GetClientRect(hwnd, &mut rc);
         let (cw, ch) = (rc.right, rc.bottom);
@@ -178,6 +197,7 @@ pub fn open(notify: HWND, title: &str, intro: &str, mode: Mode, history: &[(bool
         for (user, text) in history {
             append(if *user { tr("Du", "You") } else { name }, text);
         }
+        crate::theme::redraw(hwnd);
         ShowWindow(hwnd, SW_SHOWNORMAL);
         SetForegroundWindow(hwnd);
         SetFocus(input);

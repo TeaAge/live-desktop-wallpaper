@@ -15,6 +15,8 @@ mod chat;
 #[cfg(windows)]
 mod desk;
 #[cfg(windows)]
+mod dragon;
+#[cfg(windows)]
 mod ffi;
 #[cfg(windows)]
 mod host;

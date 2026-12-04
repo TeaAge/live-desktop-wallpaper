@@ -1,21 +1,16 @@
-# Signieren der exe
+# Signing the executable
 
-Ohne Signatur zeigt Windows beim ersten Start „Der Computer wurde durch Windows geschützt“.
-Mit einer Code-Signatur verschwindet die Warnung, sobald das Zertifikat genug Ansehen hat.
+Without a signature, Windows displays “Windows protected your PC” the first time the program is launched. A code-signing certificate removes the warning once it has built up enough reputation.
 
-## Kostenlos für Open Source: SignPath Foundation
+## Free for open source: SignPath Foundation
 
-1. Auf <https://signpath.org> das Projekt anmelden (GitHub-Repository, Lizenz, Beschreibung).
-   Das muss der Inhaber des Repositorys selbst tun.
-2. Nach der Freigabe im SignPath-Projekt ein „Artifact configuration“ für eine einzelne
-   PE-Datei anlegen und eine Signing Policy (z. B. `release-signing`).
-3. Im GitHub-Repository unter Settings → Secrets and variables → Actions eintragen:
+1. Register the project at <https://signpath.org> (GitHub repository, license, description). The repository owner must do this.
+2. After approval, create an “Artifact configuration” for a single PE file in the SignPath project and a signing policy (e.g. `release-signing`).
+3. In the GitHub repository, go to Settings → Secrets and variables → Actions and add:
    - Secrets: `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`
-   - Variablen: `SIGNPATH_PROJECT`, `SIGNPATH_POLICY`
-4. Ab dann signiert `.github/workflows/release.yml` jede getaggte Version automatisch, bevor die
-   Prüfsumme berechnet und der Release-Entwurf angelegt wird.
+   - Variables: `SIGNPATH_PROJECT`, `SIGNPATH_POLICY`
+4. From then on, `.github/workflows/release.yml` automatically signs every tagged version before calculating the checksum and creating the draft release.
 
 ## Alternative: Azure Trusted Signing
 
-Etwa 10 US-Dollar im Monat, Identitätsprüfung durch Microsoft. Eingebunden würde es an
-derselben Stelle im Workflow (Schritt „Sign“) mit `azure/trusted-signing-action`.
+About US$10 per month, with identity verification by Microsoft. It would be integrated at the same point in the workflow (the “Sign” step) using `azure/trusted-signing-action`.

@@ -18,9 +18,14 @@ pub fn render(text: &str, s: f32, img: &mut Image) -> (i32, i32) {
     let (w, h) = (bw as usize + 2, (bh + tail) as usize + 2);
     *img = Image::new(w, h);
     let r = 14.0 * s;
-    let fill = [246.0, 250.0, 252.0]; // BGR, warm white
-    let ink = [70.0, 50.0, 52.0];
-    let line = [150.0, 140.0, 140.0];
+    let (fill, ink, line) = if crate::theme::high_contrast() {
+        let color = |index| { let c = unsafe { GetSysColor(index) }; [(c >> 16 & 255) as f32, (c >> 8 & 255) as f32, (c & 255) as f32] };
+        (color(5), color(8), color(8))
+    } else if crate::theme::dark(false) {
+        ([42.0, 40.0, 40.0], [235.0, 235.0, 235.0], [140.0, 140.0, 140.0])
+    } else {
+        ([246.0, 250.0, 252.0], [70.0, 50.0, 52.0], [150.0, 140.0, 140.0])
+    };
     let c1 = (pad as f32 + 10.0 * s, bh as f32 + 8.0 * s, 5.5 * s);
     let c2 = (pad as f32 + 3.0 * s, bh as f32 + 18.0 * s, 3.2 * s);
     for y in 0..h {

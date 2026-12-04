@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub const COMPANION_SLOTS: std::ops::RangeInclusive<u8> = 2..=5;
+
 pub const SIZE_CHOICES: [f32; 4] = [0.75, 1.0, 1.35, 1.8];
 pub const QUALITY_NAMES: [&str; 3] = ["sparsam", "normal", "hoch"];
 
@@ -25,6 +27,11 @@ pub struct Config {
     pub pixel: bool,
     /// Other cats drop by now and then.
     pub visitors: bool,
+    pub companions: Vec<u8>,
+    /// A rare pixel-art dragon may visit the desktop.
+    pub dragon: bool,
+    /// Visit frequency, 0 (rare) through 2 (less rare).
+    pub dragon_frequency: u8,
     pub live_in_cat_house: bool,
     pub primary_only: bool,
     pub hide_from_capture: bool,
@@ -61,6 +68,9 @@ impl Default for Config {
             quality: 1,
             pixel: true,
             visitors: true,
+            companions: Vec::new(),
+            dragon: true,
+            dragon_frequency: 0,
             live_in_cat_house: true,
             primary_only: false,
             hide_from_capture: false,
@@ -125,7 +135,14 @@ impl Config {
                 "spieltoene" => c.play_sounds = on(v),
                 "lautstaerke" => c.volume = num(v).unwrap_or(0.6).clamp(0.0, 1.0),
                 "aussehen" => c.pixel = !v.trim().eq_ignore_ascii_case("fell"),
+                "begleiter" => {
+                    c.companions = v.split(',').filter_map(|s| s.trim().parse::<u8>().ok()).filter(|n| COMPANION_SLOTS.contains(n)).collect();
+                    c.companions.sort_unstable();
+                    c.companions.dedup();
+                }
                 "besuch" => c.visitors = !matches!(v.trim().to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
+                "drache" => c.dragon = on(v),
+                "drachenhaeufigkeit" => c.dragon_frequency = v.parse().unwrap_or(0).min(2),
                 "katzenhaus" => c.live_in_cat_house = on(v),
                 "qualitaet" => c.quality = QUALITY_NAMES.iter().position(|q| *q == v.to_lowercase()).or_else(|| v.parse().ok()).unwrap_or(1).min(2) as u8,
                 "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
@@ -168,7 +185,10 @@ impl Config {
         kv("lautstaerke", &format!("{}", self.volume));
         kv("qualitaet", QUALITY_NAMES[self.quality.min(2) as usize]);
         kv("aussehen", if self.pixel { "pixel" } else { "fell" });
+        kv("begleiter", &self.companions.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
         kv("besuch", if self.visitors { "an" } else { "aus" });
+        kv("drache", word(self.dragon));
+        kv("drachenhaeufigkeit", &self.dragon_frequency.min(2).to_string());
         kv("katzenhaus", word(self.live_in_cat_house));
         kv("monitore", if self.primary_only { "haupt" } else { "alle" });
         kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
@@ -208,6 +228,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn companion_slots_are_bounded_and_unique() {
+        let c = Config::parse("begleiter=4,2,4,0,9,broken");
+        assert_eq!(c.companions, vec![2, 4]);
+        assert_eq!(Config::parse(&c.to_text()).companions, vec![2, 4]);
+        assert!(Config::default().companions.is_empty());
+    }
+
+    #[test]
     fn round_trip_keeps_everything() {
         let mut c = Config { name: "Minka".into(), size: 1.35, coat: 3, seed: 987654321, sounds: true, quality: 2, live_in_cat_house: false, primary_only: true, ai_cloud: true, ..Config::default() };
         c.other.push(("zukunft".into(), "42".into()));
@@ -220,6 +248,17 @@ mod tests {
         assert!(Config::default().live_in_cat_house);
         assert!(!Config::parse("katzenhaus=aus").live_in_cat_house);
         assert!(Config::parse("katzenhaus=an").live_in_cat_house);
+    }
+
+    #[test]
+    fn dragon_settings_round_trip_and_frequency_is_bounded() {
+        let c = Config::parse("drache=aus\ndrachenhaeufigkeit=99");
+        assert!(!c.dragon);
+        assert_eq!(c.dragon_frequency, 2);
+        let back = Config::parse(&c.to_text());
+        assert_eq!(back.dragon, c.dragon);
+        assert_eq!(back.dragon_frequency, c.dragon_frequency);
+        assert_eq!(Config::parse("drachenhaeufigkeit=-1").dragon_frequency, 0);
     }
 
     #[test]

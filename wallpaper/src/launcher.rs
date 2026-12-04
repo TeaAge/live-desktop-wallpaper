@@ -40,6 +40,15 @@ const ID_MODE_PLAYLIST: u32 = 306;
 const ID_TARGET: u32 = 330; // 330 all, 331.. monitors, then spanned
 const ID_AUTOSTART: u32 = 313;
 const ID_LANGUAGE: u32 = 314;
+const ID_DESIGN: u32 = 316;
+const ID_SEARCH: u32 = 317;
+const ID_FILTER: u32 = 318;
+const ID_PREVIEW: u32 = 319;
+const ID_FAVORITE: u32 = 321;
+const ID_MOVE_UP: u32 = 322;
+const ID_MOVE_DOWN: u32 = 323;
+const ID_MONITOR_MAP: u32 = 324;
+const ID_PAGE_DEFAULTS: u32 = 325;
 const ID_CAT: u32 = 315;
 const ID_TAB: u32 = 302;
 const ID_ADD_FILE: u32 = 303;
@@ -52,9 +61,9 @@ const ID_OTHER: u32 = 320;
 const WIDTH: i32 = 920;
 const HEIGHT: i32 = 640;
 const LIST_X: i32 = 20;
-const LIST_Y: i32 = 176;
+const LIST_Y: i32 = 210;
 const LIST_W: i32 = 470;
-const LIST_H: i32 = 366;
+const LIST_H: i32 = 332;
 const TAB_X: i32 = 508;
 const TAB_Y: i32 = 84;
 const TAB_W: i32 = WIDTH - 20 - TAB_X;
@@ -201,10 +210,14 @@ enum Msg {
     Thumb(usize),
     Dropped(Vec<PathBuf>),
     Timer(usize),
+    Theme,
+    Search,
 }
 
 thread_local! {
     static QUEUE: RefCell<Vec<Msg>> = const { RefCell::new(Vec::new()) };
+    /// Programmatic population must not look like a user edit.
+    static SUPPRESS_COMMANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 /// Static texts drawn in gray (hints).
 static GRAY: Mutex<Vec<isize>> = Mutex::new(Vec::new());
@@ -231,6 +244,7 @@ fn push(m: Msg) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_COMMAND => {
+            if SUPPRESS_COMMANDS.get() { return 0; }
             // Buttons (and Enter/Esc via IsDialogMessage) send notification code 0.
             let (id, code) = ((wp & 0xFFFF) as u32, (wp >> 16) & 0xFFFF);
             if code == 0 {
@@ -238,7 +252,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             } else if code == CBN_SELCHANGE {
                 push(Msg::ComboChanged(id));
             } else if code == EN_CHANGE {
-                push(Msg::Edited);
+                push(if id == ID_SEARCH { Msg::Search } else { Msg::Edited });
             }
             0
         }
@@ -298,6 +312,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             push(Msg::Timer(wp));
             0
         }
+        WM_ERASEBKGND if crate::theme::dark(false) => {
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect);
+            FillRect(wp as HDC, &rect, crate::theme::brush(false));
+            1
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN if crate::theme::dark(false) => {
+            crate::theme::control_color(wp as HDC, msg != WM_CTLCOLORBTN)
+        }
+        WM_CTLCOLORSTATIC if crate::theme::dark(false) => {
+            crate::theme::control_color(wp as HDC, false)
+        }
         WM_CTLCOLORSTATIC => {
             let hdc = wp as HDC;
             SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
@@ -307,6 +333,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 SetTextColor(hdc, 0x0050_8A1E); // green (COLORREF is 0x00BBGGRR)
             }
             GetSysColorBrush(COLOR_WINDOW)
+        }
+        WM_SETTINGCHANGE => {
+            push(Msg::Theme);
+            0
         }
         WM_CLOSE => {
             // Through the queue: a change still waiting to be applied is saved first.
@@ -319,6 +349,119 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+const MONITOR_MAP_CLASS: &str = "WindmillMonitorMap";
+const MAP_MONITOR_BASE: u32 = 5000;
+static MONITOR_MAP_OWNER: AtomicIsize = AtomicIsize::new(0);
+
+/// Fit actual virtual-screen coordinates, including negative origins, without overlapping buttons.
+fn monitor_layout(rects: &[RECT], width: i32, height: i32) -> Option<Vec<RECT>> {
+    if rects.is_empty() || width <= 0 || height <= 0 { return None; }
+    let left = rects.iter().map(|r| r.left as i64).min()?;
+    let top = rects.iter().map(|r| r.top as i64).min()?;
+    let right = rects.iter().map(|r| r.right as i64).max()?;
+    let bottom = rects.iter().map(|r| r.bottom as i64).max()?;
+    if right <= left || bottom <= top { return None; }
+    let scale = (width as f64 / (right - left) as f64).min(height as f64 / (bottom - top) as f64);
+    let out: Vec<RECT> = rects.iter().map(|r| RECT {
+        left: ((r.left as i64 - left) as f64 * scale).round() as i32,
+        top: ((r.top as i64 - top) as f64 * scale).round() as i32,
+        right: ((r.right as i64 - left) as f64 * scale).round() as i32 - 3,
+        bottom: ((r.bottom as i64 - top) as f64 * scale).round() as i32 - 3,
+    }).collect();
+    if out.iter().any(|r| r.width() < 80 || r.height() < 35) { return None; }
+    for (i, a) in out.iter().enumerate() {
+        if out[i + 1..].iter().any(|b| a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) { return None; }
+    }
+    Some(out)
+}
+
+unsafe extern "system" fn monitor_map_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = (wp & 0xffff) as u32;
+            if id == IDCANCEL { DestroyWindow(hwnd); return 0; }
+            if (MAP_MONITOR_BASE..MAP_MONITOR_BASE + 16).contains(&id) {
+                let owner = MONITOR_MAP_OWNER.load(Ordering::Relaxed);
+                if owner != 0 { PostMessageW(owner, WM_COMMAND, (ID_TARGET + 1 + id - MAP_MONITOR_BASE) as usize, 0); }
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_CLOSE => { DestroyWindow(hwnd); 0 }
+        WM_KEYDOWN if wp == 0x1b => { DestroyWindow(hwnd); 0 }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe fn open_monitor_map(owner: HWND, expected: &[Vec<u16>], scale: f32) {
+    let monitors = desktop::monitors();
+    if monitors.len() > 16 || monitors.iter().map(|m| &m.device).ne(expected.iter()) {
+        message_box(owner, tr("Die Monitore haben sich geändert. Bitte öffne die Einstellungen erneut.", "The monitors changed. Please reopen settings."), MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    let old = FindWindowW(wide(MONITOR_MAP_CLASS).as_ptr(), std::ptr::null());
+    if old != 0 { DestroyWindow(old); }
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(|| {
+        let class = wide(MONITOR_MAP_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, style: 0, lpfnWndProc: Some(monitor_map_proc),
+            cbClsExtra: 0, cbWndExtra: 0, hInstance: GetModuleHandleW(std::ptr::null()), hIcon: 0,
+            hCursor: LoadCursorW(0, 32512 as *const u16), hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            lpszMenuName: std::ptr::null(), lpszClassName: class.as_ptr(), hIconSm: 0,
+        };
+        RegisterClassExW(&wc);
+    });
+    let px = |n: i32| (n as f32 * scale).round() as i32;
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    let mut bounds = RECT { left: 0, top: 0, right: px(560), bottom: px(360) };
+    AdjustWindowRectEx(&mut bounds, style, 0, 0);
+    let hwnd = CreateWindowExW(0, wide(MONITOR_MAP_CLASS).as_ptr(), wide(tr("Monitore wählen", "Choose monitor")).as_ptr(), style,
+        CW_USEDEFAULT, CW_USEDEFAULT, bounds.width(), bounds.height(), owner, 0, GetModuleHandleW(std::ptr::null()), std::ptr::null_mut());
+    if hwnd == 0 { return; }
+    MONITOR_MAP_OWNER.store(owner, Ordering::Relaxed);
+    let rects: Vec<RECT> = monitors.iter().map(|m| m.rect).collect();
+    let layout = monitor_layout(&rects, 520, 285);
+    let caption = if layout.is_some() { tr("Monitor für einen eigenen Hintergrund auswählen:", "Choose a monitor for its own wallpaper:") }
+        else { tr("Anordnung zu klein oder überlappend; Monitor aus der Liste wählen:", "Layout too small or overlapping; choose a monitor from the list:") };
+    let inst = GetModuleHandleW(std::ptr::null());
+    CreateWindowExW(0, wide("STATIC").as_ptr(), wide(caption).as_ptr(), WS_CHILD | WS_VISIBLE | SS_LEFT, px(20), px(12), px(520), px(32), hwnd, 0, inst, std::ptr::null_mut());
+    for (i, _) in monitors.iter().enumerate() {
+        let r = layout.as_ref().map(|v| v[i]).unwrap_or_else(|| {
+            let col = i / 8; let row = i % 8;
+            RECT { left: col as i32 * 260, top: row as i32 * 35, right: col as i32 * 260 + 250, bottom: row as i32 * 35 + 31 }
+        });
+        let label = format!("{} {}", tr("Monitor", "Monitor"), i + 1);
+        CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(&label).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            px(20 + r.left), px(55 + r.top), px(r.width()), px(r.height()), hwnd, (MAP_MONITOR_BASE + i as u32) as HMENU, inst, std::ptr::null_mut());
+    }
+    crate::theme::title_bar(hwnd);
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+}
+
+fn move_playlist(items: &mut [String], value: &str, delta: i32) -> bool {
+    let Some(index) = items.iter().position(|v| v.eq_ignore_ascii_case(value)) else { return false };
+    let next = index as i64 + i64::from(delta);
+    if !(0..items.len() as i64).contains(&next) { return false; }
+    items.swap(index, next as usize);
+    true
+}
+
+fn matches_filter(entry: &Entry, query: &str, kind: usize, favorites: &[String]) -> bool {
+    let matches_kind = match kind {
+        1 => entry.kind == Kind::Simulation,
+        2 => entry.kind == Kind::Shader,
+        3 => entry.kind == Kind::Video,
+        4 => entry.kind == Kind::Image,
+        5 => entry.kind == Kind::Gif,
+        6 => entry.kind == Kind::Folder,
+        7 => favorites.iter().any(|f| f.eq_ignore_ascii_case(&entry.value)),
+        _ => true,
+    };
+    matches_kind && (query.is_empty() || entry.title.to_lowercase().contains(query) || entry.value.to_lowercase().contains(query))
 }
 
 // ---- the launcher -----------------------------------------------------------------------------
@@ -355,6 +498,7 @@ struct Controls {
     mouse: HWND,
     hotkeys: HWND,
     language: HWND,
+    design: HWND,
     updates: HWND,
     autostart: HWND,
     /// The desktop cat (her own process): on and off at once, not with "Apply".
@@ -398,11 +542,17 @@ struct Launcher {
     refresh: u32,
     /// Settings as last loaded or saved; the fields not shown (seed) come from here.
     settings: Settings,
+    theme_stamp: Option<std::time::SystemTime>,
+    dirty: bool,
     entries: Vec<Entry>,
+    visible: Vec<usize>,
+    search: HWND,
+    filter: HWND,
     list: HWND,
     images: isize,
     thumbs: thumbs::Shared,
     monitors: usize,
+    monitor_devices: Vec<Vec<u16>>,
     /// Monitors: 0 the same everywhere, 1 each its own, 2 spanned.
     mode: u32,
     /// The monitor a click picks for while each has its own.
@@ -410,6 +560,7 @@ struct Launcher {
     /// "One wallpaper" / "Playlist" and the monitor buttons (all, each monitor, spanned).
     mode_buttons: [HWND; 2],
     target_buttons: Vec<HWND>,
+    monitor_map: HWND,
     /// Interval and shuffle, shown instead of the monitor buttons for a playlist.
     playlist_row: Vec<HWND>,
     /// What a click on a picture does.
@@ -418,6 +569,10 @@ struct Launcher {
     picks: Vec<String>,
     /// Ticked entries: the playlist.
     playlist: Vec<String>,
+    favorites: Vec<String>,
+    favorite: HWND,
+    move_buttons: [HWND; 2],
+    last_preview: Option<String>,
     playlist_mode: bool,
     /// The windmill's rows on the look tab, and the note shown instead when it is not chosen.
     windmill_rows: Vec<HWND>,
@@ -449,20 +604,26 @@ pub fn run() {
         CoInitializeEx(std::ptr::null_mut(), 0x2);
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES };
         InitCommonControlsEx(&icc);
-        let Some(mut l) = Launcher::create() else {
+        SUPPRESS_COMMANDS.set(true);
+        let created = Launcher::create();
+        SUPPRESS_COMMANDS.set(false);
+        let Some(mut l) = created else {
             message_box(0, tr("Das Einstellungsfenster konnte nicht geöffnet werden.", "The settings window could not be opened."), MB_OK | MB_ICONERROR);
             return;
         };
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-            if IsDialogMessageW(l.hwnd, &mut msg) == 0 {
+            let map = FindWindowW(wide(MONITOR_MAP_CLASS).as_ptr(), std::ptr::null());
+            if (map == 0 || IsDialogMessageW(map, &mut msg) == 0) && IsDialogMessageW(l.hwnd, &mut msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             for m in QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut())) {
                 l.handle(m);
             }
+            crate::launcher_preview::pump();
         }
+        crate::launcher_preview::close();
         ImageList_Destroy(l.images);
     }
 }
@@ -522,15 +683,21 @@ impl Launcher {
         let m = desktop::primary_monitor();
         let (w, h) = (r.width(), r.height());
         let title = format!("Windmühle – {}", tr("Einstellungen", "Settings"));
+        let path = settings::path();
+        // Take the stamp before loading so a concurrent write is picked up by the timer.
+        let theme_stamp = settings::stamp(&path);
+        let settings = Settings::load(&path);
+        crate::theme::refresh(settings.design);
         let hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), wide(&title).as_ptr(), style, m.left + (m.width() - w) / 2, m.top + (m.height() - h) / 2, w, h, 0, 0, hinst, std::ptr::null_mut());
         if hwnd == 0 {
             return None;
         }
+        crate::theme::title_bar(hwnd);
         DragAcceptFiles(hwnd, 1);
         let face = wide("Segoe UI");
         let font = |pt: i32, weight: i32| CreateFontW(-(pt * dpi + 36) / 72, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        let settings = Settings::load(&settings::path());
         let entries = library::scan(&settings);
+        let detected_monitors = desktop::monitors();
         let mut l = Launcher {
             hwnd,
             hinst,
@@ -538,19 +705,30 @@ impl Launcher {
             font: font(9, FW_NORMAL),
             refresh: desktop::display_info().1,
             settings,
+            theme_stamp,
+            dirty: false,
             entries,
+            visible: Vec::new(),
+            search: 0,
+            filter: 0,
             list: 0,
             images: 0,
             thumbs: Arc::new(Mutex::new(Vec::new())),
-            monitors: desktop::monitors().len().max(1),
+            monitors: detected_monitors.len().max(1),
+            monitor_devices: detected_monitors.iter().map(|m| m.device.clone()).collect(),
             mode: 0,
             target: 0,
             mode_buttons: [0; 2],
             target_buttons: Vec::new(),
+            monitor_map: 0,
             playlist_row: Vec::new(),
             list_hint: 0,
             picks: Vec::new(),
             playlist: Vec::new(),
+            favorites: Vec::new(),
+            favorite: 0,
+            move_buttons: [0; 2],
+            last_preview: None,
             playlist_mode: false,
             windmill_rows: Vec::new(),
             windmill_note: 0,
@@ -576,6 +754,7 @@ impl Launcher {
         SendMessageW(l.tab, 0x130C, tab, 0); // TCM_SETCURSEL
         l.tab_index = tab;
         l.select_tab(tab);
+        l.apply_theme();
         SetTimer(hwnd, TIMER_REFRESH, 1000, std::ptr::null());
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
@@ -652,6 +831,8 @@ impl Launcher {
         let toggle = BS_RADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP;
         self.mode_buttons[0] = self.control("BUTTON", tr("Ein Hintergrund", "One wallpaper"), toggle | WS_GROUP, LIST_X, TAB_Y, 160, 28, ID_MODE_ONE);
         self.mode_buttons[1] = self.control("BUTTON", tr("Playlist (wechselt ab)", "Playlist (takes turns)"), toggle, LIST_X + 164, TAB_Y, 160, 28, ID_MODE_PLAYLIST);
+        self.move_buttons[0] = self.control("BUTTON", tr("Hoch", "Move up"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 330, TAB_Y, 67, 28, ID_MOVE_UP);
+        self.move_buttons[1] = self.control("BUTTON", tr("Runter", "Move down"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 402, TAB_Y, 68, 28, ID_MOVE_DOWN);
 
         // Second row: the monitors (one wallpaper) or interval and order (playlist).
         let row = TAB_Y + 34;
@@ -660,12 +841,13 @@ impl Launcher {
             labels.extend((1..=self.monitors).map(|i| format!("{} {i}", tr("Nur Monitor", "Only monitor"))));
             labels.push(tr("Über alle gespannt", "Spanned over all").into());
             let n = labels.len() as i32;
-            let w = (LIST_W - 4 * (n - 1)) / n;
+            let w = (LIST_W - 94 - 4 * (n - 1)) / n;
             for (k, label) in labels.iter().enumerate() {
                 let style = if k == 0 { toggle | WS_GROUP } else { toggle };
                 let b = self.control("BUTTON", label, style, LIST_X + k as i32 * (w + 4), row, w, 26, ID_TARGET + k as u32);
                 self.target_buttons.push(b);
             }
+            self.monitor_map = self.control("BUTTON", tr("Anordnung …", "Layout …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + LIST_W - 90, row, 90, 26, ID_MONITOR_MAP);
         }
         let lab = self.control("STATIC", tr("Wechsel", "Change"), SS_LEFT, LIST_X, row + 4, 60, 20, 0);
         let mins: Vec<String> = PLAYLIST_MINUTES.iter().map(|&m| minutes_short(m)).collect();
@@ -677,8 +859,17 @@ impl Launcher {
         self.playlist_row = vec![lab, self.c.playlist_minutes, self.c.shuffle];
 
         // Third row: what a click does. Then the pictures.
-        self.list_hint = self.control("STATIC", "", SS_LEFT, LIST_X, row + 34, LIST_W, 20, 0);
+        self.list_hint = self.control("STATIC", "", SS_LEFT, LIST_X, row + 34, 300, 20, 0);
+        self.favorite = self.control("BUTTON", tr("Favorit", "Favorite"), BS_AUTOCHECKBOX | WS_TABSTOP, LIST_X + 310, row + 32, 160, 22, ID_FAVORITE);
         gray(self.list_hint);
+        self.control("STATIC", tr("Suchen", "Search"), SS_LEFT, LIST_X, 182, 55, 20, 0);
+        self.search = self.control_ex(WS_EX_CLIENTEDGE, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, LIST_X + 57, 178, 166, 24, ID_SEARCH);
+        self.control("STATIC", tr("Typ", "Type"), SS_LEFT, LIST_X + 232, 182, 38, 20, 0);
+        self.filter = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, LIST_X + 272, 178, 198, 250, ID_FILTER);
+        for label in [tr("Alle Typen", "All types"), tr("Simulationen", "Simulations"), tr("Shader", "Shaders"), tr("Videos", "Videos"), tr("Bilder", "Images"), tr("GIF", "GIF"), tr("Diashows", "Slide shows"), tr("Favoriten", "Favorites")] {
+            SendMessageW(self.filter, CB_ADDSTRING, 0, wide(label).as_ptr() as LPARAM);
+        }
+        SendMessageW(self.filter, CB_SETCURSEL, 0, 0);
         self.list = self.control_ex(WS_EX_CLIENTEDGE, "SysListView32", "", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE | WS_TABSTOP | WS_GROUP, LIST_X, LIST_Y, LIST_W, LIST_H, ID_LIST);
         SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER as usize, LVS_EX_DOUBLEBUFFER as isize);
         self.images = ImageList_Create(thumbs::W as i32, thumbs::H as i32, ILC_COLOR32, 64, 32);
@@ -688,8 +879,7 @@ impl Launcher {
         let by = LIST_Y + LIST_H + 8;
         self.control("BUTTON", tr("Andere Datei …", "Other file …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X, by, 130, 28, ID_ADD_FILE);
         self.control("BUTTON", tr("Ordner hinzufügen …", "Add folder …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 138, by, 150, 28, ID_ADD_FOLDER);
-        let tip = self.control("STATIC", tr("Videos, Bilder und Ordner\nkannst du hierher ziehen", "You can drop videos,\npictures and folders here"), SS_RIGHT, LIST_X + 292, by - 2, LIST_W - 292, 36, 0);
-        gray(tip);
+        self.control("BUTTON", tr("Live-Vorschau …", "Live preview …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 292, by, LIST_W - 292, 28, ID_PREVIEW);
 
         // Right: tabs.
         self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS | WS_GROUP, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
@@ -777,9 +967,11 @@ impl Launcher {
         self.c.hotkeys = self.row_check(3, 6, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER);
         let langs: Vec<String> = [tr("Wie Windows", "Like Windows"), "Deutsch", "English"].iter().map(|s| s.to_string()).collect();
         self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
-        self.c.updates = self.row_check(3, 8, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
-        self.c.autostart = self.row_check(3, 9, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
-        self.c.cat = self.row_check(3, 10, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
+        let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
+        self.c.design = self.row_combo(3, 8, tr("Design", "Appearance"), &designs, ID_DESIGN);
+        self.c.updates = self.row_check(3, 9, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
+        self.c.autostart = self.row_check(3, 10, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
+        self.c.cat = self.row_check(3, 11, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
 
         // The tab control goes below its pages (the first child is on top otherwise).
         SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -788,6 +980,7 @@ impl Launcher {
         let y = HEIGHT - 20 - 30;
         self.control("BUTTON", tr("Standardwerte …", "Defaults …"), BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 20, y, 120, 30, ID_DEFAULTS);
         self.uninstall = self.control("BUTTON", tr("Deinstallieren …", "Uninstall …"), BS_PUSHBUTTON | WS_TABSTOP, 148, y, 130, 30, ID_UNINSTALL);
+        self.control("BUTTON", tr("Abschnitt zurücksetzen …", "Reset section …"), BS_PUSHBUTTON | WS_TABSTOP, 286, y, 170, 30, ID_PAGE_DEFAULTS);
         self.stop = self.control("BUTTON", tr("Hintergrund beenden", "Stop wallpaper"), BS_PUSHBUTTON | WS_TABSTOP, WIDTH - 20 - 130 - 8 - 160, y, 160, 30, ID_STOP);
         self.start = self.control("BUTTON", tr("Starten", "Start"), BS_DEFPUSHBUTTON | WS_TABSTOP, WIDTH - 20 - 130, y, 130, 30, ID_START);
     }
@@ -831,12 +1024,15 @@ impl Launcher {
             SendMessageW(b, BM_SETCHECK, (k == active) as usize, 0);
             ShowWindow(b, if self.playlist_mode { 0 } else { SW_SHOW });
         }
+        if self.monitor_map != 0 { ShowWindow(self.monitor_map, if self.playlist_mode { 0 } else { SW_SHOW }); }
         for &h in &self.playlist_row {
             ShowWindow(h, if self.playlist_mode { SW_SHOW } else { 0 });
         }
         let boxes = if self.playlist_mode { LVS_EX_CHECKBOXES } else { 0 };
         SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_CHECKBOXES as usize, boxes as isize);
+        for &button in &self.move_buttons { ShowWindow(button, if self.playlist_mode { SW_SHOW } else { 0 }); }
         self.update_hint();
+        self.update_favorite();
         self.fill_list();
         self.show_windmill_rows();
     }
@@ -857,6 +1053,11 @@ impl Launcher {
                 _ => tr("Klicke auf ein Bild – es läuft auf allen Monitoren.", "Click a picture – it runs on all monitors.").to_string(),
             }
         };
+        let text = if self.playlist_mode {
+            if let Some((i, title)) = self.playlist_selection().and_then(|v| self.playlist.iter().position(|p| p.eq_ignore_ascii_case(v)).map(|i| (i, self.entries.iter().find(|e| e.value.eq_ignore_ascii_case(v)).map_or(v, |e| e.title.as_str())))) {
+                format!("{}: {} ({}/{})", tr("Reihenfolge", "Order"), title, i + 1, self.playlist.len())
+            } else { text }
+        } else { text };
         SetWindowTextW(self.list_hint, wide(&text).as_ptr());
     }
 
@@ -896,11 +1097,17 @@ impl Launcher {
         ImageList_Remove(self.images, -1);
         let blank = vec![40u8; (thumbs::W * thumbs::H * 4) as usize];
         let pics = self.thumbs.lock().map(|v| v.clone()).unwrap_or_default();
+        let query = text(self.search).to_lowercase();
+        let kind = SendMessageW(self.filter, CB_GETCURSEL, 0, 0).max(0) as usize;
+        self.visible = self.entries.iter().enumerate().filter(|(_, e)| matches_filter(e, &query, kind, &self.favorites)).map(|(i, _)| i).collect();
+        let mut visible = self.visible.iter().copied().enumerate().peekable();
         for (i, e) in self.entries.iter().enumerate() {
             let pic = pics.get(i).and_then(|p| p.as_ref()).unwrap_or(&blank);
             let bmp = CreateBitmap(thumbs::W as i32, thumbs::H as i32, 1, 32, pic.as_ptr() as *const std::ffi::c_void);
             ImageList_Add(self.images, bmp, 0);
             DeleteObject(bmp);
+            if visible.peek().map(|(_, index)| *index) != Some(i) { continue; }
+            let row = visible.next().unwrap().0;
             let label = match e.kind {
                 Kind::Simulation => e.title.clone(),
                 k => format!("{} ({})", e.title, k.label()),
@@ -908,7 +1115,7 @@ impl Launcher {
             let mut text = wide(&label);
             let item = LVITEMW {
                 mask: LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM,
-                iItem: i as i32,
+                iItem: row as i32,
                 iSubItem: 0,
                 state: 0,
                 stateMask: 0,
@@ -926,11 +1133,27 @@ impl Launcher {
             SendMessageW(self.list, LVM_INSERTITEMW, 0, &item as *const LVITEMW as LPARAM);
             if self.playlist_mode {
                 let checked = self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&e.value));
-                self.set_state(i as i32, if checked { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
+                self.set_state(row as i32, if checked { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
             }
         }
         FILLING.set(false);
         self.select_current();
+    }
+
+    fn playlist_selection(&self) -> Option<&str> {
+        self.last_preview.as_deref().filter(|v| self.playlist.iter().any(|p| p.eq_ignore_ascii_case(v))).or_else(|| self.playlist.first().map(String::as_str))
+    }
+
+    fn selected_value(&self) -> Option<&str> {
+        if self.playlist_mode { self.last_preview.as_deref().or_else(|| self.playlist.first().map(String::as_str)) }
+        else { self.picks.get(if self.mode == 1 { self.target } else { 0 }).map(String::as_str) }
+    }
+
+    unsafe fn update_favorite(&self) {
+        let selected = self.selected_value();
+        EnableWindow(self.favorite, selected.is_some() as BOOL);
+        let checked = selected.is_some_and(|v| self.favorites.iter().any(|f| f.eq_ignore_ascii_case(v)));
+        SendMessageW(self.favorite, BM_SETCHECK, checked as usize, 0);
     }
 
     unsafe fn set_state(&self, item: i32, state: u32, mask: u32) {
@@ -948,7 +1171,7 @@ impl Launcher {
         if !self.playlist_mode {
             let m = if self.mode == 1 { self.target } else { 0 };
             let value = self.picks.get(m).cloned().unwrap_or_default();
-            if let Some(i) = self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(&value)) {
+            if let Some(i) = self.visible.iter().position(|&i| self.entries[i].value.eq_ignore_ascii_case(&value)) {
                 self.set_state(i as i32, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
                 SendMessageW(self.list, LVM_ENSUREVISIBLE, i, 0);
             }
@@ -959,6 +1182,7 @@ impl Launcher {
     /// Add or remove a picture from the playlist.
     unsafe fn toggle(&mut self, i: usize) {
         let Some(v) = self.entries.get(i).map(|e| e.value.clone()) else { return };
+        self.last_preview = Some(v.clone());
         let on = !self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&v));
         if on {
             self.playlist.push(v);
@@ -966,11 +1190,16 @@ impl Launcher {
             self.playlist.retain(|p| !p.eq_ignore_ascii_case(&v));
         }
         FILLING.set(true);
-        self.set_state(i as i32, if on { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
+        if let Some(row) = self.visible.iter().position(|&n| n == i) {
+            self.set_state(row as i32, if on { 2 << 12 } else { 1 << 12 }, LVIS_STATEIMAGEMASK);
+        }
         self.set_state(-1, 0, LVIS_SELECTED);
         FILLING.set(false);
-        SendMessageW(self.list, LVM_REDRAWITEMS, i, i as isize);
+        if let Some(row) = self.visible.iter().position(|&n| n == i) {
+            SendMessageW(self.list, LVM_REDRAWITEMS, row, row as isize);
+        }
         self.update_hint();
+        self.update_favorite();
         self.show_windmill_rows();
         self.changed();
     }
@@ -1013,6 +1242,7 @@ impl Launcher {
         }
         self.picks[m] = v;
         self.select_current();
+        self.update_favorite();
         self.show_windmill_rows();
         self.changed();
     }
@@ -1066,6 +1296,7 @@ impl Launcher {
             self.picks.extend((1..self.monitors).map(|i| s.wallpaper_for(i).to_string()));
         }
         self.playlist = s.playlist.clone();
+        self.favorites = s.favorites.clone();
         // A "playlist" of one never changes: that is one wallpaper.
         self.playlist_mode = s.playlist.len() > 1 && s.playlist_minutes > 0;
         let set_sel = |h: HWND, i: usize| SendMessageW(h, CB_SETCURSEL, i, 0);
@@ -1104,6 +1335,7 @@ impl Launcher {
         check(self.c.mouse, s.mouse);
         check(self.c.hotkeys, s.hotkeys);
         set_sel(self.c.language, s.language as usize);
+        set_sel(self.c.design, s.design as usize);
         check(self.c.updates, s.update_check);
         check(self.c.autostart, autostart);
         self.update_mode();
@@ -1128,7 +1360,8 @@ impl Launcher {
         s.sound_only_focus = self.checked(self.c.only_focus);
         s.sound_yield = self.checked(self.c.sound_yield);
         // The playlist is kept when "one wallpaper" is chosen, it only stops changing.
-        s.playlist = self.entries.iter().filter(|e| self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&e.value))).map(|e| e.value.clone()).collect();
+        s.playlist = self.playlist.clone();
+        s.favorites = self.favorites.clone();
         let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
         if self.playlist_mode && !s.playlist.is_empty() {
             s.playlist_minutes = PLAYLIST_MINUTES[sel(self.c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
@@ -1159,9 +1392,69 @@ impl Launcher {
         s.mouse = self.checked(self.c.mouse);
         s.hotkeys = self.checked(self.c.hotkeys);
         s.language = sel(self.c.language) as u32;
+        s.design = sel(self.c.design) as u32;
         s.update_check = self.checked(self.c.updates);
         s.clamp();
         s
+    }
+
+    /// Reset only controls on the selected page, leaving external switches and other pages alone.
+    unsafe fn reset_page(&mut self) {
+        let d = Settings::default();
+        let select = |h: HWND, i: usize| { SendMessageW(h, CB_SETCURSEL, i, 0); };
+        let check = |h: HWND, b: bool| { SendMessageW(h, BM_SETCHECK, b as usize, 0); };
+        match self.tab_index {
+            0 => {
+                select(self.c.fit, d.fit as usize);
+                for (field, control, values) in &self.c.combos {
+                    let wanted = field.get(&d);
+                    if let Some(i) = values.iter().position(|v| (v - wanted).abs() < 1e-6) { select(*control, i); }
+                }
+                check(self.c.show_progress, d.progress);
+            }
+            1 => {
+                check(self.c.sound, d.sound);
+                select(self.c.volume, VOLUMES.iter().position(|&v| v == d.volume).unwrap_or(0));
+                select(self.c.instrument, d.instrument as usize);
+                check(self.c.only_free, d.sound_only_free);
+                check(self.c.only_focus, d.sound_only_focus);
+                check(self.c.sound_yield, d.sound_yield);
+            }
+            2 => {
+                select(self.c.fade, FADES.iter().position(|&v| (v - d.fade).abs() < 1e-6).unwrap_or(0));
+                check(self.c.schedule, false);
+                SetWindowTextW(self.c.sched_time[0], wide("07:00").as_ptr());
+                SetWindowTextW(self.c.sched_time[1], wide("20:00").as_ptr());
+                select(self.c.sched_entry[0], 0);
+                select(self.c.sched_entry[1], 0);
+                SetWindowTextW(self.c.folders, wide("").as_ptr());
+            }
+            3 => {
+                select(self.c.battery, d.battery as usize);
+                check(self.c.pause_covered, d.pause_when_covered);
+                check(self.c.pause_remote, d.pause_remote);
+                SetWindowTextW(self.c.programs, wide("").as_ptr());
+                check(self.c.static_native, d.static_native);
+                check(self.c.mouse, d.mouse);
+                check(self.c.hotkeys, d.hotkeys);
+                select(self.c.language, d.language as usize);
+                select(self.c.design, d.design as usize);
+                check(self.c.updates, d.update_check);
+                crate::theme::refresh(d.design);
+                self.apply_theme();
+            }
+            _ => {}
+        }
+    }
+
+    unsafe fn apply_theme(&self) {
+        crate::theme::redraw(self.hwnd);
+        crate::launcher_preview::refresh_theme();
+        let (bg, text) = if crate::theme::dark(false) { (crate::theme::BACKGROUND, crate::theme::TEXT) } else { (GetSysColor(COLOR_WINDOW), GetSysColor(8)) };
+        SendMessageW(self.list, 0x1001, 0, bg as isize); // LVM_SETBKCOLOR
+        SendMessageW(self.list, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
+        SendMessageW(self.list, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
+        InvalidateRect(self.list, std::ptr::null(), 1);
     }
 
     unsafe fn checked(&self, h: HWND) -> bool {
@@ -1171,6 +1464,7 @@ impl Launcher {
     /// Something was changed: while the wallpaper runs it is saved and shown shortly after
     /// (a moment later, so typing or quick clicks are taken together).
     unsafe fn changed(&mut self) {
+        self.dirty = true;
         if RUNNING.load(Ordering::Relaxed) && !self.outdated {
             SetTimer(self.hwnd, TIMER_APPLY, 300, std::ptr::null());
         }
@@ -1179,8 +1473,12 @@ impl Launcher {
     /// Save and show the changes in the running wallpaper.
     unsafe fn apply_live(&mut self) {
         KillTimer(self.hwnd, TIMER_APPLY);
+        if !self.dirty || install::running() == 0 {
+            return;
+        }
         let s = self.read();
-        if s == self.settings || install::running() == 0 {
+        if s == self.settings {
+            self.dirty = false;
             return;
         }
         if let Err(e) = s.save(&settings::path()) {
@@ -1188,6 +1486,7 @@ impl Launcher {
             return;
         }
         self.settings = s;
+        self.dirty = false;
         install::reload_settings();
         self.note = Some(tr("Gespeichert.", "Saved."));
         self.refresh_status();
@@ -1232,8 +1531,24 @@ impl Launcher {
 
     unsafe fn handle(&mut self, m: Msg) {
         match m {
+            Msg::Theme => {
+                crate::theme::refresh(SendMessageW(self.c.design, CB_GETCURSEL, 0, 0).max(0) as u32);
+                self.apply_theme();
+            }
             Msg::Timer(TIMER_APPLY) => self.apply_live(),
             Msg::Timer(_) => {
+                let stamp = settings::stamp(&settings::path());
+                if stamp != self.theme_stamp {
+                    self.theme_stamp = stamp;
+                    let saved = Settings::load(&settings::path()).design;
+                    let selected = SendMessageW(self.c.design, CB_GETCURSEL, 0, 0).max(0) as u32;
+                    if selected == self.settings.design && saved != selected {
+                        self.settings.design = saved;
+                        SendMessageW(self.c.design, CB_SETCURSEL, saved as usize, 0);
+                        crate::theme::refresh(saved);
+                        self.apply_theme();
+                    }
+                }
                 let running = install::running() != 0;
                 if running != RUNNING.load(Ordering::Relaxed) {
                     self.note = None;
@@ -1251,7 +1566,9 @@ impl Launcher {
                         let bmp = CreateBitmap(thumbs::W as i32, thumbs::H as i32, 1, 32, pic.as_ptr() as *const std::ffi::c_void);
                         ImageList_Replace(self.images, i as i32, bmp, 0);
                         DeleteObject(bmp);
-                        SendMessageW(self.list, LVM_REDRAWITEMS, i, i as isize);
+                        if let Some(row) = self.visible.iter().position(|&n| n == i) {
+                            SendMessageW(self.list, LVM_REDRAWITEMS, row, row as isize);
+                        }
                     }
                 }
             }
@@ -1259,12 +1576,18 @@ impl Launcher {
                 if item < 0 {
                     return;
                 }
-                let i = item as usize;
+                let Some(&i) = self.visible.get(item as usize) else { return };
                 if self.playlist_mode {
+                    if new & LVIS_SELECTED != 0 && old & LVIS_SELECTED == 0 {
+                        self.last_preview = self.entries.get(i).map(|e| e.value.clone());
+                        self.update_hint();
+                        self.update_favorite();
+                    }
                     // The space bar ticks or unticks (clicks come as Msg::Clicked).
                     let (now, was) = ((new & LVIS_STATEIMAGEMASK) >> 12, (old & LVIS_STATEIMAGEMASK) >> 12);
                     if now != was && now != 0 && was != 0 {
                         let v = self.entries.get(i).map(|e| e.value.clone()).unwrap_or_default();
+                        self.last_preview = Some(v.clone());
                         if now == 2 {
                             if !self.playlist.iter().any(|p| p.eq_ignore_ascii_case(&v)) {
                                 self.playlist.push(v);
@@ -1282,7 +1605,7 @@ impl Launcher {
             }
             Msg::Clicked(item) => {
                 if self.playlist_mode && item >= 0 {
-                    self.toggle(item as usize);
+                    if let Some(&i) = self.visible.get(item as usize) { self.toggle(i); }
                 }
             }
             Msg::Command(ID_MODE_ONE) | Msg::Command(ID_MODE_PLAYLIST) => {
@@ -1302,6 +1625,40 @@ impl Launcher {
             Msg::Command(id) if (ID_TARGET..ID_TARGET + self.monitors as u32 + 2).contains(&id) => {
                 self.choose_target((id - ID_TARGET) as usize);
             }
+            Msg::Command(ID_MONITOR_MAP) => open_monitor_map(self.hwnd, &self.monitor_devices, self.scale),
+            Msg::Command(ID_PAGE_DEFAULTS) => {
+                let prompt = tr("Diesen Abschnitt auf die Standardwerte zurücksetzen? Andere Abschnitte bleiben erhalten. Autostart und Katze werden nicht geändert.", "Reset this section to defaults? Other sections are preserved. Autostart and the cat are not changed.");
+                if message_box(self.hwnd, prompt, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
+                    SUPPRESS_COMMANDS.set(true);
+                    self.reset_page();
+                    SUPPRESS_COMMANDS.set(false);
+                    self.changed();
+                }
+            }
+            Msg::Command(ID_MOVE_UP) | Msg::Command(ID_MOVE_DOWN) => {
+                let delta = if matches!(m, Msg::Command(ID_MOVE_UP)) { -1 } else { 1 };
+                if let Some(value) = self.playlist_selection().map(str::to_owned) {
+                    if move_playlist(&mut self.playlist, &value, delta) { self.update_hint(); self.changed(); }
+                }
+            }
+            Msg::Command(ID_FAVORITE) => {
+                if let Some(value) = self.selected_value().map(str::to_owned) {
+                    if self.checked(self.favorite) {
+                        if !self.favorites.iter().any(|v| v.eq_ignore_ascii_case(&value)) { self.favorites.push(value); }
+                    } else { self.favorites.retain(|v| !v.eq_ignore_ascii_case(&value)); }
+                    self.fill_list();
+                    self.changed();
+                }
+            }
+            Msg::Command(ID_PREVIEW) => {
+                let m = if self.mode == 1 { self.target } else { 0 };
+                let value = if self.playlist_mode { self.last_preview.as_ref().or_else(|| self.playlist.first()) } else { self.picks.get(m) };
+                if let Some(value) = value {
+                    if let Err(e) = crate::launcher_preview::open(self.hwnd, value, &self.read()) {
+                        message_box(self.hwnd, &e, MB_OK | MB_ICONINFORMATION);
+                    }
+                }
+            }
             Msg::Command(ID_CAT) => {
                 if self.checked(self.c.cat) {
                     let exe = if install::is_installed() { install::installed_exe() } else { std::env::current_exe().unwrap_or_default() };
@@ -1320,6 +1677,12 @@ impl Launcher {
                         message_box(self.hwnd, tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), MB_OK | MB_ICONWARNING);
                     }
                 }
+            }
+            Msg::Search | Msg::ComboChanged(ID_FILTER) => self.fill_list(),
+            Msg::ComboChanged(ID_DESIGN) => {
+                crate::theme::refresh(SendMessageW(self.c.design, CB_GETCURSEL, 0, 0).max(0) as u32);
+                self.apply_theme();
+                self.changed();
             }
             Msg::ComboChanged(ID_LANGUAGE) => {
                 self.note = Some(tr("Die Sprache gilt beim nächsten Öffnen.", "The language applies the next time this opens."));
@@ -1382,7 +1745,9 @@ impl Launcher {
                 if message_box(self.hwnd, ask, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
                     let cur = self.read();
                     let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, ..Settings::default() };
+                    SUPPRESS_COMMANDS.set(true);
                     self.show(&d, true);
+                    SUPPRESS_COMMANDS.set(false);
                     self.changed();
                 }
             }
@@ -1532,4 +1897,40 @@ unsafe fn pick_folder(owner: HWND) -> Option<PathBuf> {
     let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr()) != 0;
     CoTaskMemFree(pidl);
     ok.then(|| PathBuf::from(from_wide(&path)))
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_layout_keeps_negative_and_vertical_positions() {
+        let rects = [RECT { left: -1920, top: 0, right: 0, bottom: 1080 }, RECT { left: 0, top: -1080, right: 1920, bottom: 0 }];
+        let layout = monitor_layout(&rects, 520, 285).unwrap();
+        assert!(layout[0].left < layout[1].left);
+        assert!(layout[0].top > layout[1].top);
+        assert!(monitor_layout(&[rects[0], rects[0]], 520, 285).is_none());
+    }
+
+    #[test]
+    fn playlist_order_moves_without_losing_entries() {
+        let mut values = vec!["one".to_string(), "two".to_string(), "three".to_string()];
+        assert!(move_playlist(&mut values, "TWO", -1));
+        assert_eq!(values, ["two", "one", "three"]);
+        assert!(!move_playlist(&mut values, "two", -1));
+        assert!(move_playlist(&mut values, "two", 1));
+        assert_eq!(values, ["one", "two", "three"]);
+        assert!(!move_playlist(&mut values, "missing", 1));
+    }
+
+    #[test]
+    fn search_and_type_both_limit_results() {
+        let entry = Entry { title: "Sunny Forest".into(), kind: Kind::Image, source: "", value: "C:\\pictures\\Forest.png".into(), preview: None };
+        assert!(matches_filter(&entry, "forest", 4, &[]));
+        assert!(matches_filter(&entry, "pictures", 0, &[]));
+        assert!(!matches_filter(&entry, "ocean", 4, &[]));
+        assert!(!matches_filter(&entry, "forest", 3, &[]));
+        assert!(!matches_filter(&entry, "", 7, &[]));
+        assert!(matches_filter(&entry, "forest", 7, &[entry.value.to_uppercase()]));
+    }
 }

@@ -1,14 +1,19 @@
 //! Portable fixed-width packets for coordination between house processes.
 
 use windmill_cat::coat::COATS;
+use windmill_cat::house::{HouseMemory, HOUSES, MEMORY_WORDS, PACK_CATS};
 
 pub const MAX_ROOMS: usize = 16;
-pub const REQUEST_WORDS: usize = 8;
-pub const REPORT_WORDS: usize = 4 + MAX_ROOMS * 5 + 7;
+const PLATFORMS: usize = 2;
+const MAP_WORDS: usize = (HOUSES + PLATFORMS) * 4 + 2 + PLATFORMS * 2 + PACK_CATS * 3;
+const ROOM_WORDS: usize = 6 + MAP_WORDS;
+const RESIDENT_WORDS: usize = 8 + MEMORY_WORDS;
+pub const REQUEST_WORDS: usize = 8 + MEMORY_WORDS;
+pub const REPORT_WORDS: usize = 4 + MAX_ROOMS * ROOM_WORDS + RESIDENT_WORDS;
 pub const TIMEOUT_MS: u32 = 1800;
 
-const REQUEST_MAGIC: u32 = 0x4852_5101;
-const REPORT_MAGIC: u32 = 0x4852_5001;
+const REQUEST_MAGIC: u32 = 0x4852_5102;
+const REPORT_MAGIC: u32 = 0x4852_5002;
 const COORDS: std::ops::RangeInclusive<i32> = -1_000_000..=1_000_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,6 +42,7 @@ pub struct Request {
     pub intent: Intent,
     pub coat: usize,
     pub mood: Mood,
+    pub memory: HouseMemory,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +52,60 @@ pub struct Room {
     pub top: i32,
     pub right: i32,
     pub bottom: i32,
+    pub map: Option<RoomMap>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomMap {
+    pub doors: [[i32; 4]; HOUSES],
+    pub platforms: [[i32; 4]; PLATFORMS],
+    pub post: [i32; 2],
+    pub naps: [[i32; 2]; PLATFORMS],
+    pub cats: [Option<[i32; 2]>; PACK_CATS],
+}
+
+impl RoomMap {
+    fn encode(&self, words: &mut [u32]) {
+        let (boxes, rest) = words.split_at_mut((HOUSES + PLATFORMS) * 4);
+        for (slot, bounds) in boxes.chunks_exact_mut(4).zip(self.doors.iter().chain(&self.platforms)) {
+            slot.copy_from_slice(&bounds.map(|n| n as u32));
+        }
+        let (points, cats) = rest.split_at_mut((1 + PLATFORMS) * 2);
+        for (slot, point) in points.chunks_exact_mut(2).zip(std::iter::once(&self.post).chain(&self.naps)) {
+            slot.copy_from_slice(&point.map(|n| n as u32));
+        }
+        for (slot, cat) in cats.chunks_exact_mut(3).zip(self.cats) {
+            if let Some([x, y]) = cat {
+                slot.copy_from_slice(&[1, x as u32, y as u32]);
+            }
+        }
+    }
+
+    fn decode(words: &[u32]) -> Option<Self> {
+        if !words.iter().all(|n| COORDS.contains(&(*n as i32))) {
+            return None;
+        }
+        let (boxes, rest) = words.split_at((HOUSES + PLATFORMS) * 4);
+        let mut map = Self::default();
+        for (slot, bounds) in boxes.chunks_exact(4).zip(map.doors.iter_mut().chain(&mut map.platforms)) {
+            *bounds = [slot[0] as i32, slot[1] as i32, slot[2] as i32, slot[3] as i32];
+            if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] {
+                return None;
+            }
+        }
+        let (points, cats) = rest.split_at((1 + PLATFORMS) * 2);
+        for (slot, point) in points.chunks_exact(2).zip(std::iter::once(&mut map.post).chain(&mut map.naps)) {
+            *point = [slot[0] as i32, slot[1] as i32];
+        }
+        for (slot, cat) in cats.chunks_exact(3).zip(&mut map.cats) {
+            *cat = match slot {
+                [0, 0, 0] => None,
+                [1, x, y] => Some([*x as i32, *y as i32]),
+                _ => return None,
+            };
+        }
+        Some(map)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +117,8 @@ pub struct Resident {
     pub inside: bool,
     pub asleep: bool,
     pub clicks: u32,
+    pub memory: HouseMemory,
+    pub welcomed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,11 +130,14 @@ pub struct Report {
 
 impl Request {
     pub fn encode(&self) -> [u32; REQUEST_WORDS] {
-        [REQUEST_MAGIC, self.tick, self.ticket, self.room, self.intent as u32, self.coat as u32, self.mood as u32, 0]
+        let mut words = [0; REQUEST_WORDS];
+        words[..8].copy_from_slice(&[REQUEST_MAGIC, self.tick, self.ticket, self.room, self.intent as u32, self.coat as u32, self.mood as u32, 0]);
+        words[8..].copy_from_slice(&self.memory.values().map(u32::from));
+        words
     }
 
     pub fn decode(words: [u32; REQUEST_WORDS]) -> Option<Self> {
-        let [magic, tick, ticket, room, intent, coat, mood, reserved] = words;
+        let [magic, tick, ticket, room, intent, coat, mood, reserved, rest @ ..] = words;
         if magic != REQUEST_MAGIC || reserved != 0 || coat as usize >= COATS.len() {
             return None;
         }
@@ -88,7 +153,7 @@ impl Request {
             2 => Mood::Playful,
             _ => return None,
         };
-        Some(Self { tick, ticket, room, intent, coat: coat as usize, mood })
+        Some(Self { tick, ticket, room, intent, coat: coat as usize, mood, memory: decode_memory(&rest)? })
     }
 
     pub fn fresh(&self, now: u32) -> bool {
@@ -101,12 +166,16 @@ impl Report {
         let mut words = [0; REPORT_WORDS];
         let count = self.rooms.len().min(MAX_ROOMS);
         words[..4].copy_from_slice(&[REPORT_MAGIC, self.tick, count as u32, u32::from(self.resident.is_some())]);
-        let (rooms, resident) = words[4..].split_at_mut(MAX_ROOMS * 5);
-        for (slot, room) in rooms.chunks_exact_mut(5).zip(&self.rooms) {
-            slot.copy_from_slice(&[room.id, room.left as u32, room.top as u32, room.right as u32, room.bottom as u32]);
+        let (rooms, resident) = words[4..].split_at_mut(MAX_ROOMS * ROOM_WORDS);
+        for (slot, room) in rooms.chunks_exact_mut(ROOM_WORDS).zip(&self.rooms) {
+            slot[..6].copy_from_slice(&[room.id, room.left as u32, room.top as u32, room.right as u32, room.bottom as u32, u32::from(room.map.is_some())]);
+            if let Some(map) = room.map {
+                map.encode(&mut slot[6..]);
+            }
         }
         if let Some(p) = self.resident {
-            resident.copy_from_slice(&[p.ticket, p.x as u32, p.y as u32, p.zoom, u32::from(p.inside), u32::from(p.asleep), p.clicks]);
+            resident[..8].copy_from_slice(&[p.ticket, p.x as u32, p.y as u32, p.zoom, u32::from(p.inside), u32::from(p.asleep), p.clicks, u32::from(p.welcomed)]);
+            resident[8..].copy_from_slice(&p.memory.values().map(u32::from));
         }
         words
     }
@@ -117,24 +186,32 @@ impl Report {
             return None;
         }
         let mut rooms = Vec::with_capacity(count);
-        let (slots, tail) = words[4..].split_at(MAX_ROOMS * 5);
-        for slot in slots.chunks_exact(5).take(count) {
-            let room = Room { id: slot[0], left: slot[1] as i32, top: slot[2] as i32, right: slot[3] as i32, bottom: slot[4] as i32 };
+        let (slots, tail) = words[4..].split_at(MAX_ROOMS * ROOM_WORDS);
+        for slot in slots.chunks_exact(ROOM_WORDS).take(count) {
+            let map = match slot[5] {
+                0 if slot[6..].iter().all(|&n| n == 0) => None,
+                1 => Some(RoomMap::decode(&slot[6..])?),
+                _ => return None,
+            };
+            let room = Room { id: slot[0], left: slot[1] as i32, top: slot[2] as i32, right: slot[3] as i32, bottom: slot[4] as i32, map };
             let valid_coords = [room.left, room.top, room.right, room.bottom].iter().all(|v| COORDS.contains(v));
             if room.id == 0 || !valid_coords || room.left >= room.right || room.top >= room.bottom || rooms.iter().any(|r: &Room| r.id == room.id) {
                 return None;
             }
             rooms.push(room);
         }
-        if slots[count * 5..].iter().any(|&v| v != 0) {
+        if slots[count * ROOM_WORDS..].iter().any(|&v| v != 0) {
             return None;
         }
         let resident = if words[3] == 1 {
             let (x, y) = (tail[1] as i32, tail[2] as i32);
-            if tail[0] == 0 || !COORDS.contains(&x) || !COORDS.contains(&y) || !(2..=128).contains(&tail[3]) || tail[4] > 1 || tail[5] > 1 {
+            if tail[0] == 0 || !COORDS.contains(&x) || !COORDS.contains(&y) || !(2..=128).contains(&tail[3]) || tail[4] > 1 || tail[5] > 1 || tail[7] > 1 {
                 return None;
             }
-            Some(Resident { ticket: tail[0], x, y, zoom: tail[3], inside: tail[4] != 0, asleep: tail[5] != 0, clicks: tail[6] })
+            Some(Resident {
+                ticket: tail[0], x, y, zoom: tail[3], inside: tail[4] != 0, asleep: tail[5] != 0, clicks: tail[6],
+                welcomed: tail[7] != 0, memory: decode_memory(&tail[8..])?,
+            })
         } else {
             if tail.iter().any(|&v| v != 0) {
                 return None;
@@ -149,13 +226,21 @@ impl Report {
     }
 }
 
+fn decode_memory(words: &[u32]) -> Option<HouseMemory> {
+    let mut values = [0; MEMORY_WORDS];
+    for (value, &word) in values.iter_mut().zip(words) {
+        *value = u16::try_from(word).ok()?;
+    }
+    Some(HouseMemory::from_values(values))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn request_roundtrip_and_validation() {
-        let r = Request { tick: u32::MAX - 4, ticket: 83, room: 20, intent: Intent::Enter, coat: COATS.len() - 1, mood: Mood::Playful };
+        let r = Request { tick: u32::MAX - 4, ticket: 83, room: 20, intent: Intent::Enter, coat: COATS.len() - 1, mood: Mood::Playful, ..Request::default() };
         let words = r.encode();
         assert_eq!(Request::decode(words), Some(r));
         for (index, corrupt) in [(0, 0), (3, 0), (4, 0), (5, COATS.len() as u32), (6, 3), (7, 1)] {
@@ -169,12 +254,19 @@ mod tests {
     fn report_roundtrip_and_malformed_rejection() {
         let r = Report {
             tick: 27,
-            rooms: vec![Room { id: 5, left: -10, top: 2, right: 50, bottom: 70 }],
-            resident: Some(Resident { ticket: 8, x: -3, y: 12, zoom: 4, inside: true, asleep: false, clicks: 9 }),
+            rooms: vec![Room {
+                id: 5, left: -10, top: 2, right: 50, bottom: 70,
+                map: Some(RoomMap {
+                    doors: [[5, 6, 8, 10]; HOUSES], platforms: [[12, 9, 25, 10]; PLATFORMS], post: [20, 40],
+                    naps: [[15, 9]; PLATFORMS], cats: [Some([-3, 10]); PACK_CATS],
+                }),
+            }],
+            resident: Some(Resident { ticket: 8, x: -3, y: 12, zoom: 4, inside: true, asleep: false, clicks: 9, ..Resident::default() }),
         };
         let words = r.encode();
         assert_eq!(Report::decode(words), Some(r));
-        for (index, corrupt) in [(2, (MAX_ROOMS + 1) as u32), (4, 0), (9, 5), (REPORT_WORDS - 4, 0), (REPORT_WORDS - 3, 3)] {
+        let tail = 4 + MAX_ROOMS * ROOM_WORDS;
+        for (index, corrupt) in [(2, (MAX_ROOMS + 1) as u32), (4, 0), (9, 5), (tail + 3, 0), (tail + 4, 3), (tail + 8, 65_536)] {
             let mut bad = words;
             bad[index] = corrupt;
             assert_eq!(Report::decode(bad), None);

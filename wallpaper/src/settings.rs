@@ -70,6 +70,8 @@ pub struct Settings {
     pub monitor_wallpapers: Vec<String>,
     /// Change through these every `playlist_minutes` (0 = off).
     pub playlist: Vec<String>,
+    /// User-marked library values, independent of the playlist.
+    pub favorites: Vec<String>,
     pub playlist_minutes: u32,
     pub shuffle: bool,
     /// From this time of day (minutes after midnight) on, show that wallpaper.
@@ -101,6 +103,8 @@ pub struct Settings {
     pub hotkeys: bool,
     /// 0 system language, 1 German, 2 English.
     pub language: u32,
+    /// Appearance: 0 system, 1 light, 2 dark.
+    pub design: u32,
     /// Look for a new version once a day.
     pub update_check: bool,
     /// Unix seconds of the last check.
@@ -134,6 +138,7 @@ impl Default for Settings {
             monitor_mode: 0,
             monitor_wallpapers: Vec::new(),
             playlist: Vec::new(),
+            favorites: Vec::new(),
             playlist_minutes: 0,
             shuffle: false,
             schedule: Vec::new(),
@@ -151,6 +156,7 @@ impl Default for Settings {
             static_native: false,
             hotkeys: true,
             language: 0,
+            design: 0,
             update_check: false,
             update_checked: 0,
             mouse: true,
@@ -245,6 +251,7 @@ impl Settings {
                 }
             }
             "playlist" => self.playlist = list(v),
+            "favoriten" => self.favorites = list(v),
             "playlist_minuten" => self.playlist_minutes = v.parse().unwrap_or(self.playlist_minutes),
             "playlist_zufall" => self.shuffle = flag(v),
             "zeitplan" => {
@@ -282,6 +289,7 @@ impl Settings {
                     _ => 0,
                 }
             }
+            "design" => self.design = match v.to_ascii_lowercase().as_str() { "hell" => 1, "dunkel" => 2, _ => 0 },
             "updates" => self.update_check = flag(v),
             "updates_geprueft" => self.update_checked = v.parse().unwrap_or(0),
             "maus" => self.mouse = flag(v),
@@ -324,6 +332,7 @@ impl Settings {
         self.instrument = self.instrument.min(3);
         self.battery = self.battery.min(2);
         self.language = self.language.min(2);
+        self.design = self.design.min(2);
         self.latitude = self.latitude.filter(|v| v.is_finite() && v.abs() <= 90.0);
         self.longitude = self.longitude.filter(|v| v.is_finite() && v.abs() <= 180.0);
     }
@@ -392,6 +401,7 @@ impl Settings {
         }
         let _ = writeln!(t, "# Wechselt alle playlist_minuten durch die Liste (Einträge mit | getrennt, 0 = aus)");
         let _ = writeln!(t, "playlist = {}", self.playlist.join(" | "));
+        let _ = writeln!(t, "favoriten = {}", self.favorites.join(" | "));
         let _ = writeln!(t, "playlist_minuten = {}", self.playlist_minutes);
         let _ = writeln!(t, "playlist_zufall = {}", yes(self.shuffle));
         let _ = writeln!(t, "# Zeitplan: ab Uhrzeit dieser Hintergrund, z. B. 07:00 windmuehle | 20:00 D:\\nacht.mp4");
@@ -422,6 +432,7 @@ impl Settings {
         let _ = writeln!(t, "tastenkuerzel = {}", yes(self.hotkeys));
         let _ = writeln!(t, "# auto, de oder en");
         let _ = writeln!(t, "sprache = {}", ["auto", "de", "en"][self.language as usize]);
+        let _ = writeln!(t, "design = {}", ["system", "hell", "dunkel"][self.design as usize]);
         let _ = writeln!(t, "# Einmal am Tag auf GitHub nach einer neuen Version sehen");
         let _ = writeln!(t, "updates = {}", yes(self.update_check));
         let _ = writeln!(t, "updates_geprueft = {}", self.update_checked);
@@ -481,6 +492,7 @@ mod tests {
             monitor_mode: 1,
             monitor_wallpapers: vec!["leben".into(), r"D:\Bilder\a b.png".into()],
             playlist: vec!["windmuehle".into(), r"C:\x\y.mp4".into()],
+            favorites: vec![r"C:\x\y.mp4".into()],
             playlist_minutes: 15,
             shuffle: true,
             schedule: vec![(7 * 60, "windmuehle".into()), (20 * 60 + 30, r"D:\nacht.mp4".into())],
@@ -498,6 +510,7 @@ mod tests {
             static_native: true,
             hotkeys: false,
             language: 2,
+            design: 2,
             update_check: true,
             update_checked: 1_700_000_000,
             mouse: false,
@@ -510,6 +523,16 @@ mod tests {
         let back = Settings::load(&path);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn design_values_and_fallback() {
+        let mut s = Settings::default();
+        assert_eq!(s.design, 0);
+        for (value, expected) in [("system", 0), ("hell", 1), ("DUNKEL", 2), ("invalid", 0)] {
+            s.set("design", value);
+            assert_eq!(s.design, expected);
+        }
     }
 
     #[test]
