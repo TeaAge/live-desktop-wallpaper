@@ -2244,7 +2244,7 @@ impl App {
                 let reason = |c: &Option<Cover>| c.as_ref().map(|c| (c.reason, c.class.clone()));
                 if reason(&cover) != reason(&s.covered) {
                     match &cover {
-                        Some(c) => log(&format!("Monitor {} ruht: {} ({} \"{}\")", i + 1, c.reason, c.class, c.title)),
+                        Some(c) => log(&format!("Monitor {} ruht: {} ({})", i + 1, c.reason, c.class)),
                         None => log(&format!("Monitor {}: Desktop sichtbar", i + 1)),
                     }
                     if cover.is_none() {

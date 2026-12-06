@@ -215,11 +215,11 @@ pub struct CoverCheck {
     own_pid: u32,
 }
 
-/// A window that hides the desktop.
+/// A window that hides the desktop. Only its class is kept: titles carry what someone is
+/// reading or searching for, and the log is no place for that.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cover {
     pub class: String,
-    pub title: String,
     pub reason: &'static str,
 }
 
@@ -335,7 +335,7 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
     match verdict {
         Ok(reason) => {
             ctx.open += 1;
-            ctx.found = Some(Cover { class: class_name(hwnd), title: window_title(hwnd), reason });
+            ctx.found = Some(Cover { class: class_name(hwnd), reason });
             if ctx.log.is_some() {
                 1
             } else {
@@ -352,7 +352,7 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, lp: LPARAM) -> BOOL {
             let left = CombineRgn(ctx.free, ctx.free, rgn, RGN_DIFF);
             DeleteObject(rgn);
             if left == NULLREGION && ctx.found.is_none() {
-                ctx.found = Some(Cover { class: class_name(hwnd), title: window_title(hwnd), reason: "verdeckt" });
+                ctx.found = Some(Cover { class: class_name(hwnd), reason: "verdeckt" });
                 if ctx.log.is_none() {
                     return 0;
                 }

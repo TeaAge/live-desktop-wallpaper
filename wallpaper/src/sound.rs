@@ -435,7 +435,12 @@ unsafe fn decode_thread(path: &Path, stream: &Stream, quit: &AtomicBool) {
         let mut reader = Com::null();
         check(create(wide(&path.display().to_string()).as_ptr(), std::ptr::null_mut(), &mut reader.0), "SourceReader")?;
         vcall!(reader, 4, fn(u32, BOOL) -> i32, SOURCE_READER_ALL_STREAMS, 0);
-        check(vcall!(reader, 4, fn(u32, BOOL) -> i32, SOURCE_READER_FIRST_AUDIO, 1), "keine Tonspur")?;
+        // MF_E_INVALIDSTREAMNUMBER: the video simply has no sound, nothing went wrong.
+        let hr = vcall!(reader, 4, fn(u32, BOOL) -> i32, SOURCE_READER_FIRST_AUDIO, 1);
+        if hr == 0xC00D_36B3_u32 as i32 {
+            return Err("das Video hat keine Tonspur".into());
+        }
+        check(hr, "Tonspur wählen")?;
         let mut mt = Com::null();
         check(media_type(&mut mt.0), "MFCreateMediaType")?;
         vcall!(mt, 24, fn(*const GUID, *const GUID) -> i32, &MF_MT_MAJOR_TYPE, &MF_MEDIA_TYPE_AUDIO);
