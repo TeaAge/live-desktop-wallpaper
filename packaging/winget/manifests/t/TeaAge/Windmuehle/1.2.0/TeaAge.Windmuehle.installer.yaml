@@ -8,6 +8,6 @@ Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/TeaAge/windmill/releases/download/v1.2.0/Windmuehle.exe
     # Filled in from the release's Windmuehle.exe.sha256.
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 64E329DB9C70894B643AB430B24DA98CAF0C2A2E4776E488A5E9F83F1EBBD31D
 ManifestType: installer
 ManifestVersion: 1.6.0
