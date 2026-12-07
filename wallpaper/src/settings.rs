@@ -82,6 +82,8 @@ pub struct Settings {
     pub folders: Vec<String>,
     /// Keys of the library groups that are folded in (`library::group_of`).
     pub collapsed: Vec<String>,
+    /// The user's own library categories, in the order they are listed.
+    pub categories: Vec<Category>,
     pub sound: bool,
     /// 0..100
     pub volume: u32,
@@ -147,6 +149,7 @@ impl Default for Settings {
             fade: 1.0,
             folders: Vec::new(),
             collapsed: Vec::new(),
+            categories: Vec::new(),
             sound: false,
             volume: 60,
             instrument: 2,
@@ -172,6 +175,151 @@ impl Default for Settings {
 /// `a | b | c` (paths never contain `|`).
 fn list(v: &str) -> Vec<String> {
     v.split('|').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
+}
+
+// ---- user categories ---------------------------------------------------------------------------
+
+/// A category the user made in the library: a name and the settings values (as in the playlist)
+/// of its entries. Values of entries that are gone are kept (a drive that is not plugged in
+/// today comes back); they are simply not shown, and a removed folder drops its values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Category {
+    pub name: String,
+    pub entries: Vec<String>,
+}
+
+/// Longest category name, in characters.
+pub const MAX_CATEGORY_NAME: usize = 60;
+
+/// Prefix of the library group key of a category (`library::group_with_categories`).
+pub const CATEGORY_KEY: &str = "kategorie:";
+
+/// A usable name: `|` and `=` (they separate the settings line) and control characters become
+/// spaces, runs of spaces one space, then trimmed and cut to `MAX_CATEGORY_NAME`.
+pub fn clean_name(raw: &str) -> String {
+    let spaced: String = raw.chars().map(|c| if c == '|' || c == '=' || c.is_control() { ' ' } else { c }).collect();
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.chars().take(MAX_CATEGORY_NAME).collect::<String>().trim().to_string()
+}
+
+/// The key of the library group of a category (names are unique ignoring case).
+pub fn category_key(name: &str) -> String {
+    format!("{CATEGORY_KEY}{}", name.to_lowercase())
+}
+
+/// Index of the category called `name` (ignoring case).
+pub fn find_category(cats: &[Category], name: &str) -> Option<usize> {
+    let name = clean_name(name).to_lowercase();
+    cats.iter().position(|c| c.name.to_lowercase() == name)
+}
+
+/// Index of the category with this group key.
+pub fn category_by_key(cats: &[Category], key: &str) -> Option<usize> {
+    cats.iter().position(|c| category_key(&c.name) == key)
+}
+
+/// Does the category hold this value (ignoring case, as the playlist does)?
+pub fn is_member(cat: &Category, value: &str) -> bool {
+    cat.entries.iter().any(|e| e.eq_ignore_ascii_case(value))
+}
+
+/// The first category that holds the value: the one an entry is listed in.
+pub fn category_of(cats: &[Category], value: &str) -> Option<usize> {
+    cats.iter().position(|c| is_member(c, value))
+}
+
+/// Add a category; an empty name gives None, a name that exists (ignoring case) gives that
+/// category's index and changes nothing.
+pub fn new_category(cats: &mut Vec<Category>, raw: &str) -> Option<usize> {
+    let name = clean_name(raw);
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(i) = find_category(cats, &name) {
+        return Some(i);
+    }
+    cats.push(Category { name, entries: Vec::new() });
+    Some(cats.len() - 1)
+}
+
+/// Put a value into a category (once).
+pub fn assign(cats: &mut [Category], index: usize, value: &str) {
+    if let Some(c) = cats.get_mut(index) {
+        if !is_member(c, value) {
+            c.entries.push(value.to_string());
+        }
+    }
+}
+
+/// Take a value out of a category.
+pub fn unassign(cats: &mut [Category], index: usize, value: &str) {
+    if let Some(c) = cats.get_mut(index) {
+        c.entries.retain(|e| !e.eq_ignore_ascii_case(value));
+    }
+}
+
+/// Rename a category. False (nothing changed) if the new name is empty or another category has it;
+/// a change of case alone is fine.
+pub fn rename_category(cats: &mut [Category], index: usize, raw: &str) -> bool {
+    let name = clean_name(raw);
+    if name.is_empty() || index >= cats.len() || find_category(cats, &name).is_some_and(|i| i != index) {
+        return false;
+    }
+    cats[index].name = name;
+    true
+}
+
+/// Delete a category; its entries (files, wallpapers) are not touched, they are only listed in
+/// their automatic group again.
+pub fn delete_category(cats: &mut Vec<Category>, index: usize) {
+    if index < cats.len() {
+        cats.remove(index);
+    }
+}
+
+/// A removed folder: its values leave every category.
+pub fn drop_folder(cats: &mut [Category], folder: &str) {
+    for c in cats {
+        crate::library::drop_under(&mut c.entries, folder);
+    }
+}
+
+/// `Name | value | value`, the part after `kategorie =`. Names without a usable character give
+/// None; a value twice is kept once.
+fn parse_category(v: &str) -> Option<Category> {
+    let mut parts = v.split('|');
+    let name = clean_name(parts.next()?);
+    if name.is_empty() {
+        return None;
+    }
+    let mut c = Category { name, entries: Vec::new() };
+    for e in parts.map(str::trim).filter(|e| !e.is_empty()) {
+        if !is_member(&c, e) {
+            c.entries.push(e.to_string());
+        }
+    }
+    Some(c)
+}
+
+/// A line of the same name twice (edited by hand) is one category.
+fn merge_category(cats: &mut Vec<Category>, c: Category) {
+    match find_category(cats, &c.name) {
+        Some(i) => {
+            for e in &c.entries {
+                assign(cats, i, e);
+            }
+        }
+        None => cats.push(c),
+    }
+}
+
+pub fn format_category(c: &Category) -> String {
+    let mut line = format!("kategorie = {}", clean_name(&c.name));
+    for e in &c.entries {
+        line.push_str(" | ");
+        line.push_str(e);
+    }
+    line
 }
 
 /// `07:30` to minutes after midnight.
@@ -269,6 +417,11 @@ impl Settings {
             "ueberblenden" => self.fade = v.replace(',', ".").parse().unwrap_or(self.fade),
             "ordner" => self.folders = list(v),
             "zugeklappt" => self.collapsed = list(v),
+            "kategorie" => {
+                if let Some(c) = parse_category(v) {
+                    merge_category(&mut self.categories, c);
+                }
+            }
             "ton" => self.sound = flag(v),
             "lautstaerke" => self.volume = v.parse().unwrap_or(self.volume),
             "klang" => self.instrument = v.parse().unwrap_or(self.instrument),
@@ -416,6 +569,10 @@ impl Settings {
         let _ = writeln!(t, "ordner = {}", self.folders.join(" | "));
         let _ = writeln!(t, "# Zugeklappte Gruppen der Bilderliste (mit | getrennt)");
         let _ = writeln!(t, "zugeklappt = {}", self.collapsed.join(" | "));
+        let _ = writeln!(t, "# Eigene Kategorien der Bilderliste, eine Zeile je Kategorie: kategorie = Name | Eintrag | Eintrag");
+        for c in &self.categories {
+            let _ = writeln!(t, "{}", format_category(c));
+        }
         let _ = writeln!(t, "#");
         let _ = writeln!(t, "# Ton (Videos mit Tonspur, Töne der Windmühle)");
         let _ = writeln!(t, "ton = {}", yes(self.sound));
@@ -505,6 +662,10 @@ mod tests {
             fade: 2.5,
             folders: vec![r"D:\Wallpaper".into()],
             collapsed: vec!["shader".into(), r"ordner:d:\wallpaper".into()],
+            categories: vec![
+                Category { name: "Abend ruhig".into(), entries: vec!["windmuehle".into(), r"D:\Bilder\a b.png".into()] },
+                Category { name: "Leer".into(), entries: Vec::new() },
+            ],
             sound: true,
             volume: 35,
             instrument: 1,
@@ -530,6 +691,73 @@ mod tests {
         let back = Settings::load(&path);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn category_names_are_made_safe() {
+        assert_eq!(clean_name("  Abend | ruhig = 1\t "), "Abend ruhig 1");
+        assert_eq!(clean_name("|=|"), "");
+        assert_eq!(clean_name(&"x".repeat(100)).chars().count(), MAX_CATEGORY_NAME);
+    }
+
+    #[test]
+    fn categories_round_trip_through_text() {
+        let s = Settings {
+            categories: vec![
+                Category { name: "Ruhig".into(), entries: vec!["windmuehle".into(), r"D:\a b.mp4".into()] },
+                Category { name: "Leer".into(), entries: Vec::new() },
+            ],
+            ..Settings::default()
+        };
+        let text = s.to_text();
+        assert!(text.contains("kategorie = Ruhig | windmuehle | D:\\a b.mp4\n"));
+        let dir = std::env::temp_dir().join(format!("windmill-cats-test-{}", std::process::id()));
+        let path = dir.join("wallpaper.ini");
+        s.save(&path).unwrap();
+        let back = Settings::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.categories, s.categories);
+    }
+
+    #[test]
+    fn hand_edited_category_lines_are_tolerated() {
+        let mut s = Settings::default();
+        s.set("kategorie", "A | x | X | y");
+        s.set("kategorie", "a | z");
+        s.set("kategorie", " | q");
+        s.set("kategorie", "B");
+        assert_eq!(s.categories.len(), 2);
+        assert_eq!(s.categories[0].entries, ["x", "y", "z"]);
+        assert_eq!(s.categories[1], Category { name: "B".into(), entries: vec![] });
+    }
+
+    #[test]
+    fn category_edits() {
+        let mut c = Vec::new();
+        let a = new_category(&mut c, " Abend ").unwrap();
+        assert_eq!(new_category(&mut c, "ABEND"), Some(a));
+        assert_eq!(new_category(&mut c, "|"), None);
+        let b = new_category(&mut c, "Tag").unwrap();
+        assign(&mut c, a, "x");
+        assign(&mut c, a, "X");
+        assign(&mut c, b, "x");
+        assert_eq!(c[a].entries, ["x"]);
+        assert_eq!(category_of(&c, "X"), Some(a));
+        unassign(&mut c, a, "x");
+        assert_eq!(category_of(&c, "x"), Some(b));
+        assert!(!rename_category(&mut c, a, "tag"));
+        assert!(!rename_category(&mut c, a, " "));
+        assert!(rename_category(&mut c, a, "ABEND"));
+        assert!(rename_category(&mut c, a, "Nacht"));
+        assert_eq!(category_by_key(&c, &category_key("nacht")), Some(a));
+        delete_category(&mut c, a);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].name, "Tag");
+        drop_folder(&mut c, "D:\\F");
+        assign(&mut c, 0, "D:\\F\\v.mp4");
+        assign(&mut c, 0, "D:\\Fx\\v.mp4");
+        drop_folder(&mut c, "D:\\F");
+        assert_eq!(c[0].entries, ["x", "D:\\Fx\\v.mp4"]);
     }
 
     #[test]

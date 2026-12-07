@@ -58,6 +58,23 @@ const ID_REMOVE_FOLDER: u32 = 327;
 const ID_SOUND: u32 = 310;
 const ID_SCHEDULE: u32 = 312;
 const ID_OTHER: u32 = 320;
+// Context menu of the library list (categories).
+const ID_CAT_NEW: u32 = 6000;
+const ID_CAT_REMOVE: u32 = 6001;
+const ID_CAT_RENAME: u32 = 6002;
+const ID_CAT_DELETE: u32 = 6003;
+const ID_CAT_PLAY: u32 = 6004;
+const ID_CAT_TOGGLE: u32 = 6100; // + category index
+const ID_CAT_RENAME_AT: u32 = 6400; // + category index
+const ID_CAT_DELETE_AT: u32 = 6700; // + category index
+/// More categories are not offered (the menu ids above leave room for this many).
+const MAX_CATEGORIES: usize = 250;
+const WM_CONTEXTMENU: u32 = 0x007B;
+const LVM_GETITEMRECT: u32 = 0x100E;
+const LVM_GETGROUPRECT: u32 = 0x1062;
+const LVM_GETFOCUSEDGROUP: u32 = 0x105D;
+const LVNI_FOCUSED: u32 = 0x1;
+const LVGGR_HEADER: i32 = 1;
 
 // Layout in 96-dpi pixels (scaled to the system DPI).
 const WIDTH: i32 = 920;
@@ -214,6 +231,8 @@ enum Msg {
     Timer(usize),
     Theme,
     Search,
+    /// Right click or the context-menu key on the list: screen position, -1/-1 from the keyboard.
+    ContextMenu { x: i32, y: i32 },
 }
 
 thread_local! {
@@ -224,6 +243,8 @@ thread_local! {
 /// Static texts drawn in gray (hints).
 static GRAY: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static STATUS: AtomicIsize = AtomicIsize::new(0);
+/// The library list (to know whose context menu was asked for).
+static LIST_HWND: AtomicIsize = AtomicIsize::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
@@ -320,6 +341,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             } else if hdr.code == TCN_SELCHANGE {
                 push(Msg::Tab);
             }
+            0
+        }
+        WM_CONTEXTMENU if wp as HWND == LIST_HWND.load(Ordering::Relaxed) && wp != 0 => {
+            push(Msg::ContextMenu { x: (lp & 0xFFFF) as u16 as i16 as i32, y: ((lp >> 16) & 0xFFFF) as u16 as i16 as i32 });
             0
         }
         WM_THUMB => {
@@ -594,6 +619,8 @@ struct Launcher {
     list: HWND,
     /// Folded-in groups (keys of `library::group_of`), as last read from the list.
     collapsed: Vec<String>,
+    /// The user's categories (working copy; saved with the other settings).
+    categories: Vec<Category>,
     /// The groups now in the list: key and id.
     groups: Vec<(String, i32)>,
     /// A search text is entered: the groups were opened for it, their state is not the user's.
@@ -729,6 +756,69 @@ fn confirm_uninstall(owner: HWND) -> bool {
     ) == IDYES
 }
 
+/// What the context menu of the library list was asked on.
+enum CtxTarget {
+    /// A picture (index into `entries`).
+    Entry(usize),
+    /// The header of a user category (index into the categories).
+    Header(usize),
+    /// The header of an automatic group.
+    AutoHeader,
+    Empty,
+}
+
+const INPUT_CLASS: &str = "WindmillInputBox";
+
+#[derive(Default)]
+struct InputState {
+    done: bool,
+    result: Option<String>,
+    edit: HWND,
+}
+
+thread_local! {
+    static INPUT: RefCell<InputState> = RefCell::new(InputState::default());
+}
+
+unsafe extern "system" fn input_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let (id, code) = ((wp & 0xFFFF) as u32, (wp >> 16) & 0xFFFF);
+            if code == 0 && id == IDOK {
+                let edit = INPUT.with(|s| s.borrow().edit);
+                let mut buf = [0u16; 256];
+                let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+                INPUT.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.result = Some(from_wide(&buf[..n]));
+                    s.done = true;
+                });
+            } else if code == 0 && id == IDCANCEL {
+                INPUT.with(|s| s.borrow_mut().done = true);
+            }
+            0
+        }
+        WM_CLOSE => {
+            INPUT.with(|s| s.borrow_mut().done = true);
+            0
+        }
+        WM_ERASEBKGND if crate::theme::dark(false) => {
+            let mut rect = RECT::default();
+            GetClientRect(hwnd, &mut rect);
+            FillRect(wp as HDC, &rect, crate::theme::brush(false));
+            1
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN | WM_CTLCOLORSTATIC if crate::theme::dark(false) => {
+            crate::theme::control_color(wp as HDC, msg == WM_CTLCOLOREDIT)
+        }
+        WM_CTLCOLORSTATIC => {
+            SetBkColor(wp as HDC, GetSysColor(COLOR_WINDOW));
+            GetSysColorBrush(COLOR_WINDOW)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
 fn message_box(owner: HWND, text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(owner, wide(text).as_ptr(), wide("Windmühle").as_ptr(), flags) }
 }
@@ -795,6 +885,7 @@ impl Launcher {
             filter: 0,
             list: 0,
             collapsed: Vec::new(),
+            categories: Vec::new(),
             groups: Vec::new(),
             group_search: false,
             images: 0,
@@ -958,6 +1049,7 @@ impl Launcher {
         }
         SendMessageW(self.filter, CB_SETCURSEL, 0, 0);
         self.list = self.control_ex(WS_EX_CLIENTEDGE, "SysListView32", "", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE | WS_TABSTOP | WS_GROUP, LIST_X, LIST_Y, LIST_W, LIST_H, ID_LIST);
+        LIST_HWND.store(self.list, Ordering::Relaxed);
         SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER as usize, LVS_EX_DOUBLEBUFFER as isize);
         self.images = ImageList_Create(thumbs::W as i32, thumbs::H as i32, ILC_COLOR32, 64, 32);
         SendMessageW(self.list, LVM_SETIMAGELIST, 0, self.images);
@@ -1213,34 +1305,50 @@ impl Launcher {
         // item n is always `entries[visible[n]]`, however the list draws the groups.
         let shown: Vec<usize> = self.entries.iter().enumerate().filter(|(_, e)| matches_filter(e, &query, kind, &self.favorites)).map(|(i, _)| i).collect();
         let folders = if self.c.folders != 0 { list_texts(self.c.folders) } else { self.settings.folders.clone() };
-        let mut grouped: Vec<(library::Group, usize)> = shown.iter().map(|&i| (library::group_of(&self.entries[i], &folders), i)).collect();
+        let cats = self.categories.clone();
+        let mut grouped: Vec<(library::Group, usize)> = shown.iter().map(|&i| (library::group_with_categories(&self.entries[i], &folders, &cats), i)).collect();
         grouped.sort_by_key(|(g, i)| (g.rank, *i));
         self.visible = grouped.iter().map(|(_, i)| *i).collect();
+        // The groups in list order, with their counts.
+        let mut order: Vec<(library::Group, usize)> = Vec::new();
+        for (g, _) in &grouped {
+            match order.last_mut() {
+                Some((last, n)) if last.key == g.key => *n += 1,
+                _ => order.push((g.clone(), 1)),
+            }
+        }
+        // A category without a shown entry stays in the list while it is not narrowed down, so
+        // it can still be found (renamed, deleted, filled).
+        if query.is_empty() && kind == 0 {
+            for i in 0..cats.len() {
+                let g = library::category_group(&cats, i);
+                if !order.iter().any(|(o, _)| o.key == g.key) {
+                    order.push((g, 0));
+                }
+            }
+            order.sort_by_key(|(g, _)| g.rank);
+        }
         SendMessageW(self.list, LVM_REMOVEALLGROUPS, 0, 0);
         SendMessageW(self.list, LVM_ENABLEGROUPVIEW, 1, 0);
         self.groups.clear();
-        let mut group_ids = Vec::with_capacity(grouped.len());
-        for (g, _) in &grouped {
-            if self.groups.last().map(|(k, _)| k) != Some(&g.key) {
-                let count = grouped.iter().filter(|(o, _)| o.key == g.key).count();
-                let id = self.groups.len() as i32;
-                let mut header = wide(&format!("{} ({count})", g.name));
-                let mut subtitle = wide(&g.subtitle);
-                // A search shows the groups with hits open.
-                let folded = !self.group_search && self.collapsed.iter().any(|k| k == &g.key);
-                let mut group: LVGROUP = std::mem::zeroed();
-                group.cbSize = std::mem::size_of::<LVGROUP>() as u32;
-                group.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE | if g.subtitle.is_empty() { 0 } else { LVGF_SUBTITLE };
-                group.pszHeader = header.as_mut_ptr();
-                group.pszSubtitle = subtitle.as_mut_ptr();
-                group.iGroupId = id;
-                group.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
-                group.state = LVGS_COLLAPSIBLE | if folded { LVGS_COLLAPSED } else { 0 };
-                SendMessageW(self.list, LVM_INSERTGROUP, -1isize as usize, &group as *const LVGROUP as LPARAM);
-                self.groups.push((g.key.clone(), id));
-            }
-            group_ids.push(self.groups.len() as i32 - 1);
+        for (g, count) in &order {
+            let id = self.groups.len() as i32;
+            let mut header = wide(&format!("{} ({count})", g.name));
+            let mut subtitle = wide(&g.subtitle);
+            // A search shows the groups with hits open.
+            let folded = !self.group_search && self.collapsed.iter().any(|k| k == &g.key);
+            let mut group: LVGROUP = std::mem::zeroed();
+            group.cbSize = std::mem::size_of::<LVGROUP>() as u32;
+            group.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE | if g.subtitle.is_empty() { 0 } else { LVGF_SUBTITLE };
+            group.pszHeader = header.as_mut_ptr();
+            group.pszSubtitle = subtitle.as_mut_ptr();
+            group.iGroupId = id;
+            group.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
+            group.state = LVGS_COLLAPSIBLE | if folded { LVGS_COLLAPSED } else { 0 };
+            SendMessageW(self.list, LVM_INSERTGROUP, -1isize as usize, &group as *const LVGROUP as LPARAM);
+            self.groups.push((g.key.clone(), id));
         }
+        let group_ids: Vec<i32> = grouped.iter().map(|(g, _)| self.groups.iter().find(|(k, _)| k == &g.key).map_or(0, |(_, id)| *id)).collect();
         for (row, &i) in self.visible.iter().enumerate() {
             let e = &self.entries[i];
             let label = match e.kind {
@@ -1359,6 +1467,317 @@ impl Launcher {
         self.changed();
     }
 
+    // ---- user categories -----------------------------------------------------------------------
+
+    /// What a context menu on the list is about.
+    unsafe fn context_target(&self, x: i32, y: i32) -> (CtxTarget, POINT) {
+        let list = self.list;
+        let at_group = |id: i32| -> CtxTarget {
+            let key = self.groups.iter().find(|(_, g)| *g == id).map(|(k, _)| k.as_str()).unwrap_or("");
+            settings::category_by_key(&self.categories, key).map_or(CtxTarget::AutoHeader, CtxTarget::Header)
+        };
+        let group_rect = |id: i32| {
+            let mut r = RECT { left: 0, top: LVGGR_HEADER, right: 0, bottom: 0 };
+            let ok = SendMessageW(list, LVM_GETGROUPRECT, id as usize, &mut r as *mut RECT as LPARAM) != 0;
+            ok.then_some(r)
+        };
+        if x == -1 && y == -1 {
+            // From the keyboard: at the focused (else selected) picture, else at the focused group.
+            let mut item = SendMessageW(list, LVM_GETNEXTITEM, -1isize as usize, LVNI_FOCUSED as LPARAM) as i32;
+            if item < 0 {
+                item = SendMessageW(list, LVM_GETNEXTITEM, -1isize as usize, LVNI_SELECTED as LPARAM) as i32;
+            }
+            let mut pt = POINT { x: 0, y: 0 };
+            let target = if let Some(&i) = self.visible.get(item.max(0) as usize).filter(|_| item >= 0) {
+                let mut r = RECT::default();
+                SendMessageW(list, LVM_GETITEMRECT, item as usize, &mut r as *mut RECT as LPARAM);
+                pt = POINT { x: r.left + 8, y: r.top + 8 };
+                CtxTarget::Entry(i)
+            } else {
+                let id = SendMessageW(list, LVM_GETFOCUSEDGROUP, 0, 0) as i32;
+                if id >= 0 && self.groups.iter().any(|(_, g)| *g == id) {
+                    if let Some(r) = group_rect(id) {
+                        pt = POINT { x: r.left + 16, y: r.top + 8 };
+                    }
+                    at_group(id)
+                } else {
+                    pt = POINT { x: 16, y: 16 };
+                    CtxTarget::Empty
+                }
+            };
+            MapWindowPoints(list, 0, &mut pt, 1);
+            return (target, pt);
+        }
+        let screen = POINT { x, y };
+        let mut cp = screen;
+        ScreenToClient(list, &mut cp);
+        let mut hit: LVHITTESTINFO = std::mem::zeroed();
+        hit.pt = cp;
+        SendMessageW(list, LVM_HITTEST, 0, &mut hit as *mut LVHITTESTINFO as LPARAM);
+        if hit.iItem >= 0 {
+            if let Some(&i) = self.visible.get(hit.iItem as usize) {
+                return (CtxTarget::Entry(i), screen);
+            }
+        }
+        for (_, id) in &self.groups {
+            if let Some(r) = group_rect(*id) {
+                if cp.x >= r.left && cp.x < r.right && cp.y >= r.top && cp.y < r.bottom {
+                    return (at_group(*id), screen);
+                }
+            }
+        }
+        (CtxTarget::Empty, screen)
+    }
+
+    /// The context menu of the list: on a picture "add to category", on a category's header
+    /// rename / delete / play, elsewhere "new category" and rename / delete from a list.
+    unsafe fn context_menu(&mut self, x: i32, y: i32) {
+        let (target, at) = self.context_target(x, y);
+        let menu = CreatePopupMenu();
+        let sub = CreatePopupMenu();
+        let add = |m: HMENU, flags: u32, id: u32, text: &str| {
+            AppendMenuW(m, MF_STRING | flags, id as usize, wide(&text.replace('&', "&&")).as_ptr());
+        };
+        let new_text = tr("Neue Kategorie …", "New category …");
+        let names: Vec<String> = self.categories.iter().map(|c| c.name.clone()).collect();
+        match &target {
+            CtxTarget::Entry(i) => {
+                let value = self.entries[*i].value.clone();
+                for (k, c) in self.categories.iter().enumerate() {
+                    add(sub, if settings::is_member(c, &value) { MF_CHECKED } else { 0 }, ID_CAT_TOGGLE + k as u32, &c.name);
+                }
+                if !names.is_empty() {
+                    AppendMenuW(sub, MF_SEPARATOR, 0, std::ptr::null());
+                }
+                add(sub, if names.len() < MAX_CATEGORIES { 0 } else { MF_GRAYED }, ID_CAT_NEW, new_text);
+                AppendMenuW(menu, MF_POPUP, sub as usize, wide(tr("Zu Kategorie hinzufügen", "Add to category")).as_ptr());
+                match settings::category_of(&self.categories, &value) {
+                    Some(k) => add(menu, 0, ID_CAT_REMOVE, &format!("{} „{}“", tr("Aus Kategorie entfernen:", "Remove from category:"), names[k])),
+                    None => add(menu, MF_GRAYED, ID_CAT_REMOVE, tr("Aus Kategorie entfernen", "Remove from category")),
+                }
+            }
+            CtxTarget::Header(k) => {
+                let any = !library::present_values(&self.categories[*k], &self.entries).is_empty();
+                add(menu, if any { 0 } else { MF_GRAYED }, ID_CAT_PLAY, tr("Diese Kategorie abspielen", "Play this category"));
+                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                add(menu, 0, ID_CAT_RENAME, tr("Umbenennen …", "Rename …"));
+                add(menu, 0, ID_CAT_DELETE, tr("Kategorie löschen", "Delete category"));
+            }
+            CtxTarget::AutoHeader | CtxTarget::Empty => {
+                add(menu, if names.len() < MAX_CATEGORIES { 0 } else { MF_GRAYED }, ID_CAT_NEW, new_text);
+                if !names.is_empty() {
+                    let rename = CreatePopupMenu();
+                    let delete = CreatePopupMenu();
+                    for (k, n) in names.iter().enumerate() {
+                        add(rename, 0, ID_CAT_RENAME_AT + k as u32, n);
+                        add(delete, 0, ID_CAT_DELETE_AT + k as u32, n);
+                    }
+                    AppendMenuW(menu, MF_POPUP, rename as usize, wide(tr("Kategorie umbenennen", "Rename category")).as_ptr());
+                    AppendMenuW(menu, MF_POPUP, delete as usize, wide(tr("Kategorie löschen", "Delete category")).as_ptr());
+                }
+            }
+        }
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, 0, self.hwnd, std::ptr::null()) as u32;
+        DestroyMenu(menu); // its submenus with it; `sub` only when it was attached
+        if !matches!(target, CtxTarget::Entry(_)) {
+            DestroyMenu(sub);
+        }
+        if cmd == 0 {
+            return;
+        }
+        match (cmd, target) {
+            (ID_CAT_NEW, CtxTarget::Entry(i)) => {
+                if let Some(k) = self.ask_new_category() {
+                    let v = self.entries[i].value.clone();
+                    settings::assign(&mut self.categories, k, &v);
+                    self.categories_changed();
+                }
+            }
+            (ID_CAT_NEW, _) => {
+                if self.ask_new_category().is_some() {
+                    self.categories_changed();
+                }
+            }
+            (c, CtxTarget::Entry(i)) if (ID_CAT_TOGGLE..ID_CAT_TOGGLE + MAX_CATEGORIES as u32).contains(&c) => {
+                let k = (c - ID_CAT_TOGGLE) as usize;
+                let v = self.entries[i].value.clone();
+                if self.categories.get(k).is_some_and(|cat| settings::is_member(cat, &v)) {
+                    settings::unassign(&mut self.categories, k, &v);
+                } else {
+                    settings::assign(&mut self.categories, k, &v);
+                }
+                self.categories_changed();
+            }
+            (ID_CAT_REMOVE, CtxTarget::Entry(i)) => {
+                let v = self.entries[i].value.clone();
+                if let Some(k) = settings::category_of(&self.categories, &v) {
+                    settings::unassign(&mut self.categories, k, &v);
+                    self.categories_changed();
+                }
+            }
+            (ID_CAT_PLAY, CtxTarget::Header(k)) => self.play_category(k),
+            (ID_CAT_RENAME, CtxTarget::Header(k)) => self.rename_category_ui(k),
+            (ID_CAT_DELETE, CtxTarget::Header(k)) => self.delete_category_ui(k),
+            (c, _) if (ID_CAT_RENAME_AT..ID_CAT_RENAME_AT + MAX_CATEGORIES as u32).contains(&c) => self.rename_category_ui((c - ID_CAT_RENAME_AT) as usize),
+            (c, _) if (ID_CAT_DELETE_AT..ID_CAT_DELETE_AT + MAX_CATEGORIES as u32).contains(&c) => self.delete_category_ui((c - ID_CAT_DELETE_AT) as usize),
+            _ => {}
+        }
+    }
+
+    /// Ask for a name and make that category (or find the one of that name).
+    unsafe fn ask_new_category(&mut self) -> Option<usize> {
+        let raw = self.input_box(tr("Neue Kategorie", "New category"), tr("Name der Kategorie:", "Category name:"), "")?;
+        if self.categories.len() >= MAX_CATEGORIES && settings::find_category(&self.categories, &raw).is_none() {
+            return None;
+        }
+        settings::new_category(&mut self.categories, &raw)
+    }
+
+    unsafe fn rename_category_ui(&mut self, k: usize) {
+        let Some(old) = self.categories.get(k).map(|c| c.name.clone()) else { return };
+        let Some(raw) = self.input_box(tr("Kategorie umbenennen", "Rename category"), tr("Neuer Name:", "New name:"), &old) else { return };
+        let old_key = settings::category_key(&old);
+        self.collapsed = self.collapsed_now();
+        if !settings::rename_category(&mut self.categories, k, &raw) {
+            let text = if settings::clean_name(&raw).is_empty() {
+                tr("Der Name darf nicht leer sein.", "The name must not be empty.")
+            } else {
+                tr("Eine Kategorie mit diesem Namen gibt es schon.", "A category with this name already exists.")
+            };
+            message_box(self.hwnd, text, MB_OK | MB_ICONWARNING);
+            return;
+        }
+        // The folded-in state moves to the new name.
+        let new_key = settings::category_key(&self.categories[k].name);
+        for key in self.collapsed.iter_mut().chain(self.groups.iter_mut().map(|(k, _)| k)) {
+            if *key == old_key {
+                *key = new_key.clone();
+            }
+        }
+        self.categories_changed();
+    }
+
+    unsafe fn delete_category_ui(&mut self, k: usize) {
+        let Some(name) = self.categories.get(k).map(|c| c.name.clone()) else { return };
+        let ask = format!(
+            "{} „{name}“ {}\n\n{}",
+            tr("Kategorie", "Delete category"),
+            tr("löschen?", "?"),
+            tr("Die Einträge selbst (Dateien, Hintergründe) bleiben unberührt und stehen wieder in ihren Gruppen.", "The entries themselves (files, wallpapers) are not touched and are listed in their groups again."),
+        );
+        if message_box(self.hwnd, &ask, MB_YESNO | MB_ICONQUESTION) != IDYES {
+            return;
+        }
+        let key = settings::category_key(&name);
+        self.collapsed = self.collapsed_now();
+        self.collapsed.retain(|c| c != &key);
+        self.groups.retain(|(g, _)| g != &key);
+        settings::delete_category(&mut self.categories, k);
+        self.categories_changed();
+    }
+
+    /// The categories changed: list again, and save like any other change.
+    unsafe fn categories_changed(&mut self) {
+        self.fill_list();
+        self.update_hint();
+        self.update_favorite();
+        self.changed();
+    }
+
+    /// Make the entries of a category (those that exist) the playlist; one entry is just that wallpaper.
+    unsafe fn play_category(&mut self, k: usize) {
+        let Some(cat) = self.categories.get(k) else { return };
+        let values = library::present_values(cat, &self.entries);
+        match values.len() {
+            0 => return,
+            1 => {
+                self.playlist_mode = false;
+                let m = if self.mode == 1 { self.target } else { 0 };
+                if self.picks.len() <= m {
+                    self.picks.resize(m + 1, values[0].clone());
+                }
+                self.picks[m] = values[0].clone();
+            }
+            _ => {
+                self.last_preview = values.first().cloned();
+                self.playlist = values;
+                self.playlist_mode = true;
+            }
+        }
+        self.update_mode();
+        self.show_windmill_rows();
+        self.changed();
+    }
+
+    /// A small modal window with one line to type; None when cancelled. It follows the dark
+    /// mode like the main window.
+    unsafe fn input_box(&self, title: &str, prompt: &str, initial: &str) -> Option<String> {
+        let class = wide(INPUT_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(input_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: self.hinst,
+            hIcon: 0,
+            hCursor: LoadCursorW(0, 32512 as *const u16),
+            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: 0,
+        };
+        RegisterClassExW(&wc); // fails harmlessly when it exists
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let mut r = RECT { left: 0, top: 0, right: self.px(380), bottom: self.px(118) };
+        AdjustWindowRectEx(&mut r, style, 0, WS_EX_CONTROLPARENT);
+        let mut o = RECT::default();
+        GetWindowRect(self.hwnd, &mut o);
+        let (w, h) = (r.width(), r.height());
+        let (x, y) = (o.left + (o.width() - w) / 2, o.top + (o.height() - h) / 2);
+        let dlg = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), wide(title).as_ptr(), style, x, y, w, h, self.hwnd, 0, self.hinst, std::ptr::null_mut());
+        if dlg == 0 {
+            return None;
+        }
+        let child = |ex: u32, class: &str, text: &str, style: u32, bx: i32, by: i32, bw: i32, bh: i32, id: u32| {
+            let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, self.px(bx), self.px(by), self.px(bw), self.px(bh), dlg, id as HMENU, self.hinst, std::ptr::null_mut());
+            SendMessageW(c, WM_SETFONT, self.font as WPARAM, 1);
+            c
+        };
+        child(0, "STATIC", prompt, SS_LEFT, 16, 14, 348, 20, 0);
+        let edit = child(WS_EX_CLIENTEDGE, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, 16, 38, 348, 26, 200);
+        child(0, "BUTTON", "OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 196, 78, 80, 28, IDOK);
+        child(0, "BUTTON", tr("Abbrechen", "Cancel"), BS_PUSHBUTTON | WS_TABSTOP, 284, 78, 80, 28, IDCANCEL);
+        SendMessageW(edit, 0x00C5, settings::MAX_CATEGORY_NAME, 0); // EM_SETLIMITTEXT
+        SetWindowTextW(edit, wide(initial).as_ptr());
+        SendMessageW(edit, 0x00B1, 0, -1); // EM_SETSEL: all
+        crate::theme::redraw(dlg);
+        INPUT.with(|s| *s.borrow_mut() = InputState { done: false, result: None, edit });
+        EnableWindow(self.hwnd, 0);
+        ShowWindow(dlg, SW_SHOW);
+        SetForegroundWindow(dlg);
+        SetFocus(edit);
+        let mut msg: MSG = std::mem::zeroed();
+        while !INPUT.with(|s| s.borrow().done) {
+            let got = GetMessageW(&mut msg, 0, 0, 0);
+            if got <= 0 {
+                if got == 0 {
+                    PostQuitMessage(msg.wParam as i32);
+                }
+                break;
+            }
+            if IsDialogMessageW(dlg, &mut msg) == 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        EnableWindow(self.hwnd, 1);
+        DestroyWindow(dlg);
+        SetForegroundWindow(self.hwnd);
+        SetFocus(self.list);
+        INPUT.with(|s| s.borrow_mut().result.take())
+    }
+
     /// Show the added folders in their list (one row each).
     unsafe fn fill_folders(&self, folders: &[String]) {
         SendMessageW(self.c.folders, LB_RESETCONTENT, 0, 0);
@@ -1380,6 +1799,7 @@ impl Launcher {
         for dir in removed {
             library::drop_under(&mut self.playlist, dir);
             library::drop_under(&mut self.favorites, dir);
+            settings::drop_folder(&mut self.categories, dir);
             if self.last_preview.as_deref().is_some_and(|v| library::is_under(v, dir)) {
                 self.last_preview = None;
             }
@@ -1512,6 +1932,7 @@ impl Launcher {
         self.playlist = s.playlist.clone();
         self.favorites = s.favorites.clone();
         self.collapsed = s.collapsed.clone();
+        self.categories = s.categories.clone();
         self.groups.clear(); // the old groups must not overwrite what was just loaded
         // A "playlist" of one never changes: that is one wallpaper.
         self.playlist_mode = s.playlist.len() > 1 && s.playlist_minutes > 0;
@@ -1579,6 +2000,7 @@ impl Launcher {
         s.playlist = self.playlist.clone();
         s.favorites = self.favorites.clone();
         s.collapsed = self.collapsed_now();
+        s.categories = self.categories.clone();
         let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
         if self.playlist_mode && !s.playlist.is_empty() {
             s.playlist_minutes = PLAYLIST_MINUTES[sel(self.c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
@@ -1826,6 +2248,7 @@ impl Launcher {
                     self.pick(i);
                 }
             }
+            Msg::ContextMenu { x, y } => self.context_menu(x, y),
             Msg::Clicked(item) => {
                 if self.playlist_mode && item >= 0 {
                     if let Some(&i) = self.visible.get(item as usize) { self.toggle(i); }
@@ -1981,7 +2404,7 @@ impl Launcher {
                 );
                 if message_box(self.hwnd, ask, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
                     let cur = self.read();
-                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, collapsed: cur.collapsed, ..Settings::default() };
+                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, collapsed: cur.collapsed, categories: cur.categories, ..Settings::default() };
                     SUPPRESS_COMMANDS.set(true);
                     self.show(&d, true);
                     SUPPRESS_COMMANDS.set(false);
@@ -2002,9 +2425,10 @@ impl Launcher {
                 // Folding groups in or out is no change to apply, but it is remembered.
                 let folded = self.collapsed_now();
                 let path = settings::path();
-                if folded != self.settings.collapsed && !self.outdated && path.exists() {
+                if (folded != self.settings.collapsed || self.categories != self.settings.categories) && !self.outdated && path.exists() {
                     let mut s = Settings::load(&path);
                     s.collapsed = folded;
+                    s.categories = self.categories.clone();
                     let _ = s.save(&path);
                 }
                 DestroyWindow(self.hwnd);
