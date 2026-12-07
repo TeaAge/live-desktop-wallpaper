@@ -1082,4 +1082,121 @@ mod tests {
         assert_eq!(cat.activity(), Kind::Eat);
         assert!(!cat.playing());
     }
+
+    /// Run her for `secs` seconds under fixed conditions; the set of activities she showed.
+    fn watch(cat: &mut Cat, input: &mut Input, secs: f32, mut each: impl FnMut(&mut Cat, &mut Input)) -> std::collections::HashSet<Kind> {
+        let dt = 1.0 / 20.0;
+        let mut kinds = std::collections::HashSet::new();
+        for _ in 0..(secs / dt) as usize {
+            input.now += dt as f64;
+            each(cat, input);
+            cat.update(dt, input);
+            kinds.insert(cat.activity());
+        }
+        kinds
+    }
+
+    fn calm_cat(energy: f32) -> (Cat, Input) {
+        let mut cat = Cat::new(Settings::default(), &desk(), None, 1_700_000_000.0);
+        cat.needs.energy = energy;
+        cat.mood.affection = 80.0;
+        let input = Input { now: 1_700_000_000.0, hour: 13.0, day: 1, cursor: v2(900.0, 1000.0), keys: 1000.0, idle: 20.0, ..Default::default() };
+        (cat, input)
+    }
+
+    #[test]
+    fn new_gestures_can_be_asked_for_and_end() {
+        for kind in [Kind::Yawn, Kind::SlowBlink, Kind::Mote, Kind::TailFlick, Kind::Knead] {
+            let (mut cat, mut input) = calm_cat(0.9);
+            let _ = watch(&mut cat, &mut input, 3.0, |_, _| {});
+            cat.brain.want = Some(kind);
+            let mut shown = false;
+            let mut ended = false;
+            let dt = 1.0 / 20.0;
+            for _ in 0..(40.0 / dt) as usize {
+                input.now += dt as f64;
+                cat.update(dt, &input);
+                if cat.activity() == kind {
+                    shown = true;
+                } else if shown {
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(shown && ended, "{kind:?} shown {shown} ended {ended}");
+            assert!(cat.body.on_ground());
+        }
+    }
+
+    #[test]
+    fn tired_cat_yawns() {
+        let (mut cat, mut input) = calm_cat(0.5);
+        input.hour = 22.0;
+        let kinds = watch(&mut cat, &mut input, 3600.0, |c, _| c.needs.energy = c.needs.energy.clamp(0.45, 0.52));
+        assert!(kinds.contains(&Kind::Yawn), "{kinds:?}");
+        // A rested cat in the middle of the day does not.
+        let (mut cat, mut input) = calm_cat(1.0);
+        let kinds = watch(&mut cat, &mut input, 1800.0, |c, _| c.needs.energy = 1.0);
+        assert!(!kinds.contains(&Kind::Yawn), "{kinds:?}");
+    }
+
+    #[test]
+    fn slow_blinks_at_a_resting_pointer_that_is_close() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        let at = cat.pos();
+        input.cursor = at + v2(50.0, -30.0);
+        let kinds = watch(&mut cat, &mut input, 3600.0, |c, i| {
+            i.cursor = c.pos() + v2(50.0, -30.0);
+            c.needs.energy = 0.8;
+        });
+        assert!(kinds.contains(&Kind::SlowBlink), "{kinds:?}");
+    }
+
+    #[test]
+    fn flicks_her_tail_at_a_window_that_moved() {
+        let mut cat = Cat::new(Settings { seed: 11, ..Default::default() }, &desk(), None, 1_700_000_000.0);
+        cat.me.curious = 0.0;
+        cat.needs.energy = 0.8;
+        let mut input = Input { now: 1_700_000_000.0, hour: 13.0, day: 1, cursor: v2(900.0, 1000.0), keys: 1000.0, idle: 20.0, ..Default::default() };
+        let mut seen = false;
+        for round in 0..40 {
+            let kinds = watch(&mut cat, &mut input, 30.0, |c, _| {
+                if c.news.is_none() {
+                    c.news = Some((9, v2(600.0, 300.0), 10.0));
+                }
+            });
+            seen |= kinds.contains(&Kind::TailFlick);
+            if seen {
+                break;
+            }
+            let _ = round;
+        }
+        assert!(seen);
+    }
+
+    #[test]
+    fn kneads_and_bats_at_motes_when_content_and_playful() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        cat.needs.play = 0.8;
+        let kinds = watch(&mut cat, &mut input, 3.0 * 3600.0, |c, _| {
+            c.needs.energy = c.needs.energy.clamp(0.6, 0.9);
+            c.needs.play = c.needs.play.max(0.6);
+        });
+        assert!(kinds.contains(&Kind::Knead), "{kinds:?}");
+        assert!(kinds.contains(&Kind::Mote), "{kinds:?}");
+    }
+
+    #[test]
+    fn nothing_new_while_the_user_is_working() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        input.keys = 0.1;
+        input.idle = 0.0;
+        let kinds = watch(&mut cat, &mut input, 1800.0, |_, i| {
+            i.keys = 0.1;
+            i.idle = 0.0;
+        });
+        for k in [Kind::Knead, Kind::Mote, Kind::SlowBlink] {
+            assert!(!kinds.contains(&k), "{k:?}");
+        }
+    }
 }

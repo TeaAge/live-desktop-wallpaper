@@ -265,6 +265,9 @@ impl Animator {
             Kind::NoseLick => Some((Clip::Lick1, 7.0)),
             Kind::TailChase => Some((Clip::Run, 9.0)),
             Kind::Peek => Some((Clip::Idle, 4.0)),
+            // No yawn picture: the open-mouthed meow is the closest. The mote hunt is the idle head-turning.
+            Kind::Yawn => Some((Clip::Meow, 4.0)),
+            Kind::Mote => Some((Clip::Idle, 6.0)),
             _ => None,
         } {
             let (clip, frame) = pick(clip, fps, self.t);
