@@ -450,6 +450,11 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Fit => tr("kuschelt sich in eine enge Ecke", "is settling in a tight spot"),
         Kind::Bask => tr("sonnt sich", "is basking"),
         Kind::Peek => tr("späht um die Ecke", "is peeking"),
+        Kind::Yawn => tr("gähnt", "is yawning"),
+        Kind::SlowBlink => tr("blinzelt dir langsam zu", "is slow-blinking at you"),
+        Kind::Mote => tr("jagt ein Staubkorn", "is batting at a dust mote"),
+        Kind::TailFlick => tr("zuckt genervt mit dem Schwanz", "is flicking her tail"),
+        Kind::Knead => tr("macht Milchtritte", "is making biscuits"),
     }
 }
 

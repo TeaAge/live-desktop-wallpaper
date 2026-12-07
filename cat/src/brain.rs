@@ -205,9 +205,14 @@ pub enum Kind {
     Fit,
     Bask,
     Peek,
+    Yawn,
+    SlowBlink,
+    Mote,
+    TailFlick,
+    Knead,
 }
 
-pub const KINDS: usize = 34;
+pub const KINDS: usize = 39;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -245,9 +250,32 @@ impl Kind {
         Kind::Fit,
         Kind::Bask,
         Kind::Peek,
+        Kind::Yawn,
+        Kind::SlowBlink,
+        Kind::Mote,
+        Kind::TailFlick,
+        Kind::Knead,
     ];
 
-    pub const GESTURES: [Kind; 12] = [Kind::Rake, Kind::EarScratch, Kind::Shake, Kind::Sneeze, Kind::NoseLick, Kind::TailChase, Kind::BunnyKick, Kind::RollInvite, Kind::Bunt, Kind::Fit, Kind::Bask, Kind::Peek];
+    pub const GESTURES: [Kind; 17] = [
+        Kind::Rake,
+        Kind::EarScratch,
+        Kind::Shake,
+        Kind::Sneeze,
+        Kind::NoseLick,
+        Kind::TailChase,
+        Kind::BunnyKick,
+        Kind::RollInvite,
+        Kind::Bunt,
+        Kind::Fit,
+        Kind::Bask,
+        Kind::Peek,
+        Kind::Yawn,
+        Kind::SlowBlink,
+        Kind::Mote,
+        Kind::TailFlick,
+        Kind::Knead,
+    ];
 
     /// A short lowercase name (for settings, logs and the AI).
     pub fn name(self) -> &'static str {
@@ -286,6 +314,11 @@ impl Kind {
             Kind::Fit => "fit",
             Kind::Bask => "bask",
             Kind::Peek => "peek",
+            Kind::Yawn => "yawn",
+            Kind::SlowBlink => "slowblink",
+            Kind::Mote => "mote",
+            Kind::TailFlick => "tailflick",
+            Kind::Knead => "knead",
         }
     }
 
@@ -592,16 +625,7 @@ impl Act for Nap {
             }
             NapStage::Knead => {
                 // Kneading: the front paws press in turn, eyes half shut, maybe a purr.
-                let mut p = Pose::loaf();
-                p.shoulder.y += 3.5;
-                p.hip.y += 1.0;
-                let ph = self.t * TAU * 1.1;
-                for (leg, off) in [(FL, 0.0), (FR, PI)] {
-                    let lift = (ph + off).sin().max(0.0);
-                    p.feet[leg] = v3(11.5, 1.6 + lift * 3.0, if leg == FL { -2.6 } else { 2.6 });
-                    p.foot_angle[leg] = 0.4 + lift * 0.5;
-                    p.paw_curl[leg] = lift * 1.0 - 0.2;
-                }
+                let p = Pose::kneading(self.t * TAU * 1.1);
                 c.d.pose = p;
                 c.d.lids = 0.35;
                 c.d.direct_legs = true;
@@ -1732,6 +1756,16 @@ impl Brain {
                 (Kind::Fit, if narrow { 0.60 + (1.0 - n.energy) * 0.44 } else { 0.0 }),
                 (Kind::Bask, if (10.0..17.0).contains(&s.hour) && !work { 0.48 + (1.0 - n.energy) * 0.43 } else { 0.0 }),
                 (Kind::Peek, if s.news.is_some() && self.since(Kind::Peek, now) > 400.0 { 0.69 + me.curious * 0.4 } else { 0.0 }),
+                // A big yawn when she is tired, more so late and early in the day.
+                (Kind::Yawn, if n.energy < 0.6 { 0.40 + (0.6 - n.energy) * 1.3 + (1.0 - day) * 0.2 } else { 0.0 }),
+                // A slow blink at a pointer that rests close by: "I trust you".
+                (Kind::SlowBlink, if !s.typing && s.cursor_still > 0.8 && s.cursor_dist < 90.0 && !work { 0.46 + me.cuddly * 0.4 + c.mood.affection / 100.0 * 0.25 } else { 0.0 }),
+                // Batting at a dust mote only she can see (calmer than the hunt).
+                (Kind::Mote, if !work && n.play > 0.35 && n.energy > 0.35 && day > 0.4 && self.since(Kind::Mote, now) > 900.0 { 0.40 + n.play * 0.3 + me.playful * 0.3 } else { 0.0 }),
+                // An aloof cat flicks her tail at a window that moved; a curious one peeks instead.
+                (Kind::TailFlick, if s.news.is_some() && self.since(Kind::TailFlick, now) > 200.0 { 0.62 + (1.0 - me.curious) * 0.4 } else { 0.0 }),
+                // Making biscuits on a soft spot while content, now and then ending in a nap.
+                (Kind::Knead, if !work && c.mood.affection > 25.0 && n.energy > 0.2 && self.since(Kind::Knead, now) > 600.0 { 0.38 + me.cuddly * 0.4 + (1.0 - n.energy) * 0.25 } else { 0.0 }),
             ];
             v.extend(scores.into_iter().filter(|(kind, score)| *score > 0.0 && self.since(*kind, now) > 110.0));
         }

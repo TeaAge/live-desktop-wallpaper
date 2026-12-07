@@ -22,6 +22,11 @@ impl Gesture {
         let duration = match kind {
             Kind::Bask => rng.range(22.0, 100.0),
             Kind::Fit | Kind::Peek => rng.range(4.0, 12.0),
+            Kind::Yawn => rng.range(3.0, 3.6),
+            Kind::SlowBlink => rng.range(2.6, 5.6),
+            Kind::Mote => rng.range(5.0, 9.0),
+            Kind::TailFlick => rng.range(2.5, 5.0),
+            Kind::Knead => rng.range(6.0, 14.0),
             Kind::Sneeze | Kind::Shake | Kind::NoseLick => rng.range(0.65, 1.6),
             _ => rng.range(2.0, 4.0),
         };
@@ -84,6 +89,35 @@ impl Gesture {
                 p.neck.y += (phase * 0.5 + 0.5) * k * 3.4;
                 p
             }
+            Kind::Yawn => {
+                // Sit up a little, stretch the neck into the yawn, sink back.
+                let mut p = Pose::sit();
+                p.neck.x += 0.8 * k * (1.0 - self.t / self.duration);
+                p.head_pitch -= 0.1 * k;
+                p
+            }
+            Kind::SlowBlink => {
+                let mut p = Pose::sit();
+                p.head_pitch = 0.1 * k;
+                p
+            }
+            Kind::Mote => {
+                // Watch it, wiggle the haunches, then swat; afterwards a puzzled look.
+                let progress = self.t / self.duration;
+                let wiggle = smooth01(((progress - 0.15) * 6.0).clamp(0.0, 1.0)) * (1.0 - smooth01(((progress - 0.55) * 8.0).clamp(0.0, 1.0)));
+                let swat = (1.0 - (progress - 0.66).abs() * 7.0).max(0.0);
+                let mut p = Pose::mote_pounce(swat, self.side);
+                p.bend += (t * TAU * 3.5).sin() * 0.14 * wiggle;
+                p.hip.y += (t * TAU * 3.5).sin().abs() * 0.8 * wiggle;
+                p
+            }
+            Kind::TailFlick => {
+                let mut p = Pose::sit();
+                p.head_yaw = 0.0;
+                p.head_pitch = -0.1 * k;
+                p
+            }
+            Kind::Knead => Pose::loaf().lerp(&Pose::kneading(t * TAU * 1.1), k),
             _ => Pose::stand(),
         }
     }
@@ -101,9 +135,19 @@ impl Act for Gesture {
     fn update(&mut self, c: &mut Ctx) -> bool {
         if self.t == 0.0 {
             c.body.stop();
-            if self.kind == Kind::Bunt {
-                c.body.turn(c.cursor_side(), true);
-                c.say(Call::Trill, false);
+            match self.kind {
+                Kind::Bunt => {
+                    c.body.turn(c.cursor_side(), true);
+                    c.say(Call::Trill, false);
+                }
+                Kind::SlowBlink => c.body.turn(c.cursor_side(), true),
+                Kind::Yawn => c.anim.yawn(),
+                Kind::TailFlick => {
+                    if let Some((_, at)) = c.s.news {
+                        c.body.turn(if at.x >= c.body.pos.x { 1.0 } else { -1.0 }, true);
+                    }
+                }
+                _ => {}
             }
         }
         self.t += c.dt;
@@ -159,6 +203,59 @@ impl Act for Gesture {
                 c.d.ears = EarMode::Forward;
                 c.d.lids = 1.0;
             }
+            Kind::Yawn => {
+                c.d.lids = 0.5 - 0.2 * (self.t * 0.5).min(1.0);
+                c.d.ears = EarMode::Swivel;
+            }
+            Kind::SlowBlink => {
+                c.look_screen(c.s.cursor, 0.7);
+                c.d.ears = EarMode::Forward;
+                c.d.lids = 0.8;
+                c.out.purr = c.out.purr.max(0.25);
+                // One slow blink, a second one after a pause if the moment is long enough.
+                let beat = if self.t < 0.3 { 0 } else if self.t < 2.9 { 1 } else { 2 };
+                if beat > self.beat && (beat == 1 || self.duration > 4.0) {
+                    c.anim.slow_blink();
+                }
+                self.beat = self.beat.max(beat);
+            }
+            Kind::Mote => {
+                let s = c.scale();
+                let progress = self.t / self.duration;
+                // The mote drifts in front of her, then settles where the paw comes down.
+                let drift = if progress < 0.66 { (self.t * 2.1).sin() * 12.0 + 22.0 } else { 26.0 };
+                let bob = if progress < 0.66 { (self.t * 3.3).sin().max(0.0) * 6.0 } else { 0.0 };
+                c.look_screen(c.body.pos + v2(c.body.dir * drift * s, -(3.0 + bob) * s), 0.8);
+                c.d.ears = EarMode::Forward;
+                c.d.tail = TailMode::Twitch;
+                if progress > 0.8 {
+                    // Puzzled afterwards: nothing there.
+                    c.d.look = None;
+                    c.d.lids = 0.8;
+                }
+            }
+            Kind::TailFlick => {
+                if let Some((_, at)) = c.s.news {
+                    c.look_screen(at, 0.5);
+                }
+                c.d.ears = EarMode::Side;
+                c.d.tail = TailMode::Lash;
+                c.d.lids = 0.55;
+            }
+            Kind::Knead => {
+                c.d.lids = 0.35;
+                c.d.tail = TailMode::Posture;
+                c.out.purr = c.out.purr.max(0.5);
+                // Slow blinks while she works; a content cat may lie down afterwards.
+                let beat = (self.t / 4.5) as u32;
+                if beat != self.beat {
+                    self.beat = beat;
+                    c.anim.slow_blink();
+                }
+                if self.t >= self.duration && c.needs.energy < 0.55 && c.rng.chance(0.4) {
+                    c.out.next = Some(Box::new(crate::brain::Nap::new(c.rng, c.needs, c.me, c.mood)));
+                }
+            }
             _ => {}
         }
         self.t < self.duration
@@ -166,6 +263,33 @@ impl Act for Gesture {
 }
 
 impl Pose {
+    /// Kneading: the front paws press in turn on a soft spot (`phase` in radians).
+    pub fn kneading(phase: f32) -> Self {
+        let mut p = Self::loaf();
+        p.shoulder.y += 3.5;
+        p.hip.y += 1.0;
+        for (leg, off) in [(FL, 0.0), (FR, PI)] {
+            let lift = (phase + off).sin().max(0.0);
+            p.feet[leg] = v3(11.5, 1.6 + lift * 3.0, if leg == FL { -2.6 } else { 2.6 });
+            p.foot_angle[leg] = 0.4 + lift * 0.5;
+            p.paw_curl[leg] = lift - 0.2;
+        }
+        p
+    }
+
+    /// Crouched over a dust mote, one front paw coming down on it (`swat` 0..1).
+    pub fn mote_pounce(swat: f32, side: f32) -> Self {
+        let mut p = Self::crouch();
+        p.hip.y += 1.2;
+        p.shoulder.y -= 0.5 * swat;
+        let paw = if side < 0.0 { FL } else { FR };
+        p.feet[paw].x += 8.0 * swat;
+        p.feet[paw].y = 1.6 + 7.0 * swat;
+        p.foot_angle[paw] = 0.6 * swat;
+        p.paw_curl[paw] = swat * 0.8;
+        p
+    }
+
     pub fn raking(t: f32) -> Self {
         let mut p = Self::crouch();
         p.shoulder.x += 2.0;
