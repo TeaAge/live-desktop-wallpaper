@@ -127,6 +127,27 @@ impl Entry {
     }
 }
 
+/// A path for comparing: `/` and `\` alike, no trailing separator, lower case.
+fn path_key(path: &str) -> String {
+    path.trim().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+/// Is the settings value (a file, a built-in name or `ordner:` + folder) the folder itself or
+/// inside it? `D:\Wall` does not hold `D:\Wallpaper\x.mp4`.
+pub fn is_under(value: &str, folder: &str) -> bool {
+    let value = path_key(value.strip_prefix(FOLDER_PREFIX).unwrap_or(value));
+    let folder = path_key(folder);
+    if folder.is_empty() {
+        return false;
+    }
+    value == folder || value.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('\\'))
+}
+
+/// Drop every value that lies in `folder` (for a removed folder: its playlist and favourites).
+pub fn drop_under(list: &mut Vec<String>, folder: &str) {
+    list.retain(|v| !is_under(v, folder));
+}
+
 /// The media files of a folder (for slide shows), sorted by name.
 pub fn folder_items(dir: &Path) -> Vec<String> {
     let mut items: Vec<String> = std::fs::read_dir(dir)
@@ -501,6 +522,31 @@ fn steam_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_under_a_removed_folder_are_found() {
+        // The folder itself and what is inside it, with either slash and any case.
+        assert!(is_under(r"D:\Wall\a.mp4", r"D:\Wall"));
+        assert!(is_under(r"D:\Wall", r"D:\Wall"));
+        assert!(is_under(r"ordner:D:\Wall", r"D:\Wall"));
+        assert!(is_under(r"D:/Wall/sub/a.gif", r"D:\Wall"));
+        assert!(is_under(r"d:\wall\A.MP4", r"D:/WALL/"));
+        assert!(is_under(r"D:\Wall\a.mp4", r"D:\Wall\"));
+        assert!(is_under(r"D:\a.mp4", r"D:\"));
+        // Same beginning, different folder.
+        assert!(!is_under(r"D:\Wallpaper\x.mp4", r"D:\Wall"));
+        assert!(!is_under(r"D:\Wallpaper", r"D:\Wall"));
+        assert!(!is_under(r"D:\Other\Wall\x.mp4", r"D:\Wall"));
+        assert!(!is_under("windmuehle", r"D:\Wall"));
+        assert!(!is_under(r"D:\Wall\a.mp4", ""));
+    }
+
+    #[test]
+    fn drop_under_keeps_the_rest() {
+        let mut list = vec![r"D:\Wall\a.mp4".to_string(), r"D:\Wallpaper\x.mp4".into(), "windmuehle".into(), r"ordner:D:\WALL".into()];
+        drop_under(&mut list, r"d:\wall");
+        assert_eq!(list, vec![r"D:\Wallpaper\x.mp4".to_string(), "windmuehle".into()]);
+    }
 
     #[test]
     fn reads_titles_and_library_paths() {
