@@ -58,6 +58,10 @@ enum Style {
     Vault,
     Jump,
     Long,
+    /// Wall kick: a jump at a wall, a kick off its face, up over the edge.
+    Kick,
+    /// Jump with a second push (and a somersault) at the apex.
+    Double,
 }
 
 /// A way to leave the ground: take-off speed up, nominal and minimal speed forward.
@@ -73,6 +77,15 @@ const HOP: Jump = Jump { vy: 95.0, vx: 56.0, vx_min: 24.0, style: Style::Hop };
 const VAULT: Jump = Jump { vy: 105.0, vx: 66.0, vx_min: 66.0, style: Style::Vault };
 const JUMP: Jump = Jump { vy: 125.0, vx: 70.0, vx_min: 30.0, style: Style::Jump };
 const LONG: Jump = Jump { vy: 140.0, vx: 96.0, vx_min: 40.0, style: Style::Long };
+const DOUBLE: Jump = Jump { vy: 118.0, vx: 72.0, vx_min: 34.0, style: Style::Double };
+const KICK: Jump = Jump { vy: 125.0, vx: 62.0, vx_min: 62.0, style: Style::Kick };
+/// The second push of a double jump (set at the apex).
+const DOUBLE_VY: f32 = 72.0;
+/// The push off a wall face and the slow forward drift while she goes up along it.
+const KICK_VY: f32 = 112.0;
+const KICK_PUSH: f32 = 10.0;
+/// She has to be this far above her take-off before a kick can happen (feet on the wall, not floor).
+const KICK_MIN_UP: f32 = 5.0;
 
 /// Whether a gap of `gap` units to a roof `dh` higher (negative = lower) is within reach of the
 /// strongest jump with margin (10 units of landing room, 10 % of speed, 6 units of apex). The
@@ -337,6 +350,8 @@ enum Act {
     Hang,
     Climb,
     Stumble,
+    /// The rare fail: a bad landing, a roll, lying there, getting up.
+    Tumble,
 }
 
 /// Moves, for counting.
@@ -352,9 +367,12 @@ pub enum Move {
     Climb,
     Stumble,
     Drop,
+    Double,
+    Kick,
+    Tumble,
 }
 
-pub const MOVES: usize = 10;
+pub const MOVES: usize = 13;
 
 #[derive(Clone, Copy)]
 struct Body {
@@ -376,7 +394,7 @@ enum Flight {
 }
 
 /// One step of free flight, used by the runner and by her planning alike.
-fn air_step(w: &World, b: &mut Body, h: f32, body_h: f32) -> Flight {
+fn air_step(w: &World, b: &mut Body, h: f32, body_h: f32, grab: bool) -> Flight {
     b.vy -= GRAV * h;
     let nx = b.x + b.vx * h;
     let mut ny = b.y + b.vy * h;
@@ -385,7 +403,7 @@ fn air_step(w: &World, b: &mut Body, h: f32, body_h: f32) -> Flight {
         let d = face - ny;
         if d <= GRAB_MIN {
             ny = face;
-        } else if d <= GRAB_MAX {
+        } else if d <= GRAB_MAX && grab {
             return Flight::Grab(nx + 2.0, face);
         } else {
             b.vx = 0.0;
@@ -414,6 +432,75 @@ fn air_step(w: &World, b: &mut Body, h: f32, body_h: f32) -> Flight {
     Flight::Flying
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Plain,
+    /// Waiting for the wall to kick off.
+    Kick,
+    /// Going up along the wall after the kick.
+    KickRise,
+    /// Waiting for the apex.
+    Double,
+    DoubleDone,
+}
+
+/// The extra state of a flight with a mid-air move.
+#[derive(Clone, Copy)]
+struct Aerial {
+    mode: Mode,
+    /// Height of the take-off.
+    y0: f32,
+    /// Set when the mid-air move happens; the runner takes it.
+    fired: bool,
+}
+
+impl Aerial {
+    fn new(style: Style, y0: f32) -> Aerial {
+        let mode = match style {
+            Style::Kick => Mode::Kick,
+            Style::Double => Mode::Double,
+            _ => Mode::Plain,
+        };
+        Aerial { mode, y0, fired: false }
+    }
+}
+
+/// `air_step` plus the mid-air moves, for the runner and for her planning alike: the double jump
+/// pushes again at the apex, the wall kick pushes off a wall face she meets on the way up and then
+/// goes up along it (no grabbing) until she is over the ledge.
+fn aerial_step(w: &World, b: &mut Body, h: f32, body_h: f32, a: &mut Aerial) -> Flight {
+    match a.mode {
+        Mode::Double if b.vy <= 0.0 => {
+            b.vy = DOUBLE_VY;
+            a.mode = Mode::DoubleDone;
+            a.fired = true;
+        }
+        Mode::Kick if b.vy > 0.0 => {
+            let nx = b.x + b.vx * h;
+            let face = w.ground(nx + 2.0);
+            let d = face - b.y;
+            if face > b.y + 0.5 && face > w.ground(nx) && b.y >= a.y0 + KICK_MIN_UP && (11.0..=GRAB_MAX - 1.0).contains(&d) {
+                b.vy = KICK_VY;
+                b.vx = KICK_PUSH;
+                a.mode = Mode::KickRise;
+                a.fired = true;
+            }
+        }
+        _ => {}
+    }
+    let keep = b.vx;
+    let ev = air_step(w, b, h, body_h, a.mode != Mode::KickRise);
+    if a.mode == Mode::KickRise {
+        if matches!(ev, Flight::Blocked) {
+            b.vx = keep;
+        }
+        if b.vy <= 0.0 {
+            a.mode = Mode::Plain;
+        }
+    }
+    ev
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum HKind {
     Gap,
@@ -432,6 +519,10 @@ struct Hazard {
     top: f32,
     /// Rise: how far up.
     rise: f32,
+    /// A narrow wall (the generator's `Kind::Wall`): something to kick off.
+    wall: bool,
+    /// Stable id of the thing (does not change while she walks up to it).
+    key: i32,
 }
 
 pub struct Runner {
@@ -456,6 +547,14 @@ pub struct Runner {
     pub rescues: u32,
     pub moves: [u32; MOVES],
     stumble_at: f32,
+    /// Where the next fall-and-get-up may happen.
+    fail_at: f32,
+    salt: u32,
+    aer: Aerial,
+    /// Time since the mid-air move (double jump, kick).
+    ev: f32,
+    /// Where a mid-air move just happened (taken by the scene for a puff).
+    pub burst: Option<[f32; 2]>,
     rng: Rng,
     acc: f32,
 }
@@ -484,6 +583,7 @@ impl Runner {
     pub fn new(seed: u64) -> Runner {
         let mut rng = Rng::new(seed ^ 0x52554E);
         let stumble_at = 700.0 + rng.range(0.0, 1500.0) as f32;
+        let fail_at = 1800.0 + rng.range(0.0, 2500.0) as f32;
         Runner {
             x: 0.0,
             y: 60.0,
@@ -502,6 +602,11 @@ impl Runner {
             rescues: 0,
             moves: [0; MOVES],
             stumble_at,
+            fail_at,
+            salt: (seed ^ (seed >> 32)) as u32,
+            aer: Aerial { mode: Mode::Plain, y0: 0.0, fired: false },
+            ev: 0.0,
+            burst: None,
             rng,
             acc: 0.0,
         }
@@ -567,7 +672,29 @@ impl Runner {
                     self.set(Act::Run);
                 }
             }
-            Act::Air => self.fly(w, h),
+            Act::Tumble => {
+                // Roll out, lie there a moment, get up, shake it off.
+                let t = self.t;
+                self.vx = if t < 0.55 {
+                    approach(self.vx, 0.0, 170.0 * h)
+                } else if t < 1.6 {
+                    0.0
+                } else {
+                    approach(self.vx, RUN_V * 0.35, 90.0 * h)
+                };
+                self.advance_ground(w, h);
+                if t >= 2.15 {
+                    self.set(Act::Run);
+                }
+            }
+            Act::Air => {
+                self.ev += h;
+                if self.t > 4.0 {
+                    self.rescue(w);
+                } else {
+                    self.fly(w, h);
+                }
+            }
             Act::Hang => {
                 // Settle from where the hands caught the ledge to hanging by them.
                 let k = (self.t / 0.16).min(1.0);
@@ -619,6 +746,7 @@ impl Runner {
         if g < self.y - STEP {
             self.vy = 0.0;
             self.style = Style::Fall;
+            self.aer = Aerial::new(Style::Fall, self.y);
             self.count(Move::Drop);
             self.set(Act::Air);
         } else {
@@ -628,7 +756,13 @@ impl Runner {
 
     fn fly(&mut self, w: &World, h: f32) {
         let mut b = Body { x: self.x, y: self.y, vx: self.vx, vy: self.vy };
-        let ev = air_step(w, &mut b, h, BODY_H);
+        let ev = aerial_step(w, &mut b, h, BODY_H, &mut self.aer);
+        if self.aer.fired {
+            self.aer.fired = false;
+            self.ev = 0.0;
+            self.burst = Some([b.x, b.y]);
+            self.count(if self.style == Style::Kick { Move::Kick } else { Move::Double });
+        }
         self.x = b.x;
         self.y = b.y;
         self.vx = b.vx;
@@ -638,7 +772,12 @@ impl Runner {
             Flight::Landed(v) => {
                 self.landed = Some(v);
                 self.impact = v;
-                if v >= ROLL_V {
+                if v >= 80.0 && self.x >= self.fail_at && flat(w, self.x - 2.0, self.y, 70.0) {
+                    // She misjudges the landing.
+                    self.fail_at = self.x + 2400.0 + self.rng.range(0.0, 4000.0) as f32;
+                    self.count(Move::Tumble);
+                    self.set(Act::Tumble);
+                } else if v >= ROLL_V {
                     self.count(Move::Roll);
                     self.set(Act::Roll);
                 } else {
@@ -682,7 +821,7 @@ impl Runner {
                     while w.overhead(e).is_some() {
                         e += 1.0;
                     }
-                    return Some(Hazard { kind: HKind::Slide, edge: xs, end: e, top: 0.0, rise: 0.0 });
+                    return Some(Hazard { kind: HKind::Slide, edge: xs, end: e, top: 0.0, rise: 0.0, wall: false, key: 0 });
                 }
             }
             let g = w.ground(xs);
@@ -694,7 +833,8 @@ impl Runner {
                 if w.ground(l) == NO_GROUND {
                     return None;
                 }
-                return Some(Hazard { kind: HKind::Gap, edge: xs, end: l, top: w.ground(l + 6.0), rise: 0.0 });
+                let key = w.roof_at(l + 0.5).map_or(0, |r| r.id as i32 * 4);
+                return Some(Hazard { kind: HKind::Gap, edge: xs, end: l, top: w.ground(l + 6.0), rise: 0.0, wall: false, key });
             }
             if g > self.y + STEP {
                 let mut p = xs;
@@ -703,7 +843,11 @@ impl Runner {
                 }
                 let after = w.ground(p);
                 let narrow = p - xs <= 24.0 && after != NO_GROUND && after <= self.y + STEP;
-                return Some(Hazard { kind: HKind::Rise, edge: xs, end: if narrow { p } else { xs }, top: g, rise: g - self.y });
+                let (wall, key) = w.roof_at(xs).map_or((false, 0), |r| {
+                    (r.obstacles.iter().any(|o| o.kind == Kind::Wall && xs >= o.x - 0.01 && xs < o.x + o.w), r.id as i32 * 4 + 1)
+                });
+                let key = key + 4000 * (g * 4.0) as i32;
+                return Some(Hazard { kind: HKind::Rise, edge: xs, end: if narrow { p } else { xs }, top: g, rise: g - self.y, wall, key });
             }
             if g < self.y - STEP {
                 return None;
@@ -714,14 +858,19 @@ impl Runner {
     }
 
     /// Would this jump from `b` deal with the hazard?
-    fn works(w: &World, hz: &Hazard, mut b: Body) -> bool {
+    fn works(w: &World, hz: &Hazard, mut b: Body, style: Style) -> bool {
         if w.ground(b.x) < b.y - STEP || w.ground(b.x + 2.0) > b.y + STEP {
             return false;
         }
-        for _ in 0..400 {
-            match air_step(w, &mut b, SUBSTEP, BODY_H) {
+        let mut aer = Aerial::new(style, b.y);
+        for _ in 0..500 {
+            match aerial_step(w, &mut b, SUBSTEP, BODY_H, &mut aer) {
                 Flight::Flying => {}
                 Flight::Landed(_) => {
+                    if style == Style::Kick {
+                        // On top of the wall.
+                        return (b.y - hz.top).abs() < 0.5;
+                    }
                     let beyond = match hz.kind {
                         HKind::Gap => hz.end + 4.0,
                         _ => hz.end + 3.0,
@@ -730,7 +879,8 @@ impl Runner {
                 }
                 Flight::Grab(face, ledge) => {
                     // Only a ledge of the obstacle itself, with room to stand on it.
-                    return hz.kind == HKind::Rise
+                    return style != Style::Kick
+                        && hz.kind == HKind::Rise
                         && face <= hz.edge + 3.0
                         && (ledge - hz.top).abs() < 0.5
                         && (w.ground(face + 6.0) - ledge).abs() < 1.0;
@@ -746,11 +896,20 @@ impl Runner {
         let mut vx = mj.vx;
         if hz.kind == HKind::Gap {
             let dh = hz.top - self.y;
-            let disc = mj.vy * mj.vy - 2.0 * GRAV * dh;
-            if disc < 0.0 {
-                return None;
-            }
-            let t = (mj.vy + disc.sqrt()) / GRAV;
+            let t = if mj.style == Style::Double {
+                let top = mj.vy * mj.vy / (2.0 * GRAV);
+                let disc = DOUBLE_VY * DOUBLE_VY - 2.0 * GRAV * (dh - top);
+                if disc < 0.0 {
+                    return None;
+                }
+                mj.vy / GRAV + (DOUBLE_VY + disc.sqrt()) / GRAV
+            } else {
+                let disc = mj.vy * mj.vy - 2.0 * GRAV * dh;
+                if disc < 0.0 {
+                    return None;
+                }
+                (mj.vy + disc.sqrt()) / GRAV
+            };
             vx = ((hz.end + 8.0 - x) / t).clamp(mj.vx_min, mj.vx);
         }
         Some(Body { x, y: self.y, vx, vy: mj.vy })
@@ -771,9 +930,13 @@ impl Runner {
         if hz.edge - self.x > if hz.kind == HKind::Gap { 36.0 } else { 52.0 } {
             return false;
         }
+        // Now and then (decided once per obstacle) she picks a showier move where one fits.
+        let roll = unit(hash(hz.key, 0x44, self.salt));
         let options: &[Jump] = match hz.kind {
+            HKind::Gap if roll < 0.4 && hz.end - hz.edge >= 22.0 => &[DOUBLE, HOP, JUMP, LONG],
             HKind::Gap => &[HOP, JUMP, LONG],
             _ if hz.rise <= 14.0 => &[VAULT, JUMP],
+            _ if hz.wall && hz.rise >= 20.0 && roll < 0.6 => &[KICK, JUMP, LONG],
             _ => &[JUMP, LONG],
         };
         let next_x = self.x + self.vx * SUBSTEP;
@@ -781,21 +944,25 @@ impl Runner {
         // the last moment it still works, so a stronger move that works earlier does not win.
         for &mj in options {
             let (Some(now), Some(next)) = (self.launch(&hz, mj, self.x), self.launch(&hz, mj, next_x)) else { continue };
-            if !Self::works(w, &hz, now) {
+            if !Self::works(w, &hz, now, mj.style) {
                 continue;
             }
-            if Self::works(w, &hz, next) {
+            if Self::works(w, &hz, next, mj.style) {
                 return false;
             }
             self.vx = now.vx;
             self.vy = now.vy;
             self.style = mj.style;
-            self.count(match mj.style {
-                Style::Hop => Move::Hop,
-                Style::Vault => Move::Vault,
-                Style::Jump => Move::Jump,
-                _ => Move::Long,
-            });
+            match mj.style {
+                Style::Hop => self.count(Move::Hop),
+                Style::Vault => self.count(Move::Vault),
+                Style::Jump => self.count(Move::Jump),
+                Style::Long => self.count(Move::Long),
+                // Counted when the mid-air move happens.
+                _ => {}
+            }
+            self.aer = Aerial::new(mj.style, self.y);
+            self.ev = 9.0;
             self.set(Act::Air);
             return true;
         }
@@ -847,6 +1014,11 @@ fn smooth(t: f32) -> f32 {
 }
 
 impl Pose {
+    fn with_spin(mut self, spin: f32) -> Pose {
+        self.spin = spin;
+        self
+    }
+
     fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
         let m = |p: [f32; 2], q: [f32; 2]| [lerp(p[0], q[0], t), lerp(p[1], q[1], t)];
         Pose {
@@ -871,6 +1043,9 @@ const CROUCH: Pose = Pose { hip_h: 6.4, lean: 0.55, head: -0.2, spin: 0.0, feet:
 const TUCK: Pose = Pose { hip_h: 4.6, lean: 1.0, head: -0.5, spin: 0.0, feet: [[3.0, -2.6], [1.5, -3.2]], hands: [[3.5, -3.0], [2.0, -4.0]] };
 const HANGING: Pose = Pose { hip_h: 9.0, lean: 0.0, head: -0.2, spin: 0.0, feet: [[-0.5, -9.2], [-2.5, -9.0]], hands: [[3.2, 8.4], [2.2, 8.6]] };
 const MANTLE: Pose = Pose { hip_h: 6.0, lean: 0.5, head: -0.2, spin: 0.0, feet: [[4.5, -4.5], [-2.5, -8.0]], hands: [[3.5, -4.5], [2.5, -5.0]] };
+const KICKING: Pose = Pose { hip_h: 8.2, lean: -0.2, head: 0.1, spin: 0.0, feet: [[5.8, -3.0], [3.6, -6.4]], hands: [[3.5, 3.5], [1.0, 5.0]] };
+const FLIP: Pose = Pose { hip_h: 9.0, lean: 0.9, head: -0.4, spin: 0.0, feet: [[3.0, -3.2], [1.5, -3.8]], hands: [[3.5, -3.0], [2.0, -4.0]] };
+const LYING: Pose = Pose { hip_h: 2.2, lean: -1.48, head: 0.25, spin: 0.0, feet: [[7.0, -1.4], [5.2, -1.9]], hands: [[-4.5, -1.6], [-3.0, -2.1]] };
 const TRIP: Pose = Pose { hip_h: 8.2, lean: 0.7, head: -0.3, spin: 0.0, feet: [[5.0, -6.0], [-5.0, -7.0]], hands: [[5.0, 2.5], [4.0, 0.5]] };
 
 /// The running cycle at `phase`: the foot on the ground slides back exactly as fast as she runs.
@@ -906,6 +1081,14 @@ impl Runner {
                 }
             }
             Act::Air => {
+                if self.aer.mode == Mode::KickRise {
+                    return KICKING;
+                }
+                if self.aer.mode == Mode::DoubleDone && self.ev < 0.5 {
+                    let mut p = FLIP;
+                    p.spin = -2.0 * std::f32::consts::PI * smooth(self.ev / 0.5);
+                    return p;
+                }
                 let rise = match self.style {
                     Style::Hop => &RISE_HOP,
                     Style::Long => &RISE_LONG,
@@ -926,6 +1109,24 @@ impl Runner {
                 p
             }
             Act::Slide => SLIDING,
+            Act::Tumble => {
+                let t = self.t;
+                if t < 0.5 {
+                    let mut p = TUCK;
+                    p.hip_h = 6.0;
+                    p.spin = -2.0 * std::f32::consts::PI * smooth(t / 0.5);
+                    Pose::mix(&p, &LYING, smooth((t - 0.38) / 0.12)).with_spin(p.spin)
+                } else if t < 1.55 {
+                    let mut p = LYING;
+                    // A bit of heaving breath.
+                    p.hip_h += 0.25 * (t * 9.0).sin();
+                    p
+                } else if t < 1.85 {
+                    Pose::mix(&LYING, &CROUCH, smooth((t - 1.55) / 0.3))
+                } else {
+                    Pose::mix(&CROUCH, &run_pose(self.phase), smooth((t - 1.85) / 0.3))
+                }
+            }
             Act::Stumble => {
                 let u = (self.t / 0.85).min(1.0);
                 let run = run_pose(self.phase * 1.6);
@@ -952,7 +1153,7 @@ impl Runner {
     /// Which pose family she is in (a change starts a short blend).
     fn key(&self) -> u8 {
         match self.act {
-            Act::Air => 10 + self.style as u8,
+            Act::Air => 10 + self.style as u8 + 20 * (self.aer.mode == Mode::KickRise) as u8 + 40 * (self.aer.mode == Mode::DoubleDone) as u8,
             a => a as u8,
         }
     }
@@ -968,6 +1169,9 @@ struct Skel {
     foot: [[f32; 2]; 2],
     elbow: [[f32; 2]; 2],
     hand: [[f32; 2]; 2],
+    /// Angle of the head's up axis from vertical (positive = forward) and body spin, for the cap.
+    tilt: f32,
+    spin: f32,
 }
 
 /// Two-bone inverse kinematics: the joint between `a` and `target`; `bend` is the side it bends to.
@@ -987,7 +1191,7 @@ fn skeleton(p: &Pose) -> Skel {
     let hip = [0.0, p.hip_h];
     let neck = [hip[0] + TORSO * p.lean.sin(), hip[1] + TORSO * p.lean.cos()];
     let head = [neck[0] + 3.4 * (p.lean + p.head).sin(), neck[1] + 3.4 * (p.lean + p.head).cos()];
-    let mut s = Skel { hip, neck, head, ..Skel::default() };
+    let mut s = Skel { hip, neck, head, tilt: p.lean + p.head + p.spin, spin: p.spin, ..Skel::default() };
     for i in 0..2 {
         let (knee, foot) = ik(hip, [hip[0] + p.feet[i][0], hip[1] + p.feet[i][1]], LEG, LEG, 1.0);
         s.knee[i] = knee;
@@ -1268,6 +1472,44 @@ struct Puff {
 
 const PUFFS: usize = 40;
 
+/// A bird on a roof that takes off when she comes near.
+#[derive(Clone, Copy, Default)]
+struct Bird {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    /// Seconds since it took off; negative while it sits.
+    t: f32,
+    flap: f32,
+    alive: bool,
+}
+
+const BIRDS: usize = 7;
+
+/// A speed line (world coordinates).
+#[derive(Clone, Copy, Default)]
+struct Streak {
+    x: f32,
+    y: f32,
+    len: f32,
+    age: f32,
+}
+
+const STREAKS: usize = 10;
+/// Speed from which the lines show.
+const STREAK_V: f32 = 74.0;
+
+/// A raindrop in canvas coordinates.
+#[derive(Clone, Copy, Default)]
+struct Drop {
+    x: f32,
+    y: f32,
+    v: f32,
+}
+
+const DROPS: usize = 64;
+
 /// How she moves through the animation: blending from the previous pose, the scarf.
 struct Anim {
     key: u8,
@@ -1292,6 +1534,20 @@ pub struct Parkour {
     puffs: [Puff; PUFFS],
     puff_next: usize,
     dust_clock: f32,
+    birds: [Bird; BIRDS],
+    bird_clock: u32,
+    streaks: [Streak; STREAKS],
+    streak_next: usize,
+    streak_clock: f32,
+    drops: [Drop; DROPS],
+    rain: f32,
+    /// Camera shake strength (canvas pixels) and the offset it gives now.
+    shake: f32,
+    shake_off: [f32; 2],
+    /// Plane lights in the night sky: x, y in canvas pixels, direction; `plane_wait` counts down.
+    plane: [f32; 3],
+    plane_on: bool,
+    plane_wait: f32,
     last: Option<Instant>,
     playing: bool,
     size: (u32, u32),
@@ -1319,6 +1575,18 @@ impl Parkour {
             puffs: [Puff::default(); PUFFS],
             puff_next: 0,
             dust_clock: 0.0,
+            birds: [Bird::default(); BIRDS],
+            bird_clock: 0,
+            streaks: [Streak::default(); STREAKS],
+            streak_next: 0,
+            streak_clock: 0.0,
+            drops: [Drop::default(); DROPS],
+            rain: 0.0,
+            shake: 0.0,
+            shake_off: [0.0; 2],
+            plane: [0.0; 3],
+            plane_on: false,
+            plane_wait: 6.0,
             last: None,
             playing: true,
             size: (0, 0),
@@ -1326,6 +1594,7 @@ impl Parkour {
         s.layout(w, h);
         s.world.advance(0.0, s.ahead(), 0.0);
         s.cam = [s.runner.x + s.canvas.w as f32 * 0.12, s.runner.y];
+        s.seed_drops();
         // Start in the middle of the action: run a few seconds ahead.
         for _ in 0..360 {
             s.update(1.0 / 60.0);
@@ -1363,18 +1632,27 @@ impl Parkour {
         self.runner.step(&self.world, dt);
         let r = &self.runner;
         // Running cycle follows the real speed, so the foot on the ground does not slide.
-        if r.act == Act::Run || r.act == Act::Land || r.act == Act::Stumble {
-            let t_cycle = 2.0 * STRIDE / (STANCE * r.vx.max(8.0));
+        if r.act == Act::Run || r.act == Act::Land || r.act == Act::Stumble || (r.act == Act::Tumble && r.t > 1.7) {
+            let t_cycle = 2.0 * STRIDE * FIG / (STANCE * r.vx.max(8.0));
             let rate = if r.act == Act::Stumble { 1.6 } else { 1.0 };
             self.runner.phase = (self.runner.phase + dt * rate / t_cycle).fract();
         }
         // Dust.
         if let Some(v) = self.runner.landed.take() {
+            if v >= 105.0 {
+                self.shake = self.shake.max(((v - 90.0) / 45.0).min(2.2));
+            }
             let n = 3 + (v / 45.0) as usize;
             for k in 0..n {
                 let s = if k % 2 == 0 { 1.0 } else { -1.0 };
                 let sp = 8.0 + 6.0 * (k as f32);
                 self.spawn_puff(self.runner.x, self.runner.y + 1.0, s * sp * 0.8 + 10.0, 5.0 + 2.0 * k as f32, 1.8 + 0.4 * (k % 3) as f32, 0.55);
+            }
+        }
+        if let Some([bx, by]) = self.runner.burst.take() {
+            for k in 0..4 {
+                let s = if k % 2 == 0 { 1.0 } else { -1.0 };
+                self.spawn_puff(bx, by + 1.0, s * (6.0 + 3.0 * k as f32), 4.0 + 3.0 * k as f32, 1.4, 0.4);
             }
         }
         self.dust_clock += dt;
@@ -1413,6 +1691,118 @@ impl Parkour {
         self.cam[1] = self.cam[1].clamp(self.runner.y - rows * 0.2, self.runner.y + rows * 0.2);
         // Pose blending and scarf.
         self.animate(dt);
+        self.atmosphere(dt);
+    }
+
+    fn seed_drops(&mut self) {
+        let (w, h) = (self.canvas.w as f32, self.canvas.h as f32);
+        for (i, d) in self.drops.iter_mut().enumerate() {
+            let hx = hash(i as i32, 11, self.seed as u32);
+            *d = Drop { x: unit(hx) * (w + 40.0), y: unit(hx >> 5) * h, v: 95.0 + 50.0 * unit(hx >> 11) };
+        }
+    }
+
+    /// A tiny random number from the scene's own counter (deterministic per seed).
+    fn rand(&mut self) -> f32 {
+        self.bird_clock = self.bird_clock.wrapping_add(1);
+        unit(hash(self.bird_clock as i32, 0x31, self.seed as u32))
+    }
+
+    /// Birds, speed lines, shake, rain and plane lights. Fixed-size state only, nothing allocated.
+    fn atmosphere(&mut self, dt: f32) {
+        let (rx, ry, rvx) = (self.runner.x, self.runner.y, self.runner.vx);
+        let (cols, rows) = (self.canvas.w as f32, self.canvas.h as f32);
+        let night = palette_at(rx, self.first_theme).stars;
+        // Shake.
+        if self.shake > 0.0 {
+            self.shake *= (-7.0 * dt).exp();
+            let t = self.anim.clock;
+            self.shake_off = [(self.shake * (t * 71.0).sin()).round(), (self.shake * (t * 93.0 + 1.0).cos()).round()];
+            if self.shake < 0.3 {
+                self.shake = 0.0;
+                self.shake_off = [0.0; 2];
+            }
+        }
+        // Birds: sit on roofs ahead, scatter when she comes near.
+        for i in 0..BIRDS {
+            let mut b = self.birds[i];
+            if !b.alive || b.x < rx - cols * 0.7 || b.y > ry + rows {
+                // New bird on a roof ahead of the screen.
+                let x = rx + cols * (0.55 + 0.7 * self.rand());
+                if let Some(r) = self.world.roof_at(x) {
+                    if x > r.x0 + 4.0 && x < r.x1 - 4.0 && self.world.ground(x) == r.top && self.world.ground(x - 3.0) == r.top && self.world.ground(x + 3.0) == r.top {
+                        b = Bird { x, y: r.top, vx: 0.0, vy: 0.0, t: -1.0, flap: 0.0, alive: true };
+                    } else {
+                        b.alive = false;
+                    }
+                } else {
+                    b.alive = false;
+                }
+            } else if b.t < 0.0 {
+                if rx > b.x - 46.0 {
+                    b.t = 0.0;
+                    let k = unit(hash(i as i32, self.bird_clock as i32, 5));
+                    b.vx = -14.0 + 40.0 * k;
+                    b.vy = 38.0 + 30.0 * unit(hash(i as i32, self.bird_clock as i32, 6));
+                    b.flap = 6.0 * k;
+                }
+            } else {
+                b.t += dt;
+                b.flap += dt * 17.0;
+                b.x += b.vx * dt;
+                b.y += b.vy * dt;
+                b.vy = lerp(b.vy, 16.0, 1.0 - (-1.5 * dt).exp());
+                b.vx += 9.0 * dt;
+            }
+            self.birds[i] = b;
+        }
+        // Speed lines.
+        for s in &mut self.streaks {
+            s.age += dt;
+        }
+        self.streak_clock += dt;
+        if rvx >= STREAK_V && self.streak_clock > 0.045 {
+            self.streak_clock = 0.0;
+            let (a, b) = (self.rand(), self.rand());
+            self.streaks[self.streak_next] = Streak { x: rx - 6.0 - 16.0 * a, y: ry + 3.0 + 20.0 * b, len: 7.0 + 8.0 * a, age: 0.0 };
+            self.streak_next = (self.streak_next + 1) % STREAKS;
+        }
+        // Rain: some nights, fades in and out.
+        let cycle = ((rx / THEME_LEN).max(0.0).floor() as i32) + self.first_theme as i32;
+        let wet = night > 0.8 && unit(hash(cycle, 0x7A, self.seed as u32)) < 0.5;
+        self.rain = approach(self.rain, if wet { 1.0 } else { 0.0 }, dt * 0.4);
+        if self.rain > 0.0 {
+            for (i, d) in self.drops.iter_mut().enumerate() {
+                d.y += d.v * dt;
+                d.x -= 0.35 * d.v * dt;
+                if d.y > rows {
+                    let hx = hash(i as i32, (d.x * 8.0) as i32, 0x91);
+                    d.y = -3.0;
+                    d.x = unit(hx) * (cols + 40.0);
+                }
+                if d.x < -4.0 {
+                    d.x += cols + 40.0;
+                }
+            }
+        }
+        // Plane lights at night.
+        if night > 0.6 {
+            if self.plane_on {
+                self.plane[0] += self.plane[2] * 11.0 * dt;
+                if self.plane[0] < -12.0 || self.plane[0] > cols + 12.0 {
+                    self.plane_on = false;
+                    self.plane_wait = 25.0 + 40.0 * self.rand();
+                }
+            } else {
+                self.plane_wait -= dt;
+                if self.plane_wait <= 0.0 {
+                    let dir = if self.rand() < 0.5 { 1.0 } else { -1.0 };
+                    let y = rows * (0.08 + 0.2 * self.rand());
+                    self.plane = [if dir > 0.0 { -8.0 } else { cols + 8.0 }, y, dir];
+                    self.plane_on = true;
+                }
+            }
+        }
     }
 
     fn animate(&mut self, dt: f32) {
@@ -1430,7 +1820,7 @@ impl Parkour {
         // Scarf: a chain that trails behind the neck.
         let r = &self.runner;
         let sk = skeleton(&a.shown);
-        let base = [r.x + sk.neck[0] - 0.5, r.y + sk.neck[1] + 0.2];
+        let base = [r.x + sk.neck[0] * FIG - 0.5, r.y + sk.neck[1] * FIG + 0.2];
         a.scarf[0] = base;
         let drift = [-(r.vx.max(20.0)) * 0.08, 0.5];
         for i in 1..a.scarf.len() {
@@ -1438,14 +1828,14 @@ impl Parkour {
             let mut d = [a.scarf[i][0] - prev[0] + drift[0] * dt * 8.0, a.scarf[i][1] - prev[1] + drift[1] * dt * 8.0 - 3.0 * dt];
             d[1] += (a.clock * 9.0 + i as f32 * 1.3).sin() * 0.25 * dt * 8.0;
             let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-3);
-            a.scarf[i] = [prev[0] + d[0] / l * 2.2, prev[1] + d[1] / l * 2.2];
+            a.scarf[i] = [prev[0] + d[0] / l * 2.7, prev[1] + d[1] / l * 2.7];
         }
     }
 
     // ---- drawing ------------------------------------------------------------------------------
 
     fn view(&self) -> View {
-        View { cx: self.cam[0], cy: self.cam[1], w: self.canvas.w as f32, h: self.canvas.h as f32 }
+        View { cx: self.cam[0] + self.shake_off[0], cy: self.cam[1] + self.shake_off[1], w: self.canvas.w as f32, h: self.canvas.h as f32 }
     }
 
     fn sx(&self, wx: f32) -> f32 {
@@ -1466,9 +1856,66 @@ impl Parkour {
         self.draw_roofs(&pal);
         self.draw_fog(&pal);
         self.draw_scenery(&pal);
+        self.draw_birds(&pal);
+        self.draw_streaks();
         self.draw_runner(&pal);
         self.draw_overhead(&pal);
         self.draw_puffs(&pal);
+        self.draw_rain(&pal);
+    }
+
+    fn draw_birds(&mut self, pal: &Palette) {
+        let c = rgb(lerp3(pal.runner, pal.near, 0.35));
+        let birds = self.birds;
+        for b in birds {
+            if !b.alive {
+                continue;
+            }
+            let (x, y) = (self.sx(b.x).round() as i32, self.sy(b.y).round() as i32);
+            if b.t < 0.0 {
+                // Sitting: a small lump with a head and a tail.
+                self.canvas.rect(x - 1, y - 2, 3, 2, c);
+                self.canvas.put(x + 2, y - 3, c);
+                self.canvas.put(x - 2, y - 1, c);
+            } else {
+                // A "v" that flaps.
+                let up = b.flap.sin() > 0.0;
+                let dy = if up { -1 } else { 1 };
+                self.canvas.put(x, y, c);
+                self.canvas.put(x - 1, y + dy, c);
+                self.canvas.put(x + 1, y + dy, c);
+                self.canvas.put(x - 2, y + 2 * dy, c);
+                self.canvas.put(x + 2, y + 2 * dy, c);
+            }
+        }
+    }
+
+    fn draw_streaks(&mut self) {
+        let streaks = self.streaks;
+        for s in streaks {
+            if s.age < 0.28 {
+                let a = 0.22 * (1.0 - s.age / 0.28);
+                let (x, y) = (self.sx(s.x).round() as i32, self.sy(s.y).round() as i32);
+                for i in 0..s.len as i32 {
+                    self.canvas.blend(x - i, y, [255.0; 3], a);
+                }
+            }
+        }
+    }
+
+    fn draw_rain(&mut self, pal: &Palette) {
+        if self.rain <= 0.01 {
+            return;
+        }
+        let c = lerp3(pal.roof_top, [255.0; 3], 0.5);
+        let n = (DROPS as f32 * self.rain) as usize;
+        let drops = self.drops;
+        for d in &drops[..n] {
+            let (x, y) = (d.x as i32, d.y as i32);
+            self.canvas.blend(x, y, c, 0.7);
+            self.canvas.blend(x + 1, y - 1, c, 0.5);
+            self.canvas.blend(x + 1, y - 2, c, 0.25);
+        }
     }
 
     fn draw_sky(&mut self, pal: &Palette) {
@@ -1493,6 +1940,19 @@ impl Parkour {
         let (ox, oy) = (pal.orb_pos[0] * w as f32, pal.orb_pos[1] * h as f32);
         self.canvas.ellipse(ox, oy, pal.orb_r * 1.8, pal.orb_r * 1.8, pal.orb, 0.12);
         self.canvas.ellipse(ox, oy, pal.orb_r, pal.orb_r, pal.orb, 0.95);
+        // Plane lights: a red and a white blinking one, a faint white one on the wing.
+        if self.plane_on && pal.stars > 0.6 {
+            let [px, py, dir] = self.plane;
+            let tick = self.anim.clock;
+            let a = (pal.stars - 0.6) * 2.5;
+            self.canvas.blend(px as i32, py as i32, [255.0, 255.0, 255.0], 0.25 * a);
+            if (tick * 1.1).fract() < 0.35 {
+                self.canvas.blend((px - 3.0 * dir) as i32, py as i32, [255.0, 70.0, 70.0], 0.95 * a.min(1.0));
+            }
+            if (tick * 0.9 + 0.5).fract() < 0.18 {
+                self.canvas.blend((px + 2.0 * dir) as i32, py as i32, [255.0, 255.0, 255.0], a.min(1.0));
+            }
+        }
     }
 
     fn draw_clouds(&mut self, pal: &Palette) {
@@ -1691,7 +2151,7 @@ impl Parkour {
         let sk = skeleton(&self.anim.shown);
         // Anchor: feet touch the surface (the limb radius is 1, so lift by one).
         let ax = self.sx(r.x);
-        let ay = self.sy(r.y) - 1.0;
+        let ay = self.sy(r.y) - 1.4;
         let body = rgb(pal.runner);
         let far = rgb(lerp3(pal.runner, pal.near, 0.4));
         let scarf_c = rgb(pal.scarf);
@@ -1700,12 +2160,13 @@ impl Parkour {
             let b = self.anim.scarf[i];
             let pa = [self.sx(a[0]), self.sy(a[1])];
             let pb = [self.sx(b[0]), self.sy(b[1])];
-            self.canvas.capsule(pa, pb, 1.1 - 0.15 * i as f32, scarf_c);
+            self.canvas.capsule(pa, pb, 1.5 - 0.2 * i as f32, scarf_c);
         }
-        draw_figure(&mut self.canvas, &sk, [ax, ay], body, far);
+        let hair = [-(1.5 + r.vx.max(0.0) * 0.03), -2.2 + 0.5 * (self.anim.clock * 11.0).sin()];
+        draw_figure(&mut self.canvas, &sk, [ax, ay], body, far, hair);
         // The scarf knot at the neck over the body.
-        let nk = [ax + sk.neck[0], ay - sk.neck[1]];
-        self.canvas.capsule([nk[0] - 0.6, nk[1] + 0.2], [nk[0] + 0.6, nk[1] + 0.2], 1.0, scarf_c);
+        let nk = [ax + sk.neck[0] * FIG, ay - sk.neck[1] * FIG];
+        self.canvas.capsule([nk[0] - 0.8, nk[1] + 0.2], [nk[0] + 0.8, nk[1] + 0.2], 1.4, scarf_c);
     }
 
     fn draw_puffs(&mut self, pal: &Palette) {
@@ -1722,20 +2183,46 @@ impl Parkour {
     }
 }
 
-/// The limbs, torso and head of a skeleton with its ground anchor at `origin` (canvas coordinates).
-fn draw_figure(cv: &mut Canvas, sk: &Skel, origin: [f32; 2], body: Rgb, far: Rgb) {
-    let at = |p: [f32; 2]| [origin[0] + p[0], origin[1] - p[1]];
-    cv.capsule(at(sk.hip), at(sk.knee[1]), 1.0, far);
-    cv.capsule(at(sk.knee[1]), at(sk.foot[1]), 0.9, far);
-    cv.capsule(at(sk.neck), at(sk.elbow[1]), 0.9, far);
-    cv.capsule(at(sk.elbow[1]), at(sk.hand[1]), 0.8, far);
-    cv.capsule(at(sk.hip), at(sk.neck), 1.7, body);
-    cv.capsule(at(sk.hip), at(sk.knee[0]), 1.1, body);
-    cv.capsule(at(sk.knee[0]), at(sk.foot[0]), 1.0, body);
-    cv.capsule(at(sk.neck), at(sk.elbow[0]), 1.0, body);
-    cv.capsule(at(sk.elbow[0]), at(sk.hand[0]), 0.9, body);
+/// How much larger than the physics skeleton she is drawn (stride is scaled with it).
+const FIG: f32 = 1.3;
+
+/// The limbs, torso and head of a skeleton with its ground anchor at `origin` (canvas coordinates),
+/// drawn `FIG` times larger. `hair` is how far the ponytail trails (canvas pixels).
+fn draw_figure(cv: &mut Canvas, sk: &Skel, origin: [f32; 2], body: Rgb, far: Rgb, hair: [f32; 2]) {
+    let at = |p: [f32; 2]| [origin[0] + p[0] * FIG, origin[1] - p[1] * FIG];
+    let (ss, sc) = sk.spin.sin_cos();
+    let toe = |f: [f32; 2]| [f[0] + 2.4 * sc, f[1] + 2.4 * ss];
+    let fl = |a: [f32; 2]| [a[0], a[1]];
+    cv.capsule(at(sk.hip), at(sk.knee[1]), 1.5, far);
+    cv.capsule(at(sk.knee[1]), at(sk.foot[1]), 1.3, far);
+    cv.capsule(fl(at(sk.foot[1])), at(toe(sk.foot[1])), 1.1, far);
+    cv.capsule(at(sk.neck), at(sk.elbow[1]), 1.2, far);
+    cv.capsule(at(sk.elbow[1]), at(sk.hand[1]), 1.05, far);
+    cv.capsule(at(sk.hip), at(sk.neck), 2.1, body);
+    cv.capsule(at(sk.hip), at(sk.knee[0]), 1.7, body);
+    cv.capsule(at(sk.knee[0]), at(sk.foot[0]), 1.45, body);
+    cv.capsule(at(sk.foot[0]), at(toe(sk.foot[0])), 1.2, body);
+    cv.capsule(at(sk.neck), at(sk.elbow[0]), 1.35, body);
+    cv.capsule(at(sk.elbow[0]), at(sk.hand[0]), 1.2, body);
+    let bc = [body[0] as f32, body[1] as f32, body[2] as f32];
+    for i in [1, 0] {
+        let h = at(sk.hand[i]);
+        cv.ellipse(h[0], h[1], 1.5, 1.5, bc, 1.0);
+    }
+    // Head with a cap (brim forward) and a ponytail trailing behind.
     let hd = at(sk.head);
-    cv.ellipse(hd[0], hd[1], 2.4, 2.4, [body[0] as f32, body[1] as f32, body[2] as f32], 1.0);
+    let (st, ct) = sk.tilt.sin_cos();
+    let fwd = [ct, st];
+    let up = [st, ct];
+    cv.ellipse(hd[0], hd[1], 3.1, 3.1, bc, 1.0);
+    let cap = [hd[0] - fwd[0] * 0.6 + up[0] * 1.2, hd[1] + fwd[1] * 0.6 - up[1] * 1.2];
+    cv.ellipse(cap[0], cap[1], 3.0, 2.2, bc, 1.0);
+    let brim = [hd[0] + fwd[0] * 2.6 + up[0] * 0.8, hd[1] - fwd[1] * 2.6 - up[1] * 0.8];
+    cv.capsule(brim, [brim[0] + fwd[0] * 1.2, brim[1] - fwd[1] * 1.2], 0.6, body);
+    let root = [hd[0] - fwd[0] * 2.8, hd[1] + fwd[1] * 2.8 - up[1] * 0.3];
+    let tip = [root[0] + hair[0], root[1] + hair[1]];
+    cv.capsule(root, [(root[0] + tip[0]) * 0.5, (root[1] + tip[1]) * 0.5 + 0.4], 1.2, body);
+    cv.capsule([(root[0] + tip[0]) * 0.5, (root[1] + tip[1]) * 0.5 + 0.4], tip, 0.9, body);
 }
 
 impl Scene for Parkour {
@@ -2013,13 +2500,13 @@ mod tests {
             run_pose(0.0), run_pose(0.15), run_pose(0.3), run_pose(0.42), run_pose(0.6), run_pose(0.8),
             STAND, RISE_HOP, RISE_JUMP, RISE_LONG, DESCEND, VAULTING, SLIDING, CROUCH, TUCK, HANGING, MANTLE, TRIP,
         ];
-        let (w, h) = (poses.len() * 24 + 8, 40);
+        let (w, h) = (poses.len() * 28 + 8, 48);
         let mut cv = Canvas::new(w, h);
         cv.rect(0, 0, w as i32, h as i32, [200, 200, 210]);
-        cv.rect(0, 32, w as i32, 8, [90, 90, 110]);
+        cv.rect(0, 40, w as i32, 8, [90, 90, 110]);
         for (i, p) in poses.iter().enumerate() {
             let sk = skeleton(p);
-            draw_figure(&mut cv, &sk, [16.0 + 24.0 * i as f32, 31.0], [20, 20, 30], [70, 70, 90]);
+            draw_figure(&mut cv, &sk, [18.0 + 28.0 * i as f32, 38.6], [20, 20, 30], [70, 70, 90], [-2.2, -2.6]);
         }
         png(&std::path::Path::new(&dir).join("poses.png"), w, h, &cv.px, 5);
     }
@@ -2042,4 +2529,60 @@ mod tests {
         }
         assert!(s.runner.x > 500.0);
     }
+
+    /// With `WM_PARKOUR_PNG=<folder>` set, writes one frame of each special moment.
+    #[test]
+    fn special_moments() {
+        let Ok(dir) = std::env::var("WM_PARKOUR_PNG") else { return };
+        let mut got = std::collections::HashSet::new();
+        for seed in 0..60u64 {
+            if got.len() >= 10 {
+                break;
+            }
+            let mut s = Parkour::with_seed(960, 540, seed);
+            for _ in 0..30_000 {
+                s.update(1.0 / 60.0);
+                let r = &s.runner;
+                let mut tags: Vec<&str> = Vec::new();
+                if r.aer.mode == Mode::KickRise && r.act == Act::Air && r.ev > 0.03 {
+                    tags.push("kick");
+                }
+                if r.aer.mode == Mode::DoubleDone && r.act == Act::Air && r.ev > 0.2 && r.ev < 0.25 {
+                    tags.push("double");
+                }
+                if r.act == Act::Tumble && r.t > 0.2 && r.t < 0.26 {
+                    tags.push("tumble_roll");
+                }
+                if r.act == Act::Tumble && r.t > 1.0 && r.t < 1.05 {
+                    tags.push("tumble_lie");
+                }
+                if r.act == Act::Tumble && r.t > 1.7 && r.t < 1.75 {
+                    tags.push("tumble_up");
+                }
+                if s.birds.iter().any(|b| b.alive && b.t > 0.3 && b.t < 0.6 && (s.sx(b.x) as i32) < s.canvas.w as i32) {
+                    tags.push("birds");
+                }
+                if s.rain > 0.9 {
+                    tags.push("rain");
+                }
+                if s.plane_on && palette_at(r.x, s.first_theme).stars > 0.9 {
+                    tags.push("plane");
+                }
+                if r.vx > STREAK_V + 6.0 && s.streaks.iter().filter(|k| k.age < 0.2).count() > 2 {
+                    tags.push("speed");
+                }
+                if s.shake > 1.5 {
+                    tags.push("shake");
+                }
+                for t in tags {
+                    if got.insert(t) {
+                        s.draw();
+                        png(&std::path::Path::new(&dir).join(format!("moment_{t}.png")), s.canvas.w, s.canvas.h, &s.canvas.px, 4);
+                    }
+                }
+            }
+        }
+        eprintln!("moments: {got:?}");
+    }
+
 }
