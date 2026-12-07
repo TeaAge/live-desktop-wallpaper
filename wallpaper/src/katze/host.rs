@@ -1224,7 +1224,10 @@ impl App {
                 if let Some(last) = handoff.last_position {
                     self.cat.return_from_house(v2(last.x as f32, last.y as f32));
                 }
-                self.house_try_at = now.wrapping_add(30_000);
+                // Called out by the user: she stays on the desktop for a while (4–10 minutes).
+                let called_out = !self.pending_house_actions.is_empty();
+                let roll = (new_house_ticket() % 1000) as f32 / 1000.0;
+                self.house_try_at = now.wrapping_add(windmill_cat::house::move_in_delay_ms(called_out, roll));
                 self.write_house_request(now); // Publish Offer before the next draw can show her.
                 for action in std::mem::take(&mut self.pending_house_actions) {
                     self.apply_house_action(action);
@@ -1235,6 +1238,7 @@ impl App {
             }
         } else if self.cfg.live_in_cat_house && !self.cat.hidden && !self.cat.playing() && !self.pressing_cat
             && !self.input.fullscreen && !self.input.away
+            && windmill_cat::house::ready_to_move_in(self.cat.activity(), self.cat.is_asleep())
             && report.as_ref().is_some_and(|r| r.fresh(now) && r.resident.is_none())
             && now.wrapping_sub(self.house_try_at) < 0x8000_0000
         {
