@@ -28,6 +28,7 @@ pub mod raster;
 pub mod rig;
 pub mod rng;
 pub mod sim;
+pub mod slide;
 pub mod social;
 pub mod sprites;
 pub mod toys;

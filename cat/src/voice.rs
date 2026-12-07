@@ -254,6 +254,54 @@ pub fn synth(call: Call, rng: &mut Rng, size: f32) -> Vec<f32> {
     }
 }
 
+/// Peak of the scratching: far below the meows (0.5).
+pub const SCRATCH_PEAK: f32 = 0.16;
+
+/// Soft claw scratching on glass for a slide that lasts `total` seconds: short rasping strokes
+/// (band-passed noise, about eleven a second with some jitter) inside each of `spans`
+/// (start, end), silence elsewhere. Mono at [`RATE`].
+pub fn scratch(rng: &mut Rng, spans: &[(f32, f32)], total: f32) -> Vec<f32> {
+    let n = (total.max(0.0) * RATE) as usize;
+    let mut out = vec![0.0f32; n];
+    let mut noise = rng.u32() | 1;
+    let mut hi = Reso::default();
+    let mut lo = Reso::default();
+    let pitch = rng.around(1.0, 0.1);
+    for &(a, b) in spans {
+        let mut t = a;
+        while t < b {
+            // One stroke: 60 to 140 ms of rasp, a little louder in the middle of the span.
+            let len = rng.range(0.06, 0.14).min(b - t);
+            let amp = rng.range(0.5, 1.0) * (0.6 + 0.4 * smooth01((t - a) / 0.3).min(smooth01((b - t) / 0.4)));
+            let m = (len * RATE) as usize;
+            let start = (t * RATE) as usize;
+            for i in 0..m {
+                let k = i as f32 / m as f32;
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                // Fast attack, slow-ish decay; the grit is the noise itself.
+                let e = smooth01(k / 0.08) * (1.0 - k).powf(1.5);
+                let y = hi.run(nz, 3800.0 * pitch, 2400.0) + lo.run(nz, 1500.0 * pitch, 1200.0) * 0.5;
+                if let Some(o) = out.get_mut(start + i) {
+                    *o += y * e * amp;
+                }
+            }
+            t += len + rng.range(0.01, 0.05);
+        }
+    }
+    normalize(&mut out, SCRATCH_PEAK);
+    // Soft ends of the whole sound.
+    let fade = ((0.03 * RATE) as usize).min(n / 2);
+    for i in 0..fade {
+        let g = i as f32 / fade as f32;
+        out[i] *= g;
+        out[n - 1 - i] *= g;
+    }
+    out
+}
+
 /// A continuous purr: pulses at ~25 Hz, louder on the out-breath, in a slow breathing rhythm.
 pub struct Purr {
     t: f32,
@@ -334,5 +382,19 @@ mod tests {
         p.fill(&mut buf2, 0.0);
         let tail = buf2[90000..].iter().fold(0.0f32, |a, &x| a.max(x.abs()));
         assert!(tail < loud * 0.05);
+    }
+
+    #[test]
+    fn scratching_is_soft_and_only_where_claws_are() {
+        let mut r = Rng::new(11);
+        let s = scratch(&mut r, &[(0.5, 1.5), (2.0, 2.5)], 3.0);
+        assert_eq!(s.len(), 3 * RATE as usize);
+        assert!(s.iter().all(|x| x.is_finite()));
+        let peak = s.iter().fold(0.0f32, |a, &x| a.max(x.abs()));
+        assert!(peak > 0.05 && peak <= SCRATCH_PEAK + 1e-4, "{peak}");
+        let quiet = &s[(1.6 * RATE) as usize..(1.95 * RATE) as usize];
+        assert!(quiet.iter().all(|x| x.abs() < 0.02));
+        assert!(s[(0.6 * RATE) as usize..(1.4 * RATE) as usize].iter().any(|x| x.abs() > 0.03));
+        assert!(scratch(&mut r, &[], 1.0).iter().all(|x| *x == 0.0));
     }
 }

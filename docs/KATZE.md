@@ -36,6 +36,29 @@ A rare pixel-art dragon can also visit the desktop. `drache=an` enables visits a
 `drachenhaeufigkeit` sets their frequency (0 is rare, up to 2 for more frequent visits). The
 dragon remembers trust in `drachen-gedaechtnis.txt`.
 
+## The cat slide
+
+Now and then, at random, a cat (in her own coat) slides down the glass from the top edge of one
+monitor, claws scratching softly, sometimes stopping halfway to look at you, sometimes climbing
+back up. She leaves faint scratch marks that fade. It takes a few seconds, never takes focus
+and clicks go straight through. The scratching is quiet and follows the cat's volume and sound
+switch (`toene`).
+
+* `rutsche=an|aus`: master switch (default on). Tray: Settings, "Random cat slide".
+* `rutschhaeufigkeit=0|1|2`: about every two hours, hourly (default) or every half hour, with
+  a minimum gap of ten minutes. The next time is remembered loosely in
+  `rutsche-gedaechtnis.txt`, so a restart does not trigger a slide at once.
+* `rutsche_vollbild=aus|an`: also over borderless fullscreen apps, games and video players.
+  Default **off**.
+
+It stays away while the session is locked, the display is off, or the cat is hidden, and is
+left out of screenshots and sharing when `aufnahmen=verstecken` is set. **Exclusive fullscreen
+(Direct3D) and presentation mode are never drawn over**, whatever the checkbox says; Windows
+reports that state through `SHQueryUserNotificationState`. The slide is a normal separate
+window like the cat's other windows: no hooks, no injection, nothing that touches a game's
+process, so anti-cheat software has nothing to see. If you play competitive games, leave
+"also over fullscreen apps and games" off.
+
 ## The cat house
 
 Among the wallpapers is **Katzenhaus**: a pixel-art room with a window (the sky changes with

@@ -17,6 +17,10 @@ Alongside the wallpaper, independently: **a cat that lives on the desktop**. She
 the taskbar and window edges, sleeps on stationary windows, plays with a feather, laser
 pointer, and ball, lets you pet her, and remembers how you treat her; optionally with AI
 (local via Ollama, conversations via Claude). See [docs/KATZE.md](docs/KATZE.md).
+Now and then she slides down the screen from the top edge, scratching softly (switchable). By
+default this never happens over fullscreen apps or games; the optional setting allows borderless
+fullscreen and video players only, never exclusive fullscreen, and never touches a game's
+process (a plain click-through window, no hooks or injection).
 
 Wallpapers are discovered from **Wallpaper Alive**, video wallpapers from **Wallpaper
 Engine**, the **Lively Wallpaper** library, and custom folders. The only external library is

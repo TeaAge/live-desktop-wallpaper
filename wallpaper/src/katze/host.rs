@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::config::{self, Config, COMPANION_SLOTS, SIZE_CHOICES};
 use super::desk::DeskWatch;
 use super::dragon::DragonHost;
+use super::slide::SlideHost;
 use super::ffi::*;
 use super::ki::{self, Ki};
 use super::{bubble, chat};
@@ -71,7 +72,10 @@ const ID_OPEN_INI: u32 = 184;
 const ID_NEW_CAT: u32 = 185;
 const ID_CAT_HOUSE: u32 = 186;
 const ID_DRAGON: u32 = 187;
+const ID_SLIDE: u32 = 188;
+const ID_SLIDE_FULLSCREEN: u32 = 189;
 const ID_DRAGON_FREQ: u32 = 190;
+const ID_SLIDE_FREQ: u32 = 200;
 const ID_DESIGN: u32 = 195;
 pub const ID_KI: u32 = 300;
 const ID_COMPANION_ADD: u32 = 490;
@@ -648,6 +652,7 @@ struct App {
     last_save: Instant,
     last_tip: Instant,
     fullscreen: bool,
+    screen: windmill_cat::slide::Screen,
     away: bool,
     display_off: bool,
     timer: HANDLE,
@@ -667,6 +672,7 @@ struct App {
     social: windmill_cat::social::SocialGroup,
     social_path: PathBuf,
     dragon: Option<DragonHost>,
+    slide: Option<SlideHost>,
     next_visit: Instant,
     house_link: Option<HouseLink>,
     handoff: Option<Handoff>,
@@ -801,6 +807,10 @@ impl App {
             Err(e) => { log(&format!("Dragon window: {e}")); None }
         };
         if let Some(d) = dragon.as_mut() { d.set_frequency(cfg.dragon_frequency); }
+        let slide = match SlideHost::new(&toy_class, &dir, cfg.seed, cfg.slide_frequency, cfg.hide_from_capture, unix_now()) {
+            Ok(s) => Some(s),
+            Err(e) => { log(&format!("Slide window: {e}")); None }
+        };
         let house_link = if cfg.live_in_cat_house { HouseLink::open() } else { None };
         let social_path = dir.join("katze-beziehungen.txt");
         let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::social::SocialGroup::default, |s| windmill_cat::social::SocialGroup::load(&s));
@@ -838,6 +848,7 @@ impl App {
             last_save: Instant::now(),
             last_tip: Instant::now() - Duration::from_secs(5),
             fullscreen: false,
+            screen: windmill_cat::slide::Screen::Desktop,
             away: false,
             display_off: false,
             timer,
@@ -856,6 +867,7 @@ impl App {
             social,
             social_path,
             dragon,
+            slide,
             // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
             next_visit: Instant::now() + if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() { Duration::from_secs(5) } else { Duration::from_secs(visit_pause()) },
             house_link,
@@ -887,7 +899,8 @@ impl App {
                 .filter(|_| self.cfg.dragon && !self.input.fullscreen && !self.input.away && self.handoff.is_none())
                 .and_then(DragonHost::fps)
                 .unwrap_or(0.0);
-            let fps = self.companions.iter().fold(base_fps.max(dragon_fps), |best, c| best.max(c.cat.fps())).clamp(1.0, 60.0);
+            let slide_fps = self.slide.as_ref().and_then(SlideHost::fps).unwrap_or(0.0);
+            let fps = self.companions.iter().fold(base_fps.max(dragon_fps).max(slide_fps), |best, c| best.max(c.cat.fps())).clamp(1.0, 60.0);
             let due = self.last_frame + Duration::from_secs_f32(1.0 / fps);
             let now = Instant::now();
             if now < due {
@@ -1057,7 +1070,8 @@ impl App {
         self.sample_input();
         if self.last_slow.elapsed() > Duration::from_millis(500) {
             self.last_slow = Instant::now();
-            self.fullscreen = self.watch.fullscreen();
+            self.screen = self.watch.screen();
+            self.fullscreen = self.screen != windmill_cat::slide::Screen::Desktop;
             self.away = crate::desktop::locked() || unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
             self.input.fullscreen = self.fullscreen;
             self.input.away = self.away || self.display_off;
@@ -1105,6 +1119,17 @@ impl App {
         let desk_for_dragon = self.cat.world().desk.clone();
         if let Some(d) = self.dragon.as_mut() {
             d.frame(dt, &desk_for_dragon, &self.input, self.cfg.dragon && self.handoff.is_none(), self.cfg.primary_only);
+        }
+        if let Some(s) = self.slide.as_mut() {
+            let cond = windmill_cat::slide::Conditions {
+                enabled: self.cfg.slide && self.handoff.is_none(),
+                away: self.input.away,
+                screen: self.screen,
+                over_fullscreen: self.cfg.slide_fullscreen,
+                cat_hidden: self.cat.hidden,
+            };
+            let sound = self.cfg.sounds && self.audio.is_some();
+            s.frame(dt, unix_now(), &desk_for_dragon, &cond, self.cfg.coat % COATS.len(), sound);
         }
         self.draw();
         self.sound(dt);
@@ -1483,6 +1508,18 @@ impl App {
                 frame[1] += sample * right;
             }
         }
+        if let Some(x) = self.slide.as_mut().and_then(|s| s.audio(&mut self.mono)) {
+            if self.mono.iter().any(|v| v.abs() >= 1e-5) {
+                voices += 1;
+                let t = ((x - bounds.l) / bounds.w().max(1.0)).clamp(0.0, 1.0);
+                let angle = (0.5 + (t - 0.5) * 0.7) * std::f32::consts::FRAC_PI_2;
+                let (left, right) = (angle.cos() * std::f32::consts::SQRT_2, angle.sin() * std::f32::consts::SQRT_2);
+                for (frame, sample) in self.stereo.chunks_exact_mut(2).zip(&self.mono) {
+                    frame[0] += sample * left;
+                    frame[1] += sample * right;
+                }
+            }
+        }
         let Some(a) = self.audio.as_mut() else { return };
         if a.checked.elapsed() > Duration::from_secs(3) {
             a.checked = Instant::now();
@@ -1573,7 +1610,14 @@ impl App {
         if self.cfg.dragon_frequency != old.dragon_frequency {
             if let Some(d) = self.dragon.as_mut() { d.set_frequency(self.cfg.dragon_frequency); }
         }
+        if self.cfg.slide_frequency != old.slide_frequency {
+            if let Some(s) = self.slide.as_mut() { s.set_frequency(self.cfg.slide_frequency, unix_now()); }
+        }
+        if self.cfg.slide && !old.slide {
+            if let Some(s) = self.slide.as_mut() { s.reschedule(unix_now()); }
+        }
         if self.cfg.hide_from_capture != old.hide_from_capture {
+            if let Some(s) = self.slide.as_ref() { s.exclude_from_capture(self.cfg.hide_from_capture); }
             self.sprite.exclude_from_capture(self.cfg.hide_from_capture);
             for c in &self.companions {
                 c.sprite.exclude_from_capture(self.cfg.hide_from_capture);
@@ -1824,6 +1868,13 @@ impl App {
             dragon_frequency.item(ID_DRAGON_FREQ+i as u32, tr(de,en), c.dragon_frequency as usize==i, true);
         }
         set.submenu(tr("Drachenbesuche", "Dragon visits"), dragon_frequency);
+        set.item(ID_SLIDE, tr("Zufällige Katzen-Rutsche über den Bildschirm", "Random cat slide down the screen"), c.slide, false);
+        let slide_frequency = Menu::new();
+        for (i, (de, en)) in [("Selten (etwa alle 2 Stunden)", "Rare (about every 2 hours)"), ("Normal (etwa stündlich)", "Normal (about hourly)"), ("Öfter (etwa alle 30 Minuten)", "Often (about every 30 minutes)")].iter().enumerate() {
+            slide_frequency.item(ID_SLIDE_FREQ + i as u32, tr(de, en), c.slide_frequency as usize == i, true);
+        }
+        set.submenu(tr("Häufigkeit der Rutsche", "Slide frequency"), slide_frequency);
+        set.item(ID_SLIDE_FULLSCREEN, tr("Rutsche auch über Vollbild-Apps und Spielen (nie bei exklusivem Vollbild)", "Slide also over fullscreen apps and games (never over exclusive fullscreen)"), c.slide_fullscreen, false);
         set.item(ID_PRIMARY, tr("Nur auf dem Hauptmonitor", "Main monitor only"), c.primary_only, false);
         set.item(ID_CAPTURE, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), c.hide_from_capture, false);
         set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
@@ -1978,6 +2029,18 @@ impl App {
                 c.dragon_frequency=(x-ID_DRAGON_FREQ) as u8;
                 self.apply(c,true);
             }
+            ID_SLIDE => {
+                c.slide = !c.slide;
+                self.apply(c, true);
+            }
+            ID_SLIDE_FULLSCREEN => {
+                c.slide_fullscreen = !c.slide_fullscreen;
+                self.apply(c, true);
+            }
+            x if (ID_SLIDE_FREQ..ID_SLIDE_FREQ + 3).contains(&x) => {
+                c.slide_frequency = (x - ID_SLIDE_FREQ) as u8;
+                self.apply(c, true);
+            }
             ID_CAPTURE => {
                 c.hide_from_capture = !c.hide_from_capture;
                 self.apply(c, true);
@@ -2061,6 +2124,7 @@ impl App {
         self.ki.shutdown();
         self.bubble.hide();
         if let Some(d) = self.dragon.as_mut() { d.shutdown(); }
+        if let Some(s) = self.slide.as_mut() { s.shutdown(); }
         self.toys.clear();
         self.sprite.hide();
         self.audio = None;
