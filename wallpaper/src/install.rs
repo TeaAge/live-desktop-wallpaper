@@ -7,6 +7,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::i18n::tr;
 use crate::settings;
 use crate::win32::*;
 
@@ -110,7 +111,7 @@ pub fn start_wallpaper(exe: &Path) -> Result<(), String> {
         .arg(BACKGROUND_ARG)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("{} konnte nicht gestartet werden: {e}", exe.display()))
+        .map_err(|e| format!("{} {}: {e}", exe.display(), tr("konnte nicht gestartet werden", "could not be started")))
 }
 
 /// Tell the running wallpaper to apply the settings file.
@@ -149,10 +150,51 @@ pub fn install() -> Result<PathBuf, String> {
         }
     }
     if let Some(lnk) = shortcut_path() {
-        create_shortcut(&lnk, &target, "Einstellungen der Windmühle");
+        create_shortcut(&lnk, &target, entry_text(crate::i18n::english()).shortcut_description);
     }
-    register_uninstall(&target);
+    register_uninstall(&target, &entry_text(crate::i18n::english()));
     Ok(target)
+}
+
+/// The texts of the Start menu shortcut and the "Apps & Features" entry in one language.
+#[derive(Debug, PartialEq)]
+pub struct EntryText {
+    pub shortcut_description: &'static str,
+    pub display_name: &'static str,
+    pub comments: &'static str,
+}
+
+/// The shortcut description and uninstall entry texts for German or English. The shortcut's
+/// file name (`APP_NAME`), the exe name and the command-line switches stay as they are.
+pub fn entry_text(english: bool) -> EntryText {
+    if english {
+        EntryText {
+            shortcut_description: "Windmill wallpaper settings",
+            display_name: "Windmühle (live wallpaper)",
+            comments: "Frugal wallpaper engine with simulations, shaders, videos and pictures",
+        }
+    } else {
+        EntryText {
+            shortcut_description: "Einstellungen der Windmühle",
+            display_name: APP_NAME,
+            comments: "Sparsame Wallpaper-Engine mit Simulationen, Shadern, Videos und Bildern",
+        }
+    }
+}
+
+/// Rewrite the Start menu shortcut and the "Apps & Features" entry in the current language
+/// (`language` is the setting: 0 system, 1 German, 2 English; used after the language was
+/// changed in the settings). Does nothing when not installed.
+pub fn refresh_entries(language: u32) {
+    if !is_installed() {
+        return;
+    }
+    let target = installed_exe();
+    let text = entry_text(crate::i18n::is_english(language));
+    if let Some(lnk) = shortcut_path() {
+        create_shortcut(&lnk, &target, text.shortcut_description);
+    }
+    register_uninstall(&target, &text);
 }
 
 /// `Windmuehle.exe` -> `Windmuehle.exe.<ext>` in the same folder.
@@ -169,7 +211,14 @@ fn stage_file(path: &Path, data: &[u8]) -> Result<(), String> {
     let result = std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display())).and_then(|()| {
         match std::fs::metadata(path) {
             Ok(m) if m.len() == data.len() as u64 => Ok(()),
-            Ok(m) => Err(format!("{}: {} of {} bytes written", path.display(), m.len(), data.len())),
+            Ok(m) => Err(format!(
+                "{}: {} {} {} {}",
+                path.display(),
+                m.len(),
+                tr("von", "of"),
+                data.len(),
+                tr("Bytes geschrieben", "bytes written")
+            )),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
     });
@@ -282,7 +331,7 @@ pub fn set_autostart(exe: Option<&Path>) -> bool {
 
 // ---- "Apps & Features" -----------------------------------------------------------------------
 
-fn register_uninstall(exe: &Path) {
+fn register_uninstall(exe: &Path, names: &EntryText) {
     unsafe {
         let mut key: HKEY = 0;
         if RegCreateKeyExW(
@@ -307,7 +356,9 @@ fn register_uninstall(exe: &Path) {
             RegSetValueExW(key, wide(name).as_ptr(), 0, REG_DWORD, &value as *const u32 as *const u8, 4);
         };
         let exe_text = exe.display().to_string();
-        text("DisplayName", APP_NAME);
+        text("DisplayName", names.display_name);
+        text("Comments", names.comments);
+        text("Publisher", "TeaAge");
         text("DisplayVersion", VERSION);
         text("DisplayIcon", &exe_text);
         text("InstallLocation", &install_dir().display().to_string());
@@ -368,5 +419,22 @@ fn create_shortcut(lnk: &Path, target: &Path, description: &str) -> bool {
             CoUninitialize();
         }
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_texts_differ_per_language() {
+        let (de, en) = (entry_text(false), entry_text(true));
+        assert_eq!(de.display_name, APP_NAME);
+        assert_ne!(de.shortcut_description, en.shortcut_description);
+        assert_ne!(de.display_name, en.display_name);
+        assert_ne!(de.comments, en.comments);
+        for t in [&de, &en] {
+            assert!(!t.shortcut_description.is_empty() && !t.display_name.is_empty() && !t.comments.is_empty());
+        }
     }
 }

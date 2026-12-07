@@ -633,6 +633,7 @@ pub fn run() {
             SetForegroundWindow(existing);
             return;
         }
+        choose_language_on_first_run();
         SetProcessDPIAware();
         CoInitializeEx(std::ptr::null_mut(), 0x2);
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES };
@@ -659,6 +660,38 @@ pub fn run() {
         crate::launcher_preview::close();
         ImageList_Destroy(l.images);
     }
+}
+
+/// The language setting for the answer to the first-run question: Yes = German, No = English.
+fn language_for_answer(yes: bool) -> u32 {
+    if yes {
+        1
+    } else {
+        2
+    }
+}
+
+/// Fresh install (not installed yet, no settings file): ask once for German or English, with
+/// the Windows display language preselected, save the choice as the language setting and use
+/// it for everything that follows. When updating, the saved language is kept without asking.
+fn choose_language_on_first_run() {
+    if std::env::var_os("WINDMILL_INI").is_some() || install::is_installed() || settings::path().exists() {
+        return;
+    }
+    let preselected_german = crate::i18n::system_setting() == 1;
+    let flags = MB_YESNO | MB_ICONQUESTION | if preselected_german { 0 } else { MB_DEFBUTTON2 };
+    let yes = message_box(
+        0,
+        "Welche Sprache soll die Windmühle verwenden?
+Which language should the wallpaper use?
+
+Ja / Yes  =  Deutsch
+Nein / No  =  English",
+        flags,
+    ) == IDYES;
+    let language = language_for_answer(yes);
+    crate::i18n::set_language(language);
+    let _ = Settings { language, ..Settings::default() }.save(&settings::path());
 }
 
 /// `Windmuehle.exe --deinstallieren`, the uninstall command of "Apps & Features".
@@ -1594,6 +1627,10 @@ impl Launcher {
             message_box(self.hwnd, &format!("{}\n{e}", tr("Die Einstellungen konnten nicht gespeichert werden:", "The settings could not be saved:")), MB_OK | MB_ICONERROR);
             return;
         }
+        if s.language != self.settings.language {
+            // The window keeps its language until reopened, the shortcut and entry change now.
+            install::refresh_entries(s.language);
+        }
         self.settings = s;
         self.dirty = false;
         install::reload_settings();
@@ -1914,6 +1951,8 @@ impl Launcher {
         }
         if s.language != self.settings.language {
             crate::i18n::set_language(s.language);
+            // The shortcut and the "Apps & Features" entry follow the language.
+            install::refresh_entries(s.language);
         }
         self.settings = s;
         let autostart = self.checked(self.c.autostart);
@@ -2055,5 +2094,16 @@ mod filter_tests {
         assert!(!matches_filter(&entry, "forest", 3, &[]));
         assert!(!matches_filter(&entry, "", 7, &[]));
         assert!(matches_filter(&entry, "forest", 7, &[entry.value.to_uppercase()]));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::language_for_answer;
+
+    #[test]
+    fn answer_maps_to_language_setting() {
+        assert_eq!(language_for_answer(true), 1);
+        assert_eq!(language_for_answer(false), 2);
     }
 }
