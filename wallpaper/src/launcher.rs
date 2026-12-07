@@ -53,6 +53,8 @@ const ID_CAT: u32 = 315;
 const ID_TAB: u32 = 302;
 const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
+const ID_FOLDERS: u32 = 326;
+const ID_REMOVE_FOLDER: u32 = 327;
 const ID_SOUND: u32 = 310;
 const ID_SCHEDULE: u32 = 312;
 const ID_OTHER: u32 = 320;
@@ -239,6 +241,22 @@ fn gray(h: HWND) {
 
 fn push(m: Msg) {
     QUEUE.with(|q| q.borrow_mut().push(m));
+}
+
+/// The texts of a list box, one per row.
+unsafe fn list_texts(h: HWND) -> Vec<String> {
+    let n = SendMessageW(h, LB_GETCOUNT, 0, 0).max(0) as usize;
+    (0..n).filter_map(|i| list_text(h, i)).collect()
+}
+
+unsafe fn list_text(h: HWND, i: usize) -> Option<String> {
+    let len = SendMessageW(h, LB_GETTEXTLEN, i, 0);
+    if len < 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    SendMessageW(h, LB_GETTEXT, i, buf.as_mut_ptr() as LPARAM);
+    Some(from_wide(&buf[..len as usize]))
 }
 
 pub(crate) fn tab_labels() -> [&'static str; 4] {
@@ -499,7 +517,9 @@ struct Controls {
     schedule: HWND,
     sched_time: [HWND; 2],
     sched_entry: [HWND; 2],
+    /// The added folders, one row each (a list box).
     folders: HWND,
+    remove_folder: HWND,
     // Look tab.
     fit: HWND,
     // System tab.
@@ -893,8 +913,7 @@ impl Launcher {
         SendMessageW(self.list, LVM_SETICONSPACING, 0, spacing as isize);
         let by = LIST_Y + LIST_H + 8;
         self.control("BUTTON", tr("Andere Datei …", "Other file …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X, by, 130, 28, ID_ADD_FILE);
-        self.control("BUTTON", tr("Ordner hinzufügen …", "Add folder …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 138, by, 150, 28, ID_ADD_FOLDER);
-        self.control("BUTTON", tr("Live-Vorschau …", "Live preview …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 292, by, LIST_W - 292, 28, ID_PREVIEW);
+        self.control("BUTTON", tr("Live-Vorschau …", "Live preview …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 138, by, LIST_W - 138, 28, ID_PREVIEW);
 
         // Right: tabs.
         self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS | WS_GROUP, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
@@ -968,8 +987,22 @@ impl Launcher {
             self.pages[2].extend([e, c]);
         }
         self.note_text(2, 5, tr("Ein Zeitplan geht vor Playlist und Auswahl.", "A schedule comes before the playlist and the choice."), 1);
-        self.c.folders = self.row_edit(2, 7, tr("Eigene Ordner", "Own folders"), 0);
-        self.note_text(2, 8, tr("Mehrere mit | trennen. Jeder Ordner erscheint auch als Diashow.", "Separate several with |. Every folder also appears as a slide show."), 1);
+        // The added folders: one row each, with "Add" and "Remove" under the list.
+        let y = PAGE_Y + 7 * ROW_H;
+        let label = self.control("STATIC", tr("Eigene Ordner", "Own folders"), SS_LEFT, PAGE_X, y + 4, TAB_W - 28, 20, 0);
+        self.c.folders = self.control_ex(WS_EX_CLIENTEDGE, "LISTBOX", "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, PAGE_X, y + 24, TAB_W - 28, 92, ID_FOLDERS);
+        let add = self.control("BUTTON", tr("Ordner hinzufügen …", "Add folder …"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y + 96, 170, 28, ID_ADD_FOLDER);
+        self.c.remove_folder = self.control("BUTTON", tr("Ordner entfernen", "Remove folder"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X + 180, y + 96, 140, 28, ID_REMOVE_FOLDER);
+        self.pages[2].extend([label, self.c.folders, add, self.c.remove_folder]);
+        self.note_text(
+            2,
+            12,
+            tr(
+                "Jeder Ordner erscheint auch als Diashow. Entfernen nimmt ihn nur aus der Liste, gelöscht wird nichts.",
+                "Every folder also appears as a slide show. Remove only takes it off the list; nothing is deleted.",
+            ),
+            2,
+        );
 
         // Tab 3: system.
         let battery: Vec<String> = [tr("Wie am Netz", "As on mains"), tr("Halbe Bildrate", "Half frame rate"), tr("Pausieren", "Pause")].iter().map(|s| s.to_string()).collect();
@@ -1219,6 +1252,65 @@ impl Launcher {
         self.changed();
     }
 
+    /// Show the added folders in their list (one row each).
+    unsafe fn fill_folders(&self, folders: &[String]) {
+        SendMessageW(self.c.folders, LB_RESETCONTENT, 0, 0);
+        for f in folders {
+            SendMessageW(self.c.folders, LB_ADDSTRING, 0, wide(f).as_ptr() as LPARAM);
+        }
+        self.update_folder_buttons();
+    }
+
+    /// "Remove" works on the selected folder only.
+    unsafe fn update_folder_buttons(&self) {
+        let selected = SendMessageW(self.c.folders, LB_GETCURSEL, 0, 0) >= 0;
+        EnableWindow(self.c.remove_folder, selected as BOOL);
+    }
+
+    /// Folders taken off the list: their values leave the playlist and the favourites, then the
+    /// library is scanned again. Nothing on disk is touched.
+    unsafe fn folders_removed(&mut self, removed: &[String]) {
+        for dir in removed {
+            library::drop_under(&mut self.playlist, dir);
+            library::drop_under(&mut self.favorites, dir);
+            if self.last_preview.as_deref().is_some_and(|v| library::is_under(v, dir)) {
+                self.last_preview = None;
+            }
+        }
+        self.rebuild_library();
+        self.update_hint();
+        self.update_favorite();
+        self.show_windmill_rows();
+        self.update_folder_buttons();
+    }
+
+    /// Scan the library for the folders now in the list. The pictures already made are carried
+    /// over by value; a new store takes the place of the old one, so pictures a helper thread
+    /// still makes for the old list cannot land on the wrong entry.
+    unsafe fn rebuild_library(&mut self) {
+        let mut s = self.settings.clone();
+        s.folders = list_texts(self.c.folders);
+        // The schedule's choices are indexes into the list: they are looked up again by value.
+        let scheduled: Vec<Option<String>> = (0..2)
+            .map(|k| usize::try_from(SendMessageW(self.c.sched_entry[k], CB_GETCURSEL, 0, 0)).ok().and_then(|i| self.entries.get(i)).map(|e| e.value.clone()))
+            .collect();
+        let fresh = library::scan(&s);
+        let old = self.thumbs.lock().map(|v| v.clone()).unwrap_or_default();
+        let pics: Vec<Option<Vec<u8>>> = fresh
+            .iter()
+            .map(|e| self.entries.iter().position(|o| o.value.eq_ignore_ascii_case(&e.value)).and_then(|i| old.get(i).cloned().flatten()))
+            .collect();
+        self.entries = fresh;
+        self.thumbs = Arc::new(Mutex::new(pics));
+        self.fill_list();
+        self.fill_schedule_entries();
+        for (k, value) in scheduled.iter().enumerate() {
+            let row = value.as_deref().and_then(|v| self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(v))).unwrap_or(0);
+            SendMessageW(self.c.sched_entry[k], CB_SETCURSEL, row, 0);
+        }
+        thumbs::spawn(self.entries.clone(), 0, self.hwnd, self.thumbs.clone(), self.settings.clone());
+    }
+
     /// Add entries (dropped or picked) unless they are there; returns the index of the first.
     unsafe fn add_entries(&mut self, new: Vec<Entry>) -> Option<usize> {
         let first_new = self.entries.len();
@@ -1340,7 +1432,7 @@ impl Launcher {
             let i = self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(&value)).unwrap_or(0);
             set_sel(self.c.sched_entry[k], i);
         }
-        SetWindowTextW(self.c.folders, wide(&s.folders.join(" | ")).as_ptr());
+        self.fill_folders(&s.folders);
         set_sel(self.c.fit, s.fit.min(1) as usize);
         set_sel(self.c.battery, s.battery as usize);
         check(self.c.pause_covered, s.pause_when_covered);
@@ -1397,7 +1489,7 @@ impl Launcher {
                 }
             }
         }
-        s.folders = text(self.c.folders).split('|').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
+        s.folders = list_texts(self.c.folders);
         s.fit = sel(self.c.fit) as u32;
         s.battery = sel(self.c.battery) as u32;
         s.pause_when_covered = self.checked(self.c.pause_covered);
@@ -1442,7 +1534,9 @@ impl Launcher {
                 SetWindowTextW(self.c.sched_time[1], wide("20:00").as_ptr());
                 select(self.c.sched_entry[0], 0);
                 select(self.c.sched_entry[1], 0);
-                SetWindowTextW(self.c.folders, wide("").as_ptr());
+                let removed = list_texts(self.c.folders);
+                SendMessageW(self.c.folders, LB_RESETCONTENT, 0, 0);
+                self.folders_removed(&removed);
             }
             3 => {
                 select(self.c.battery, d.battery as usize);
@@ -1699,6 +1793,8 @@ impl Launcher {
                 self.apply_theme();
                 self.changed();
             }
+            // Choosing a folder in the list is not a change of the settings.
+            Msg::ComboChanged(ID_FOLDERS) => self.update_folder_buttons(),
             Msg::ComboChanged(ID_LANGUAGE) => {
                 self.note = Some(tr("Die Sprache gilt beim nächsten Öffnen.", "The language applies the next time this opens."));
                 self.refresh_status();
@@ -1722,20 +1818,32 @@ impl Launcher {
             }
             Msg::Command(ID_ADD_FOLDER) => {
                 if let Some(dir) = pick_folder(self.hwnd) {
-                    let mut folders = text(self.c.folders);
-                    if !folders.split('|').any(|f| f.trim().eq_ignore_ascii_case(&dir.display().to_string())) {
-                        if !folders.trim().is_empty() {
-                            folders.push_str(" | ");
-                        }
-                        folders.push_str(&dir.display().to_string());
-                        SetWindowTextW(self.c.folders, wide(&folders).as_ptr());
+                    let shown = dir.display().to_string();
+                    let mut folders = list_texts(self.c.folders);
+                    if !folders.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
+                        SendMessageW(self.c.folders, LB_ADDSTRING, 0, wide(&shown).as_ptr() as LPARAM);
+                        folders.push(shown.clone());
                     }
+                    if let Some(i) = folders.iter().position(|f| f.eq_ignore_ascii_case(&shown)) {
+                        SendMessageW(self.c.folders, LB_SETCURSEL, i, 0);
+                    }
+                    self.update_folder_buttons();
                     let mut s = self.settings.clone();
-                    s.folders = folders.split('|').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
+                    s.folders = folders;
                     let found: Vec<Entry> = library::scan(&s).into_iter().filter(|e| e.path().is_some_and(|p| p.starts_with(&dir))).collect();
+                    self.changed();
                     if let Some(i) = self.add_entries(found) {
                         self.pick(i);
                     }
+                }
+            }
+            Msg::Command(ID_REMOVE_FOLDER) => {
+                let sel = SendMessageW(self.c.folders, LB_GETCURSEL, 0, 0);
+                if let Some(dir) = usize::try_from(sel).ok().and_then(|i| list_text(self.c.folders, i).map(|d| (i, d))) {
+                    SendMessageW(self.c.folders, LB_DELETESTRING, dir.0, 0);
+                    self.folders_removed(std::slice::from_ref(&dir.1));
+                    self.changed();
+                    SetFocus(self.c.folders);
                 }
             }
             Msg::Command(ID_START) => {
