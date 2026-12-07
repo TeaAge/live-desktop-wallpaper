@@ -76,12 +76,16 @@ pub unsafe fn control_color(dc: HDC, field: bool) -> HBRUSH {
 }
 
 unsafe extern "system" fn theme_child(hwnd: HWND, _: LPARAM) -> BOOL {
+    // Edit fields and combo boxes get the dark field look (border, drop-down list).
+    let mut class = [0u16; 16];
+    let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+    let field = matches!(from_wide(&class[..n]).to_ascii_lowercase().as_str(), "edit" | "combobox");
     let dll = LoadLibraryW(wide("uxtheme.dll").as_ptr());
     if dll != 0 {
         let proc = GetProcAddress(dll, b"SetWindowTheme\0".as_ptr());
         if !proc.is_null() {
             let set: unsafe extern "system" fn(HWND, *const u16, *const u16) -> i32 = std::mem::transmute(proc);
-            let name = wide("DarkMode_Explorer");
+            let name = wide(if field { "DarkMode_CFD" } else { "DarkMode_Explorer" });
             let _ = set(hwnd, if dark(false) { name.as_ptr() } else { std::ptr::null() }, std::ptr::null());
         }
         FreeLibrary(dll);

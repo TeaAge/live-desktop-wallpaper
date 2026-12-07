@@ -72,6 +72,7 @@ const ID_NEW_CAT: u32 = 185;
 const ID_CAT_HOUSE: u32 = 186;
 const ID_DRAGON: u32 = 187;
 const ID_DRAGON_FREQ: u32 = 190;
+const ID_DESIGN: u32 = 195;
 pub const ID_KI: u32 = 300;
 const ID_COMPANION_ADD: u32 = 490;
 const ID_COMPANION_FIRST: u32 = 500;
@@ -1824,6 +1825,12 @@ impl App {
         set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
         set.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart(), false);
         set.separator();
+        let design = Menu::new();
+        let current = settings::Settings::load(&settings::path()).design;
+        for (i, label) in [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
+            design.item(ID_DESIGN + i as u32, label, current == i as u32, true);
+        }
+        set.submenu(tr("Design", "Appearance"), design);
         set.item(ID_OPEN_INI, tr("Einstellungsdatei öffnen", "Open the settings file"), false, false);
         set.item(ID_NEW_CAT, tr("Eine andere Katze …", "A different cat …"), false, false);
         root.submenu(tr("Einstellungen", "Settings"), set);
@@ -1980,6 +1987,15 @@ impl App {
                 if !set_autostart(on) {
                     crate::app::message_box(tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), true);
                 }
+            }
+            x if (ID_DESIGN..ID_DESIGN + 3).contains(&x) => {
+                // The same `design` key the wallpaper uses; both processes watch the file.
+                let path = settings::path();
+                let mut s = settings::Settings::load(&path);
+                s.design = x - ID_DESIGN;
+                let _ = s.save(&path);
+                self.theme_stamp = settings::stamp(&path);
+                self.refresh_theme();
             }
             ID_OPEN_INI => {
                 let _ = self.cfg.save(&self.cfg_path);
