@@ -211,16 +211,24 @@ impl DeskWatch {
         Desk { monitors, windows }
     }
 
-    /// Is a full-screen program (game, video, presentation) in front?
-    pub fn fullscreen(&self) -> bool {
+    /// What is in front: the desktop, a borderless or windowed fullscreen program (or a video
+    /// player), or an exclusive fullscreen game or presentation (as Windows reports it).
+    pub fn screen(&self) -> windmill_cat::slide::Screen {
+        use windmill_cat::slide::Screen;
         unsafe {
             let mut state = 0i32;
             // "Busy" alone is not enough: Windows also says so for a monitor-sized window that
             // cannot be seen, such as the hidden window of Wallpaper Alive, and the cat would stay
             // away for good. Then the window in front has to really cover a monitor (below).
             if SHQueryUserNotificationState(&mut state) == 0 && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) {
-                return true;
+                return Screen::Exclusive;
             }
+        }
+        if self.covers_monitor() { Screen::Fullscreen } else { Screen::Desktop }
+    }
+
+    fn covers_monitor(&self) -> bool {
+        unsafe {
             let fg = GetForegroundWindow();
             if fg == 0 {
                 return false;

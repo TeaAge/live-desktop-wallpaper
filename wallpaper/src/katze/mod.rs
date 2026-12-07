@@ -23,6 +23,8 @@ mod host;
 #[cfg(windows)]
 mod ki;
 #[cfg(windows)]
+mod slide;
+#[cfg(windows)]
 mod sprite;
 
 #[cfg(windows)]

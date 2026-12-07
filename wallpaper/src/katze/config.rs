@@ -32,6 +32,12 @@ pub struct Config {
     pub dragon: bool,
     /// Visit frequency, 0 (rare) through 2 (less rare).
     pub dragon_frequency: u8,
+    /// Now and then a cat claws her way down the screen from the top edge.
+    pub slide: bool,
+    /// 0 rare (about every two hours), 1 normal (hourly), 2 often (every half hour).
+    pub slide_frequency: u8,
+    /// Also over borderless fullscreen apps and video players (never over exclusive fullscreen).
+    pub slide_fullscreen: bool,
     pub live_in_cat_house: bool,
     pub primary_only: bool,
     pub hide_from_capture: bool,
@@ -71,6 +77,9 @@ impl Default for Config {
             companions: Vec::new(),
             dragon: true,
             dragon_frequency: 0,
+            slide: true,
+            slide_frequency: 1,
+            slide_fullscreen: false,
             live_in_cat_house: true,
             primary_only: false,
             hide_from_capture: false,
@@ -143,6 +152,9 @@ impl Config {
                 "besuch" => c.visitors = !matches!(v.trim().to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
                 "drache" => c.dragon = on(v),
                 "drachenhaeufigkeit" => c.dragon_frequency = v.parse().unwrap_or(0).min(2),
+                "rutsche" => c.slide = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
+                "rutschhaeufigkeit" => c.slide_frequency = v.parse().unwrap_or(1).min(2),
+                "rutsche_vollbild" => c.slide_fullscreen = on(v),
                 "katzenhaus" => c.live_in_cat_house = on(v),
                 "qualitaet" => c.quality = QUALITY_NAMES.iter().position(|q| *q == v.to_lowercase()).or_else(|| v.parse().ok()).unwrap_or(1).min(2) as u8,
                 "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
@@ -189,6 +201,9 @@ impl Config {
         kv("besuch", if self.visitors { "an" } else { "aus" });
         kv("drache", word(self.dragon));
         kv("drachenhaeufigkeit", &self.dragon_frequency.min(2).to_string());
+        kv("rutsche", word(self.slide));
+        kv("rutschhaeufigkeit", &self.slide_frequency.min(2).to_string());
+        kv("rutsche_vollbild", word(self.slide_fullscreen));
         kv("katzenhaus", word(self.live_in_cat_house));
         kv("monitore", if self.primary_only { "haupt" } else { "alle" });
         kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
@@ -259,6 +274,18 @@ mod tests {
         assert_eq!(back.dragon, c.dragon);
         assert_eq!(back.dragon_frequency, c.dragon_frequency);
         assert_eq!(Config::parse("drachenhaeufigkeit=-1").dragon_frequency, 0);
+    }
+
+    #[test]
+    fn slide_settings_default_on_but_not_over_fullscreen() {
+        let d = Config::default();
+        assert!(d.slide && d.slide_frequency == 1 && !d.slide_fullscreen);
+        let c = Config::parse("rutsche=aus\nrutschhaeufigkeit=7\nrutsche_vollbild=an");
+        assert!(!c.slide && c.slide_fullscreen);
+        assert_eq!(c.slide_frequency, 2);
+        let back = Config::parse(&c.to_text());
+        assert_eq!((back.slide, back.slide_frequency, back.slide_fullscreen), (false, 2, true));
+        assert_eq!(Config::parse("rutschhaeufigkeit=-3").slide_frequency, 1);
     }
 
     #[test]
