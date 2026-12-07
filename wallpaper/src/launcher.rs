@@ -537,6 +537,10 @@ struct Controls {
     // Windmill tab.
     combos: Vec<(Field, HWND, Vec<f64>)>,
     show_progress: HWND,
+    // Parkour runner rows (Look tab).
+    parkour_speed: HWND,
+    parkour_theme: HWND,
+    parkour_seed: HWND,
     // Sound tab.
     sound: HWND,
     volume: HWND,
@@ -698,6 +702,7 @@ struct Launcher {
     /// The windmill's rows on the look tab, and the note shown instead when it is not chosen.
     windmill_rows: Vec<HWND>,
     windmill_note: HWND,
+    parkour_rows: Vec<HWND>,
     tab: HWND,
     tab_index: usize,
     /// The running wallpaper is another (older) program than this one: "Übernehmen" updates it.
@@ -958,6 +963,7 @@ impl Launcher {
             playlist_mode: false,
             windmill_rows: Vec::new(),
             windmill_note: 0,
+            parkour_rows: Vec::new(),
             tab: 0,
             tab_index: 0,
             outdated: outdated(),
@@ -1146,6 +1152,26 @@ impl Launcher {
             2,
         );
         self.windmill_note = *self.pages[0].last().unwrap_or(&0);
+        // The parkour runner's own rows (same place as the windmill's, shown while it is chosen).
+        let before = self.pages[0].len();
+        let speeds: Vec<String> = [tr("Langsam", "Slow"), tr("Normal", "Normal"), tr("Schnell", "Fast")].iter().map(|s| s.to_string()).collect();
+        self.c.parkour_speed = self.row_combo(0, 2, tr("Tempo", "Speed"), &speeds, ID_OTHER);
+        let themes: Vec<String> = [tr("Automatisch (wechselt unterwegs)", "Automatic (changes along the way)"), tr("Dämmerung", "Dusk"), tr("Nacht", "Night"), tr("Sonnenaufgang", "Sunrise")]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        self.c.parkour_theme = self.row_combo(0, 3, tr("Thema", "Theme"), &themes, ID_OTHER);
+        self.c.parkour_seed = self.row_edit(0, 4, tr("Strecke (Zahl)", "Course (number)"), 0);
+        self.note_text(
+            0,
+            5,
+            tr(
+                "Leer: bei jedem Start eine neue Strecke. Mit einer Zahl läuft sie immer gleich.",
+                "Empty: a new course at every start. With a number the run always repeats.",
+            ),
+            2,
+        );
+        self.parkour_rows = self.pages[0][before..].to_vec();
 
         // Tab 1: sound.
         self.c.sound = self.row_check(1, 0, tr("Ton an (Videos mit Tonspur, Töne der Windmühle)", "Sound on (videos with sound, the windmill's notes)"), ID_SOUND);
@@ -1244,17 +1270,25 @@ impl Launcher {
         self.show_windmill_rows();
     }
 
-    /// The windmill's rows are shown while it is chosen somewhere, else a note says where they are.
+    /// The windmill's rows are shown while it is chosen somewhere, the parkour runner's while it is
+    /// (and the windmill is not); else a note says where they are.
     unsafe fn show_windmill_rows(&self) {
         if self.tab_index != 0 {
             return;
         }
-        let is = |v: &String| v.eq_ignore_ascii_case(library::WINDMILL);
-        let chosen = if self.playlist_mode { self.playlist.iter().any(is) } else { self.picks.iter().take(if self.mode == 1 { self.monitors } else { 1 }).any(is) };
+        let chosen_of = |name: &str| {
+            let is = |v: &String| v.eq_ignore_ascii_case(name);
+            if self.playlist_mode { self.playlist.iter().any(is) } else { self.picks.iter().take(if self.mode == 1 { self.monitors } else { 1 }).any(is) }
+        };
+        let chosen = chosen_of(library::WINDMILL);
+        let parkour = !chosen && chosen_of("parkour");
         for &h in &self.windmill_rows {
             ShowWindow(h, if chosen { SW_SHOW } else { 0 });
         }
-        ShowWindow(self.windmill_note, if chosen { 0 } else { SW_SHOW });
+        for &h in &self.parkour_rows {
+            ShowWindow(h, if parkour { SW_SHOW } else { 0 });
+        }
+        ShowWindow(self.windmill_note, if chosen || parkour { 0 } else { SW_SHOW });
     }
 
     // ---- what runs: one wallpaper or a playlist, and the monitors --------------------------
@@ -2001,6 +2035,9 @@ impl Launcher {
         }
         check(self.c.shuffle, s.shuffle);
         check(self.c.show_progress, s.progress);
+        set_sel(self.c.parkour_speed, s.parkour_speed.min(2) as usize);
+        set_sel(self.c.parkour_theme, s.parkour_theme.min(3) as usize);
+        SetWindowTextW(self.c.parkour_seed, wide(&s.parkour_seed.map_or(String::new(), |v| v.to_string())).as_ptr());
         check(self.c.sound, s.sound);
         set_sel(self.c.volume, VOLUMES.iter().position(|&v| v >= s.volume).unwrap_or(VOLUMES.len() - 1));
         set_sel(self.c.instrument, s.instrument as usize);
@@ -2081,6 +2118,9 @@ impl Launcher {
         }
         s.folders = list_texts(self.c.folders);
         s.fit = sel(self.c.fit) as u32;
+        s.parkour_speed = sel(self.c.parkour_speed).min(2) as u32;
+        s.parkour_theme = sel(self.c.parkour_theme).min(3) as u32;
+        s.parkour_seed = text(self.c.parkour_seed).trim().parse().ok();
         s.battery = sel(self.c.battery) as u32;
         s.pause_when_covered = self.checked(self.c.pause_covered);
         s.pause_remote = self.checked(self.c.pause_remote);
@@ -2109,6 +2149,9 @@ impl Launcher {
                     if let Some(i) = values.iter().position(|v| (v - wanted).abs() < 1e-6) { select(*control, i); }
                 }
                 check(self.c.show_progress, d.progress);
+                select(self.c.parkour_speed, d.parkour_speed as usize);
+                select(self.c.parkour_theme, d.parkour_theme as usize);
+                SetWindowTextW(self.c.parkour_seed, wide("").as_ptr());
             }
             1 => {
                 check(self.c.sound, d.sound);
