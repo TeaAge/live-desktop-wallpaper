@@ -122,6 +122,12 @@ pub struct Settings {
     /// For the sky: degrees, None = estimated from the time zone.
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
+    /// Parkour runner: 0 slow, 1 normal, 2 fast.
+    pub parkour_speed: u32,
+    /// Parkour runner: 0 automatic (themes change along the way), 1 dusk, 2 night, 3 sunrise.
+    pub parkour_theme: u32,
+    /// Parkour runner: a fixed world seed, None = a new random world at every start.
+    pub parkour_seed: Option<u64>,
 }
 
 impl Default for Settings {
@@ -174,6 +180,9 @@ impl Default for Settings {
             mouse: true,
             latitude: None,
             longitude: None,
+            parkour_speed: 1,
+            parkour_theme: 0,
+            parkour_seed: None,
         }
     }
 }
@@ -460,6 +469,22 @@ impl Settings {
             "maus" => self.mouse = flag(v),
             "breitengrad" => self.latitude = v.replace(',', ".").parse().ok(),
             "laengengrad" => self.longitude = v.replace(',', ".").parse().ok(),
+            "parkour_tempo" => {
+                self.parkour_speed = match v.to_ascii_lowercase().as_str() {
+                    "langsam" => 0,
+                    "schnell" => 2,
+                    _ => 1,
+                }
+            }
+            "parkour_thema" => {
+                self.parkour_theme = match v.to_ascii_lowercase().as_str() {
+                    "daemmerung" | "dämmerung" => 1,
+                    "nacht" => 2,
+                    "sonnenaufgang" => 3,
+                    _ => 0,
+                }
+            }
+            "parkour_seed" => self.parkour_seed = v.trim().parse().ok(),
             k if k.starts_with("hintergrund_") => {
                 if let Ok(n) = k["hintergrund_".len()..].parse::<usize>() {
                     if (2..=16).contains(&n) {
@@ -500,6 +525,8 @@ impl Settings {
         self.design = self.design.min(2);
         self.latitude = self.latitude.filter(|v| v.is_finite() && v.abs() <= 90.0);
         self.longitude = self.longitude.filter(|v| v.is_finite() && v.abs() <= 180.0);
+        self.parkour_speed = self.parkour_speed.min(2);
+        self.parkour_theme = self.parkour_theme.min(3);
     }
 
     /// The wallpaper setting of monitor `index` (0-based) in "each its own" mode.
@@ -616,6 +643,12 @@ impl Settings {
         let _ = writeln!(t, "# Ort für den Himmel (leer = aus der Zeitzone geschätzt)");
         let _ = writeln!(t, "breitengrad = {}", self.latitude.map_or(String::new(), |v| v.to_string()));
         let _ = writeln!(t, "laengengrad = {}", self.longitude.map_or(String::new(), |v| v.to_string()));
+        let _ = writeln!(t, "# Parkour-Läufer: parkour_tempo = langsam, normal oder schnell");
+        let _ = writeln!(t, "parkour_tempo = {}", ["langsam", "normal", "schnell"][self.parkour_speed as usize]);
+        let _ = writeln!(t, "# parkour_thema = automatisch, daemmerung, nacht oder sonnenaufgang");
+        let _ = writeln!(t, "parkour_thema = {}", ["automatisch", "daemmerung", "nacht", "sonnenaufgang"][self.parkour_theme as usize]);
+        let _ = writeln!(t, "# parkour_seed: Zahl für immer dieselbe Strecke, leer = bei jedem Start neu");
+        let _ = writeln!(t, "parkour_seed = {}", self.parkour_seed.map_or(String::new(), |v| v.to_string()));
         t
     }
 
@@ -698,6 +731,9 @@ mod tests {
             mouse: false,
             latitude: Some(52.5),
             longitude: Some(13.4),
+            parkour_speed: 2,
+            parkour_theme: 3,
+            parkour_seed: Some(4242),
         };
         let dir = std::env::temp_dir().join(format!("windmill-settings-test-{}", std::process::id()));
         let path = dir.join("wallpaper.ini");
@@ -705,6 +741,26 @@ mod tests {
         let back = Settings::load(&path);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn parkour_options_parse_and_clamp() {
+        let mut s = Settings::default();
+        assert_eq!((s.parkour_speed, s.parkour_theme, s.parkour_seed), (1, 0, None));
+        s.set("parkour_tempo", "Schnell");
+        s.set("parkour_thema", "Nacht");
+        s.set("parkour_seed", " 77 ");
+        assert_eq!((s.parkour_speed, s.parkour_theme, s.parkour_seed), (2, 2, Some(77)));
+        s.set("parkour_tempo", "langsam");
+        s.set("parkour_thema", "sonnenaufgang");
+        s.set("parkour_seed", "zufall");
+        assert_eq!((s.parkour_speed, s.parkour_theme, s.parkour_seed), (0, 3, None));
+        s.parkour_speed = 9;
+        s.parkour_theme = 9;
+        s.clamp();
+        assert_eq!((s.parkour_speed, s.parkour_theme), (2, 3));
+        let text = Settings { parkour_seed: Some(5), ..Settings::default() }.to_text();
+        assert!(text.contains("parkour_tempo = normal\n") && text.contains("parkour_thema = automatisch\n") && text.contains("parkour_seed = 5\n"));
     }
 
     #[test]

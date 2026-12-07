@@ -23,6 +23,7 @@ use windmill_core::rng::Rng;
 
 use crate::gpu::{Gpu, Texture, FMT_RGBA8};
 use crate::scene::{Area, Ctx, Pace, Scene};
+use crate::settings::Settings;
 
 type Rgb = [u8; 3];
 type Col = [f32; 3];
@@ -1525,6 +1526,10 @@ pub struct Parkour {
     world: World,
     runner: Runner,
     first_theme: usize,
+    /// A theme the user picked (index into `THEMES`), else they change along the way.
+    locked_theme: Option<usize>,
+    /// 0.6 slow, 1.0 normal, 1.4 fast.
+    pace_mul: f32,
     canvas: Canvas,
     tex: Option<Texture>,
     zoom: f32,
@@ -1557,8 +1562,26 @@ pub struct Parkour {
 const TIME_SCALE: f32 = 0.85;
 
 impl Parkour {
-    pub fn new(area: Area) -> Parkour {
-        Parkour::with_seed(area.w, area.h, crate::scenes::windmill::random_seed())
+    /// With the user's options (speed, theme, seed) from the settings.
+    pub fn new(area: Area, settings: &Settings) -> Parkour {
+        let seed = settings.parkour_seed.unwrap_or_else(crate::scenes::windmill::random_seed);
+        let mut s = Parkour::with_seed(area.w, area.h, seed);
+        s.set_options(settings);
+        s
+    }
+
+    /// Speed and theme (the seed is the world's, see `settings_changed`).
+    fn set_options(&mut self, settings: &Settings) {
+        self.pace_mul = [0.6, 1.0, 1.4][settings.parkour_speed.min(2) as usize];
+        self.locked_theme = (settings.parkour_theme > 0).then(|| (settings.parkour_theme as usize - 1).min(2));
+    }
+
+    /// The colours at distance `x`: blended themes, or the one theme the user picked.
+    fn palette(&self, x: f32) -> Palette {
+        match self.locked_theme {
+            Some(k) => Palette::mix(THEMES[k], THEMES[k], 0.0),
+            None => palette_at(x, self.first_theme),
+        }
     }
 
     pub fn with_seed(w: u32, h: u32, seed: u64) -> Parkour {
@@ -1567,6 +1590,8 @@ impl Parkour {
             world: World::new(seed),
             runner: Runner::new(seed),
             first_theme: (seed % 3) as usize,
+            locked_theme: None,
+            pace_mul: 1.0,
             canvas: Canvas::new(1, 1),
             tex: None,
             zoom: 1.0,
@@ -1626,7 +1651,7 @@ impl Parkour {
 
     /// Advance the whole thing by `dt` seconds of wall-clock time.
     pub fn update(&mut self, dt: f32) {
-        let dt = (dt * TIME_SCALE).min(0.1);
+        let dt = (dt * TIME_SCALE * self.pace_mul).min(0.1);
         let ahead = self.ahead();
         self.world.advance(self.runner.x, ahead, ahead);
         self.runner.step(&self.world, dt);
@@ -1712,7 +1737,7 @@ impl Parkour {
     fn atmosphere(&mut self, dt: f32) {
         let (rx, ry, rvx) = (self.runner.x, self.runner.y, self.runner.vx);
         let (cols, rows) = (self.canvas.w as f32, self.canvas.h as f32);
-        let night = palette_at(rx, self.first_theme).stars;
+        let night = self.palette(rx).stars;
         // Shake.
         if self.shake > 0.0 {
             self.shake *= (-7.0 * dt).exp();
@@ -1847,7 +1872,7 @@ impl Parkour {
     }
 
     pub fn draw(&mut self) {
-        let pal = palette_at(self.runner.x, self.first_theme);
+        let pal = self.palette(self.runner.x);
         self.draw_sky(&pal);
         self.draw_clouds(&pal);
         self.draw_skyline(&pal, 0.12, 0.62, 0.05, 26.0, 20.0, pal.far, 0);
@@ -2162,7 +2187,7 @@ impl Parkour {
             let pb = [self.sx(b[0]), self.sy(b[1])];
             self.canvas.capsule(pa, pb, 1.5 - 0.2 * i as f32, scarf_c);
         }
-        let hair = [-(1.5 + r.vx.max(0.0) * 0.03), -2.2 + 0.5 * (self.anim.clock * 11.0).sin()];
+        let hair = [-(1.0 + r.vx.max(0.0) * 0.035), 3.4 + 0.5 * (self.anim.clock * 11.0).sin()];
         draw_figure(&mut self.canvas, &sk, [ax, ay], body, far, hair);
         // The scarf knot at the neck over the body.
         let nk = [ax + sk.neck[0] * FIG, ay - sk.neck[1] * FIG];
@@ -2209,20 +2234,24 @@ fn draw_figure(cv: &mut Canvas, sk: &Skel, origin: [f32; 2], body: Rgb, far: Rgb
         let h = at(sk.hand[i]);
         cv.ellipse(h[0], h[1], 1.5, 1.5, bc, 1.0);
     }
-    // Head with a cap (brim forward) and a ponytail trailing behind.
+    // Head with a flat cap (short brim forward) and a ponytail that hangs from the back of the
+    // head, trailing backwards and down (never up: that reads as ears).
     let hd = at(sk.head);
     let (st, ct) = sk.tilt.sin_cos();
     let fwd = [ct, st];
     let up = [st, ct];
     cv.ellipse(hd[0], hd[1], 3.1, 3.1, bc, 1.0);
-    let cap = [hd[0] - fwd[0] * 0.6 + up[0] * 1.2, hd[1] + fwd[1] * 0.6 - up[1] * 1.2];
-    cv.ellipse(cap[0], cap[1], 3.0, 2.2, bc, 1.0);
-    let brim = [hd[0] + fwd[0] * 2.6 + up[0] * 0.8, hd[1] - fwd[1] * 2.6 - up[1] * 0.8];
-    cv.capsule(brim, [brim[0] + fwd[0] * 1.2, brim[1] - fwd[1] * 1.2], 0.6, body);
-    let root = [hd[0] - fwd[0] * 2.8, hd[1] + fwd[1] * 2.8 - up[1] * 0.3];
+    // The cap hugs the top of the skull: wide and low.
+    let cap = [hd[0] + up[0] * 1.9 + fwd[0] * 0.2, hd[1] - up[1] * 1.9 + fwd[1] * 0.2];
+    cv.ellipse(cap[0], cap[1], 3.3, 1.5, bc, 1.0);
+    let brim = [hd[0] + fwd[0] * 2.4 + up[0] * 1.0, hd[1] - fwd[1] * 2.4 - up[1] * 1.0];
+    cv.capsule(brim, [brim[0] + fwd[0] * 2.0, brim[1] - fwd[1] * 2.0 + 0.4], 0.55, body);
+    // Ponytail: from the nape, hanging down and streaming back.
+    let root = [hd[0] - fwd[0] * 2.7 - up[0] * 0.2, hd[1] + fwd[1] * 2.7 + up[1] * 0.2];
+    let mid = [root[0] + hair[0] * 0.55, root[1] + hair[1] * 0.45];
     let tip = [root[0] + hair[0], root[1] + hair[1]];
-    cv.capsule(root, [(root[0] + tip[0]) * 0.5, (root[1] + tip[1]) * 0.5 + 0.4], 1.2, body);
-    cv.capsule([(root[0] + tip[0]) * 0.5, (root[1] + tip[1]) * 0.5 + 0.4], tip, 0.9, body);
+    cv.capsule(root, mid, 1.15, body);
+    cv.capsule(mid, tip, 0.85, body);
 }
 
 impl Scene for Parkour {
@@ -2269,6 +2298,18 @@ impl Scene for Parkour {
         gpu.begin(t);
         gpu.quad(t, &tex.srv, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, w as f32 * z, h as f32 * z], 1.0, crate::gpu::BLEND_OPAQUE, true);
         Ok(true)
+    }
+
+    fn settings_changed(&mut self, old: &Settings, new: &Settings) {
+        if new.parkour_seed != old.parkour_seed {
+            // A new world: the fixed seed, or a fresh random one when it is set back to random.
+            let seed = new.parkour_seed.unwrap_or_else(crate::scenes::windmill::random_seed);
+            let (w, h) = self.size;
+            let playing = self.playing;
+            *self = Parkour::with_seed(w, h, seed);
+            self.playing = playing;
+        }
+        self.set_options(new);
     }
 
     fn gpu_changed(&mut self, _gpu: &Rc<Gpu>) -> Result<(), String> {
@@ -2415,6 +2456,36 @@ mod tests {
     }
 
     #[test]
+    fn options_feed_seed_speed_and_theme() {
+        let fixed = Settings { parkour_seed: Some(9), parkour_speed: 2, parkour_theme: 2, ..Settings::default() };
+        let make = |seed| {
+            let mut p = Parkour::with_seed(480, 270, seed);
+            p.set_options(&fixed);
+            p
+        };
+        let (mut a, mut b) = (make(9), make(3));
+        // Changing the seed setting remakes the world: it then replays seed 9 exactly.
+        b.settings_changed(&Settings { parkour_seed: Some(3), ..fixed.clone() }, &fixed);
+        for _ in 0..600 {
+            a.update(1.0 / 60.0);
+            b.update(1.0 / 60.0);
+        }
+        assert_eq!((a.runner.x.to_bits(), a.runner.y.to_bits()), (b.runner.x.to_bits(), b.runner.y.to_bits()));
+        assert_eq!(b.seed, 9);
+        // Fast runs further than slow in the same time; a picked theme never changes.
+        let mut slow = make(9);
+        slow.set_options(&Settings { parkour_speed: 0, ..fixed.clone() });
+        let mut fast = make(9);
+        for _ in 0..600 {
+            slow.update(1.0 / 60.0);
+            fast.update(1.0 / 60.0);
+        }
+        assert!(fast.runner.x > slow.runner.x * 1.5);
+        assert_eq!(fast.palette(10.0).sky_top, fast.palette(THEME_LEN * 3.9).sky_top);
+        assert_eq!(fast.palette(0.0).sky_top, NIGHT.sky_top);
+    }
+
+    #[test]
     fn feet_are_on_the_ground_while_running() {
         for i in 0..100 {
             let phase = i as f32 / 100.0;
@@ -2506,7 +2577,7 @@ mod tests {
         cv.rect(0, 40, w as i32, 8, [90, 90, 110]);
         for (i, p) in poses.iter().enumerate() {
             let sk = skeleton(p);
-            draw_figure(&mut cv, &sk, [18.0 + 28.0 * i as f32, 38.6], [20, 20, 30], [70, 70, 90], [-2.2, -2.6]);
+            draw_figure(&mut cv, &sk, [18.0 + 28.0 * i as f32, 38.6], [20, 20, 30], [70, 70, 90], [-2.0, 3.4]);
         }
         png(&std::path::Path::new(&dir).join("poses.png"), w, h, &cv.px, 5);
     }
@@ -2565,7 +2636,7 @@ mod tests {
                 if s.rain > 0.9 {
                     tags.push("rain");
                 }
-                if s.plane_on && palette_at(r.x, s.first_theme).stars > 0.9 {
+                if s.plane_on && s.palette(r.x).stars > 0.9 {
                     tags.push("plane");
                 }
                 if r.vx > STREAK_V + 6.0 && s.streaks.iter().filter(|k| k.age < 0.2).count() > 2 {
