@@ -248,6 +248,14 @@ identifiers. You can switch it off in the System tab. If an update is available,
 shows a notice. „Update installieren“ downloads the executable, checks its SHA-256 against the
 release notes, and replaces the installed version. Settings are preserved.
 
+Preview versions: the option „Auch Vorschauversionen anbieten“ (System tab, off by default) also
+offers prereleases such as `1.2.1-preview.2`; without it only the latest stable release counts.
+Existing installs with the check switched off get one quiet tray notice pointing to the setting.
+
+Preview versions: the System tab option "Also offer preview versions" (off by default) also
+offers prereleases such as `1.2.1-preview.2`; without it only the latest stable release counts.
+Existing installs with the check switched off get one quiet tray notice pointing to the setting.
+
 ### Build it yourself
 
 ```powershell

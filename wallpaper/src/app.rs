@@ -702,10 +702,23 @@ impl App {
                 }
             }
             app.register_hotkeys();
+            // Existing installs with the check switched off: say once that it can be switched on.
+            if !app.settings.update_check && !app.settings.update_hint_shown && app.tray_added {
+                app.settings.update_hint_shown = true;
+                app.save();
+                app.balloon(
+                    tr("Windmühle", "Windmill"),
+                    tr(
+                        "Die automatische Suche nach Updates ist aus. Einschalten lässt sie sich in den Einstellungen, Reiter System.",
+                        "Automatic update checks are off. You can switch them on in the settings, System tab.",
+                    ),
+                    true,
+                );
+            }
             if update::due(&app.settings) {
                 app.settings.update_checked = update::now_unix();
                 app.save();
-                update::check_in_background(app.ctrl, app.update.clone());
+                update::check_in_background(app.ctrl, app.update.clone(), app.settings.update_previews);
             }
         }
         Ok(app)
@@ -1419,6 +1432,11 @@ impl App {
 
     /// A balloon from the tray icon.
     fn notify(&self, title: &str, text: &str) {
+        self.balloon(title, text, false);
+    }
+
+    /// A balloon from the tray icon; `quiet` without the notification sound.
+    fn balloon(&self, title: &str, text: &str, quiet: bool) {
         if !self.tray_added {
             return;
         }
@@ -1430,7 +1448,8 @@ impl App {
         for (dst, src) in d.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
             *dst = src;
         }
-        d.dwInfoFlags = 1; // NIIF_INFO
+        // NIIF_INFO, plus NIIF_NOSOUND (0x10) when quiet.
+        d.dwInfoFlags = if quiet { 1 | 0x10 } else { 1 };
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
     }
 

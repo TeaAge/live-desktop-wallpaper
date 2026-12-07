@@ -533,6 +533,7 @@ struct Controls {
     language: HWND,
     design: HWND,
     updates: HWND,
+    update_previews: HWND,
     autostart: HWND,
     /// The desktop cat (her own process): on and off at once, not with "Apply".
     cat: HWND,
@@ -1070,8 +1071,9 @@ impl Launcher {
         let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
         self.c.design = self.row_combo(3, 8, tr("Design", "Appearance"), &designs, ID_DESIGN);
         self.c.updates = self.row_check(3, 9, tr("Bei jedem Start nach Updates sehen (nur api.github.com wird kontaktiert)", "Look for updates at every start (only api.github.com is contacted)"), ID_OTHER);
-        self.c.autostart = self.row_check(3, 10, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
-        self.c.cat = self.row_check(3, 11, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
+        self.c.update_previews = self.row_check(3, 10, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER);
+        self.c.autostart = self.row_check(3, 11, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
+        self.c.cat = self.row_check(3, 12,tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
 
         // The tab control goes below its pages (the first child is on top otherwise).
         SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1553,6 +1555,7 @@ impl Launcher {
         set_sel(self.c.language, s.language as usize);
         set_sel(self.c.design, s.design as usize);
         check(self.c.updates, s.update_check);
+        check(self.c.update_previews, s.update_previews);
         check(self.c.autostart, autostart);
         self.update_mode();
     }
@@ -1611,6 +1614,7 @@ impl Launcher {
         s.language = sel(self.c.language) as u32;
         s.design = sel(self.c.design) as u32;
         s.update_check = self.checked(self.c.updates);
+        s.update_previews = self.checked(self.c.update_previews);
         s.clamp();
         s
     }
@@ -1659,6 +1663,7 @@ impl Launcher {
                 select(self.c.language, d.language as usize);
                 select(self.c.design, d.design as usize);
                 check(self.c.updates, d.update_check);
+                check(self.c.update_previews, d.update_previews);
                 crate::theme::refresh(d.design);
                 self.apply_theme();
             }
