@@ -22,6 +22,7 @@ use crate::install;
 use crate::library::{self, Entry, Kind};
 use crate::settings::{self, *};
 use crate::thumbs::{self, WM_THUMB};
+use crate::update;
 use crate::win32::*;
 
 const CLASS: &str = "WindmillLauncher";
@@ -55,6 +56,9 @@ const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
 const ID_FOLDERS: u32 = 326;
 const ID_REMOVE_FOLDER: u32 = 327;
+const ID_UPDATE_NOW: u32 = 328;
+/// A background update check or download finished (the result is in `Launcher::update_slot`).
+const WM_UPDATE_DONE: u32 = WM_APP + 6;
 const ID_SOUND: u32 = 310;
 const ID_SCHEDULE: u32 = 312;
 const ID_OTHER: u32 = 320;
@@ -227,6 +231,8 @@ enum Msg {
     Edited,
     Tab,
     Thumb(usize),
+    /// An update check or download finished.
+    Update,
     Dropped(Vec<PathBuf>),
     Timer(usize),
     Theme,
@@ -349,6 +355,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_THUMB => {
             push(Msg::Thumb(wp));
+            0
+        }
+        WM_UPDATE_DONE => {
+            push(Msg::Update);
             0
         }
         WM_DROPFILES => {
@@ -603,6 +613,35 @@ unsafe fn draw_list_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     }
 }
 
+/// Where the update button stands.
+#[derive(Clone, Debug, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Current,
+    Found(update::UpdateInfo),
+    Failed(String),
+    Downloading(String),
+}
+
+/// What a helper thread hands back.
+enum UpdateDone {
+    Checked(update::Checked),
+    Downloaded(Result<PathBuf, String>),
+}
+
+/// The button's and the status line's text for a state.
+fn update_texts(state: &UpdateState) -> (String, String, bool) {
+    match state {
+        UpdateState::Idle => (tr("Jetzt nach Updates sehen", "Look for updates now").into(), format!("{} {}", tr("Installiert:", "Installed:"), install::VERSION), true),
+        UpdateState::Checking => (tr("Jetzt nach Updates sehen", "Look for updates now").into(), tr("Frage GitHub …", "Asking GitHub …").into(), false),
+        UpdateState::Current => (tr("Jetzt nach Updates sehen", "Look for updates now").into(), format!("{} ({})", tr("Das ist die neueste Version", "This is the latest version"), install::VERSION), true),
+        UpdateState::Found(info) => (format!("{} {} …", tr("Installieren:", "Install:"), info.version), format!("{} {} → {}", tr("Neue Version:", "New version:"), install::VERSION, info.version), true),
+        UpdateState::Failed(e) => (tr("Nochmal versuchen", "Try again").into(), format!("{} {e}", tr("Ging nicht:", "Did not work:")), true),
+        UpdateState::Downloading(v) => (format!("{} {} …", tr("Installieren:", "Install:"), v), tr("Wird geladen und geprüft …", "Downloading and checking …").into(), false),
+    }
+}
+
 struct Launcher {
     hwnd: HWND,
     hinst: HINSTANCE,
@@ -613,6 +652,11 @@ struct Launcher {
     settings: Settings,
     theme_stamp: Option<std::time::SystemTime>,
     dirty: bool,
+    /// "Look for updates now" / "Install version X …" and the line next to it.
+    update_button: HWND,
+    update_status: HWND,
+    update_state: UpdateState,
+    update_slot: Arc<Mutex<Option<UpdateDone>>>,
     entries: Vec<Entry>,
     visible: Vec<usize>,
     search: HWND,
@@ -689,6 +733,7 @@ pub fn run() {
             message_box(0, tr("Das Einstellungsfenster konnte nicht geöffnet werden.", "The settings window could not be opened."), MB_OK | MB_ICONERROR);
             return;
         };
+        l.update_check_on_open();
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
             let map = FindWindowW(wide(MONITOR_MAP_CLASS).as_ptr(), std::ptr::null());
@@ -880,6 +925,10 @@ impl Launcher {
             settings,
             theme_stamp,
             dirty: false,
+            update_button: 0,
+            update_status: 0,
+            update_state: UpdateState::Idle,
+            update_slot: Arc::new(Mutex::new(None)),
             entries,
             visible: Vec::new(),
             search: 0,
@@ -1166,6 +1215,12 @@ impl Launcher {
         self.c.update_previews = self.row_check(3, 10, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER);
         self.c.autostart = self.row_check(3, 11, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
         self.c.cat = self.row_check(3, 12,tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
+        let y = PAGE_Y + 13 * ROW_H;
+        self.update_button = self.control("BUTTON", tr("Jetzt nach Updates sehen", "Look for updates now"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y, 210, 28, ID_UPDATE_NOW);
+        self.update_status = self.control("STATIC", "", SS_LEFT, PAGE_X + 218, y + 1, TAB_W - 28 - 218, 32, 0);
+        gray(self.update_status);
+        self.pages[3].extend([self.update_button, self.update_status]);
+        self.show_update_state();
 
         // The tab control goes below its pages (the first child is on top otherwise).
         SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2142,6 +2197,103 @@ impl Launcher {
         self.refresh_status();
     }
 
+    // ---- updates -------------------------------------------------------------------------------
+
+    unsafe fn show_update_state(&self) {
+        let (button, status, enabled) = update_texts(&self.update_state);
+        SetWindowTextW(self.update_button, wide(&button).as_ptr());
+        SetWindowTextW(self.update_status, wide(&status).as_ptr());
+        EnableWindow(self.update_button, enabled as BOOL);
+    }
+
+    /// Opening the window looks for a new version too (switched on, not too often, not on a
+    /// metered connection), quietly: the line only changes when there is one.
+    unsafe fn update_check_on_open(&mut self) {
+        if !update::due(&self.settings) || update::metered() {
+            return;
+        }
+        // Remember the check in the file right away, like the wallpaper does.
+        let path = settings::path();
+        if path.exists() {
+            let mut s = Settings::load(&path);
+            s.update_checked = update::now_unix();
+            let _ = s.save(&path);
+            self.settings.update_checked = s.update_checked;
+        }
+        self.start_update_check();
+    }
+
+    unsafe fn start_update_check(&mut self) {
+        self.update_state = UpdateState::Checking;
+        self.show_update_state();
+        let (slot, hwnd) = (self.update_slot.clone(), self.hwnd);
+        update::spawn_check(self.checked(self.c.update_previews), move |result| {
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(UpdateDone::Checked(result));
+            }
+            PostMessageW(hwnd, WM_UPDATE_DONE, 0, 0);
+        });
+    }
+
+    unsafe fn update_button_pressed(&mut self) {
+        let UpdateState::Found(info) = self.update_state.clone() else {
+            self.start_update_check();
+            return;
+        };
+        let text = format!(
+            "{} {} → {}\n\n{}",
+            tr("Windmühle aktualisieren?", "Update the wallpaper?"),
+            install::VERSION,
+            info.version,
+            tr(
+                "Die neue Version wird von GitHub geladen, geprüft und installiert; der Hintergrund startet danach neu. Deine Einstellungen bleiben, dieses Fenster schließt sich.",
+                "The new version is downloaded from GitHub, checked and installed; the wallpaper starts again afterwards. Your settings stay; this window closes.",
+            )
+        );
+        if message_box(self.hwnd, &text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+            return;
+        }
+        // Changes not saved yet go into the file first, so the update keeps them.
+        if self.dirty {
+            let s = self.read();
+            if s.save(&settings::path()).is_ok() {
+                self.settings = s;
+                self.dirty = false;
+                install::reload_settings();
+            }
+        }
+        self.update_state = UpdateState::Downloading(info.version.clone());
+        self.show_update_state();
+        let (slot, hwnd) = (self.update_slot.clone(), self.hwnd);
+        update::download_in_background(info, move |result| {
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(UpdateDone::Downloaded(result));
+            }
+            PostMessageW(hwnd, WM_UPDATE_DONE, 0, 0);
+        });
+    }
+
+    unsafe fn update_done(&mut self) {
+        let Some(done) = self.update_slot.lock().ok().and_then(|mut s| s.take()) else { return };
+        match done {
+            UpdateDone::Checked(Ok(Some(info))) => self.update_state = UpdateState::Found(info),
+            UpdateDone::Checked(Ok(None)) => self.update_state = UpdateState::Current,
+            UpdateDone::Checked(Err(e)) => self.update_state = UpdateState::Failed(e),
+            UpdateDone::Downloaded(result) => match result.and_then(|file| update::start_installer(&file)) {
+                Ok(()) => {
+                    // The new version stops the wallpaper, installs itself and starts it again.
+                    DestroyWindow(self.hwnd);
+                    return;
+                }
+                Err(e) => {
+                    self.update_state = UpdateState::Failed(e.clone());
+                    message_box(self.hwnd, &format!("{}\n{e}", tr("Das Update ging nicht:", "The update failed:")), MB_OK | MB_ICONERROR);
+                }
+            },
+        }
+        self.show_update_state();
+    }
+
     unsafe fn refresh_status(&mut self) {
         let running = install::running() != 0;
         RUNNING.store(running, Ordering::Relaxed);
@@ -2379,6 +2531,8 @@ impl Launcher {
                     }
                 }
             }
+            Msg::Command(ID_UPDATE_NOW) => self.update_button_pressed(),
+            Msg::Update => self.update_done(),
             Msg::Command(ID_REMOVE_FOLDER) => {
                 let sel = SendMessageW(self.c.folders, LB_GETCURSEL, 0, 0);
                 if let Some(dir) = usize::try_from(sel).ok().and_then(|i| list_text(self.c.folders, i).map(|d| (i, d))) {

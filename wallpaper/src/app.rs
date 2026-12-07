@@ -34,6 +34,8 @@ use crate::win32::*;
 const SURFACE_CLASS: &str = "WindmillWallpaperSurface";
 const WM_TRAY: u32 = WM_APP + 1;
 pub const WM_UPDATE_FOUND: u32 = WM_APP + 3;
+/// The update download finished (the result is in `App::download`).
+const WM_UPDATE_READY: u32 = WM_APP + 4;
 
 const GUID_CONSOLE_DISPLAY_STATE: GUID = crate::com::guid(0x6fe69556, 0x704a, 0x47a0, [0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47]);
 const GUID_ACDC_POWER_SOURCE: GUID = crate::com::guid(0x5d3e9a59, 0xe9d5, 0x4b00, [0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48]);
@@ -60,6 +62,7 @@ enum Event {
     PowerSource(bool),
     Resumed,
     UpdateFound,
+    UpdateReady,
 }
 
 thread_local! {
@@ -98,6 +101,10 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_UPDATE_FOUND => {
             push(Event::UpdateFound);
+            0
+        }
+        WM_UPDATE_READY => {
+            push(Event::UpdateReady);
             0
         }
         WM_HOTKEY => {
@@ -468,6 +475,11 @@ struct App {
     frames: u64,
     native: Option<NativeWallpaper>,
     update: std::sync::Arc<std::sync::Mutex<Option<UpdateInfo>>>,
+    /// The checked update file, or why the download failed; `downloading` while it runs.
+    download: std::sync::Arc<std::sync::Mutex<Option<Result<std::path::PathBuf, String>>>>,
+    downloading: bool,
+    /// When a running wallpaper next asks itself whether to look for an update again.
+    next_update_look: Instant,
     /// Screens that wanted to draw but whose swap chain was still busy.
     blocked: Vec<usize>,
     /// WINDMILL_STATS: presents and busy swap chains per screen.
@@ -670,6 +682,9 @@ impl App {
             frames: 0,
             native: None,
             update: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            download: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            downloading: false,
+            next_update_look: now + Duration::from_secs(600),
             blocked: Vec::new(),
             counts: [0; 4],
             stats: std::env::var_os("WINDMILL_STATS").map(|_| (now, 0, 0, Duration::ZERO, Duration::ZERO)),
@@ -716,9 +731,7 @@ impl App {
                 );
             }
             if update::due(&app.settings) {
-                app.settings.update_checked = update::now_unix();
-                app.save();
-                update::check_in_background(app.ctrl, app.update.clone(), app.settings.update_previews);
+                app.look_for_update();
             }
         }
         Ok(app)
@@ -1602,7 +1615,12 @@ impl App {
         root.item(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), crate::katze::running() != 0, false);
         if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
             root.separator();
-            root.item(ID_UPDATE, &format!("{} {} …", tr("Update installieren:", "Install update:"), u.version), false, false);
+            let text = if self.downloading {
+                format!("{} {} …", tr("Update wird geladen:", "Downloading update:"), u.version)
+            } else {
+                format!("{} {} …", tr("Update installieren:", "Install update:"), u.version)
+            };
+            root.item(ID_UPDATE, &text, false, false);
         }
         root.separator();
         root.item(ID_SETTINGS, tr("Einstellungen …", "Settings …"), false, false);
@@ -1900,7 +1918,22 @@ impl App {
         self.update_tray();
     }
 
+    /// Ask GitHub whether there is a newer version (on a helper thread). Automatic checks wait
+    /// while the connection is metered; they are tried again later.
+    fn look_for_update(&mut self) {
+        if update::metered() {
+            log("Update-Prüfung verschoben: getaktete Verbindung");
+            return;
+        }
+        self.settings.update_checked = update::now_unix();
+        self.save();
+        update::check_in_background(self.ctrl, self.update.clone(), self.settings.update_previews);
+    }
+
     fn install_update(&mut self) {
+        if self.downloading {
+            return;
+        }
         let Some(info) = self.update.lock().ok().and_then(|u| u.clone()) else { return };
         let text = format!(
             "{} {} → {}\n\n{}",
@@ -1913,13 +1946,32 @@ impl App {
         if !yes {
             return;
         }
-        match update::download_and_start(&info) {
+        // Downloading takes a moment: on a helper thread, so the wallpaper keeps moving.
+        self.downloading = true;
+        self.update_tray();
+        log(&format!("Update auf {}: wird geladen", info.version));
+        let (slot, hwnd) = (self.download.clone(), self.ctrl);
+        update::download_in_background(info, move |result| {
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(result);
+            }
+            unsafe { PostMessageW(hwnd, WM_UPDATE_READY, 0, 0) };
+        });
+    }
+
+    /// The download is done: start the checked file (it installs itself and starts the
+    /// wallpaper again) and make way, or say what went wrong.
+    fn update_downloaded(&mut self) {
+        let Some(result) = self.download.lock().ok().and_then(|mut d| d.take()) else { return };
+        self.downloading = false;
+        match result.and_then(|file| update::start_installer(&file)) {
             Ok(()) => {
-                log(&format!("Update auf {} gestartet", info.version));
+                log("Update geladen und geprüft, Installation gestartet");
                 self.quit = true;
             }
             Err(e) => {
                 log(&format!("Update fehlgeschlagen: {e}"));
+                self.update_tray();
                 message_box(&format!("{}\n{e}", tr("Das Update ging nicht:", "The update failed:")), true);
             }
         }
@@ -2206,9 +2258,16 @@ impl App {
                 Event::UpdateFound => {
                     if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
                         log(&format!("Neue Version verfügbar: {}", u.version));
-                        self.notify(tr("Neue Version der Windmühle", "New version of the wallpaper"), &format!("{} {} – {}", tr("Version", "Version"), u.version, tr("Installieren über das Menü im Infobereich.", "Install it from the tray menu.")));
+                        self.update_tray();
+                        // Once per version: after that the tray menu keeps offering it quietly.
+                        if update::should_notify(&self.settings.update_notified, &u.version) {
+                            self.settings.update_notified = u.version.clone();
+                            self.save();
+                            self.notify(tr("Neue Version der Windmühle", "New version of the wallpaper"), &format!("{} {} – {}", tr("Version", "Version"), u.version, tr("Installieren über das Menü im Infobereich.", "Install it from the tray menu.")));
+                        }
                     }
                 }
+                Event::UpdateReady => self.update_downloaded(),
             }
             if self.quit {
                 return;
@@ -2220,6 +2279,15 @@ impl App {
     /// sound conditions, playlist and schedule.
     fn maintain(&mut self) {
         let now = Instant::now();
+        // A wallpaper that runs for days looks for a new version twice a day (not while one is
+        // already known or being downloaded).
+        if now >= self.next_update_look {
+            self.next_update_look = now + Duration::from_secs(600);
+            let known = self.update.lock().is_ok_and(|u| u.is_some());
+            if !known && !self.downloading && self.tray_added && update::recheck_due(&self.settings) {
+                self.look_for_update();
+            }
+        }
         if self.screens.iter().all(|s| s.swap.is_none() && !s.native) || self.screens.is_empty() {
             if let Some(at) = self.reattach_at {
                 if now >= at && !self.gpu_lost {

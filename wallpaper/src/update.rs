@@ -19,7 +19,7 @@ const ASSET: &str = "Windmuehle.exe";
 /// Minimum time between two checks, so quick restarts or a crash loop do not hammer the API.
 const MIN_CHECK_INTERVAL_SECS: u64 = 10 * 60;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UpdateInfo {
     pub version: String,
     pub url: String,
@@ -30,26 +30,91 @@ pub fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Whether a check is due: switched on, and the last one at least [`MIN_CHECK_INTERVAL_SECS`] ago.
+/// While the wallpaper keeps running (for days, on a PC that is never switched off), it looks
+/// again after this long.
+pub const RECHECK_SECS: u64 = 12 * 3600;
+
+/// Whether a check is due at start: switched on, and the last one at least
+/// [`MIN_CHECK_INTERVAL_SECS`] ago.
 pub fn due(settings: &Settings) -> bool {
     due_at(settings.update_check, settings.update_checked, now_unix())
 }
 
+/// Whether a running wallpaper should look again: switched on, the last check at least
+/// [`RECHECK_SECS`] ago.
+pub fn recheck_due(settings: &Settings) -> bool {
+    due_after(settings.update_check, settings.update_checked, now_unix(), RECHECK_SECS)
+}
+
 /// The decision behind [`due`], with the time passed in (unix seconds).
 fn due_at(enabled: bool, last: u64, now: u64) -> bool {
-    enabled && now.saturating_sub(last) >= MIN_CHECK_INTERVAL_SECS
+    due_after(enabled, last, now, MIN_CHECK_INTERVAL_SECS)
+}
+
+fn due_after(enabled: bool, last: u64, now: u64, interval: u64) -> bool {
+    enabled && now.saturating_sub(last) >= interval
+}
+
+/// Whether the notice for `version` still has to be shown (it is shown once per version, not
+/// at every start).
+pub fn should_notify(notified: &str, version: &str) -> bool {
+    !notified.eq_ignore_ascii_case(version)
+}
+
+/// Whether Windows says the current connection is metered (mobile hotspot, data plan, over its
+/// limit or roaming). Automatic checks wait for a free connection then; a check or a download
+/// the user asks for still goes ahead. Windows versions without the API count as not metered.
+pub fn metered() -> bool {
+    /// NL_NETWORK_CONNECTIVITY_HINT.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Hint {
+        level: i32,
+        cost: i32,
+        approaching_limit: u8,
+        over_limit: u8,
+        roaming: u8,
+    }
+    unsafe {
+        let dll = LoadLibraryW(wide("iphlpapi.dll").as_ptr());
+        if dll == 0 {
+            return false;
+        }
+        let proc = GetProcAddress(dll, b"GetNetworkConnectivityHint\0".as_ptr());
+        if proc.is_null() {
+            return false;
+        }
+        let get: unsafe extern "system" fn(*mut Hint) -> u32 = std::mem::transmute(proc);
+        let mut hint = Hint::default();
+        get(&mut hint) == 0 && metered_hint(hint.cost, hint.over_limit != 0, hint.roaming != 0)
+    }
+}
+
+/// NetworkConnectivityCostHint: 0 unknown, 1 unrestricted, 2 fixed, 3 variable.
+fn metered_hint(cost: i32, over_limit: bool, roaming: bool) -> bool {
+    matches!(cost, 2 | 3) || over_limit || roaming
+}
+
+/// What a check found: a newer version, none, or why it failed.
+pub type Checked = Result<Option<UpdateInfo>, String>;
+
+/// Ask GitHub on a helper thread and hand the answer to `done` (on that thread).
+pub fn spawn_check(previews: bool, done: impl FnOnce(Checked) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("update".into()).spawn(move || done(check(previews)));
 }
 
 /// Ask GitHub on a helper thread; a newer version lands in `slot` and `hwnd` gets
-/// [`crate::app::WM_UPDATE_FOUND`].
+/// [`crate::app::WM_UPDATE_FOUND`]. The outcome goes to the log either way.
 pub fn check_in_background(hwnd: HWND, slot: Arc<Mutex<Option<UpdateInfo>>>, previews: bool) {
-    let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-        if let Ok(Some(info)) = check(previews) {
+    spawn_check(previews, move |result| match result {
+        Ok(Some(info)) => {
             if let Ok(mut s) = slot.lock() {
                 *s = Some(info);
             }
             unsafe { PostMessageW(hwnd, crate::app::WM_UPDATE_FOUND, 0, 0) };
         }
+        Ok(None) => crate::app::log(&format!("Update-Prüfung: {} ist aktuell", install::VERSION)),
+        Err(e) => crate::app::log(&format!("Update-Prüfung fehlgeschlagen: {e}")),
     });
 }
 
@@ -215,8 +280,9 @@ fn find_sha256(notes: &str) -> Option<String> {
         .map(|w| w.to_ascii_lowercase())
 }
 
-/// Download the new exe, check it, start it with `--aktualisieren` (it then replaces us).
-pub fn download_and_start(info: &UpdateInfo) -> Result<(), String> {
+/// Download the new exe and check it against the SHA-256 in the release notes; the checked
+/// file is saved in the temp folder. Nothing is saved when anything does not match.
+pub fn download(info: &UpdateInfo) -> Result<PathBuf, String> {
     let expected = info.sha256.clone().ok_or(tr("die Release-Notizen nennen keine Prüfsumme", "the release notes give no checksum"))?;
     let (host, path) = split_url(&info.url).ok_or(tr("ungültige Adresse", "invalid address"))?;
     let data = http_get(&host, &path)?;
@@ -224,10 +290,28 @@ pub fn download_and_start(info: &UpdateInfo) -> Result<(), String> {
     if got != expected {
         return Err(format!("{} ({got})", tr("Prüfsumme stimmt nicht", "checksum does not match")));
     }
-    let file: PathBuf = std::env::temp_dir().join(format!("Windmuehle-{}.exe", info.version));
-    std::fs::write(&file, &data).map_err(|e| e.to_string())?;
-    std::process::Command::new(&file).arg("--aktualisieren").spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    let file: PathBuf = std::env::temp_dir().join(format!("Windmuehle-{}.exe", file_safe(&info.version)));
+    std::fs::write(&file, &data).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file)
+}
+
+/// [`download`] on a helper thread; `done` gets the checked file or the error (on that thread).
+pub fn download_in_background(info: UpdateInfo, done: impl FnOnce(Result<PathBuf, String>) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("update-download".into()).spawn(move || done(download(&info)));
+}
+
+/// Start the downloaded exe with `--aktualisieren`: it stops the wallpaper and the cat, installs
+/// itself over the old version and starts the wallpaper again.
+pub fn start_installer(file: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new(file).arg("--aktualisieren").spawn().map(|_| ()).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The version as part of a file name: only letters, digits, dots and dashes (it comes from the
+/// release's tag, so it must not be able to name another folder).
+fn file_safe(version: &str) -> String {
+    let s: String = version.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')).collect();
+    let s = s.trim_matches('.').to_string();
+    if s.is_empty() { "neu".into() } else { s }
 }
 
 /// Run by the downloaded exe: wait for the old wallpaper to end, install over it, start.
@@ -387,11 +471,55 @@ mod tests {
     /// Downloads the latest exe (redirect to GitHub's file host) and checks its SHA-256.
     #[test]
     #[ignore]
+    fn live_newest_release_with_previews() {
+        let stable = latest(false).expect("GitHub");
+        let any = latest(true).expect("GitHub");
+        assert!(!newer(&stable.version, &any.version), "{} vs {}", stable.version, any.version);
+        assert!(any.url.ends_with("/Windmuehle.exe"), "{}", any.url);
+        assert!(any.sha256.is_some(), "the newest release names its checksum");
+    }
+
+    #[test]
+    #[ignore]
     fn live_download_matches_checksum() {
         let info = latest(false).expect("GitHub");
         let (host, path) = split_url(&info.url).unwrap();
         let data = http_get(&host, &path).expect("download");
         assert_eq!(Some(hex(&sha256(&data))), info.sha256);
+    }
+
+    #[test]
+    fn a_running_wallpaper_looks_again_twice_a_day() {
+        let now = 1_800_000_000;
+        assert!(!due_after(true, now - RECHECK_SECS + 1, now, RECHECK_SECS));
+        assert!(due_after(true, now - RECHECK_SECS, now, RECHECK_SECS));
+        assert!(!due_after(false, 0, now, RECHECK_SECS), "switched off: never");
+    }
+
+    #[test]
+    fn the_notice_comes_once_per_version() {
+        assert!(should_notify("", "1.3.0"));
+        assert!(!should_notify("1.3.0", "1.3.0"));
+        assert!(should_notify("1.3.0", "1.3.1"));
+    }
+
+    #[test]
+    fn metered_connections_are_recognised() {
+        assert!(!metered_hint(0, false, false), "unknown");
+        assert!(!metered_hint(1, false, false), "unrestricted");
+        assert!(metered_hint(2, false, false), "fixed data plan");
+        assert!(metered_hint(3, false, false), "variable (pay per use)");
+        assert!(metered_hint(1, true, false), "over the limit");
+        assert!(metered_hint(1, false, true), "roaming");
+    }
+
+    #[test]
+    fn the_temp_file_name_cannot_leave_the_temp_folder() {
+        assert_eq!(file_safe("1.3.0-preview.1"), "1.3.0-preview.1");
+        assert_eq!(file_safe("../../evil"), "evil");
+        assert_eq!(file_safe(r"1.2\..\x"), "1.2..x");
+        assert_eq!(file_safe(r"C:\Windows\x"), "CWindowsx");
+        assert_eq!(file_safe(""), "neu");
     }
 
     #[test]
