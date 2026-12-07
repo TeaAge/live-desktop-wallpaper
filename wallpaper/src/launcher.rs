@@ -990,7 +990,7 @@ impl Launcher {
         // The added folders: one row each, with "Add" and "Remove" under the list.
         let y = PAGE_Y + 7 * ROW_H;
         let label = self.control("STATIC", tr("Eigene Ordner", "Own folders"), SS_LEFT, PAGE_X, y + 4, TAB_W - 28, 20, 0);
-        self.c.folders = self.control_ex(WS_EX_CLIENTEDGE, "LISTBOX", "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, PAGE_X, y + 24, TAB_W - 28, 92, ID_FOLDERS);
+        self.c.folders = self.control_ex(WS_EX_CLIENTEDGE, "LISTBOX", "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, PAGE_X, y + 24, TAB_W - 28, 66, ID_FOLDERS);
         let add = self.control("BUTTON", tr("Ordner hinzufügen …", "Add folder …"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y + 96, 170, 28, ID_ADD_FOLDER);
         self.c.remove_folder = self.control("BUTTON", tr("Ordner entfernen", "Remove folder"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X + 180, y + 96, 140, 28, ID_REMOVE_FOLDER);
         self.pages[2].extend([label, self.c.folders, add, self.c.remove_folder]);
