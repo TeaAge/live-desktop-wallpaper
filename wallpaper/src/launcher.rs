@@ -291,7 +291,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let hdr = &*(lp as *const NMHDR);
             if hdr.idFrom == ID_LIST as usize {
                 match hdr.code {
-                    NM_CUSTOMDRAW => return draw_list_item(&*(lp as *const NMCUSTOMDRAW)),
+                    NM_CUSTOMDRAW => return draw_list_item(&*(lp as *const NMLVCUSTOMDRAW)),
                     // The list would toggle a tick on its own on a click on the box and on any
                     // double-click. A click anywhere on a picture does it instead (Msg::Clicked),
                     // so only the space bar is left to the list.
@@ -541,9 +541,19 @@ struct Controls {
 
 /// The list draws its items itself; afterwards the picked one (or, for a playlist, every ticked
 /// one) gets a frame in the system's highlight colour, plain to see wherever the focus is.
-unsafe fn draw_list_item(cd: &NMCUSTOMDRAW) -> LRESULT {
+unsafe fn draw_list_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
+    let cd = &cd.nmcd;
     match cd.dwDrawStage {
         CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        // A group header (not a picture): only its text must stay readable on the dark list.
+        CDDS_ITEMPREPAINT if (*(cd as *const NMCUSTOMDRAW as *const NMLVCUSTOMDRAW)).dwItemType == LVCDI_GROUP => {
+            if crate::theme::dark(false) {
+                SetTextColor(cd.hdc, crate::theme::TEXT);
+                CDRF_NEWFONT
+            } else {
+                0
+            }
+        }
         CDDS_ITEMPREPAINT => CDRF_NOTIFYPOSTPAINT,
         CDDS_ITEMPOSTPAINT => {
             let state = SendMessageW(cd.hdr.hwndFrom, LVM_GETITEMSTATE, cd.dwItemSpec, (LVIS_SELECTED | LVIS_STATEIMAGEMASK) as LPARAM) as u32;
@@ -582,6 +592,12 @@ struct Launcher {
     search: HWND,
     filter: HWND,
     list: HWND,
+    /// Folded-in groups (keys of `library::group_of`), as last read from the list.
+    collapsed: Vec<String>,
+    /// The groups now in the list: key and id.
+    groups: Vec<(String, i32)>,
+    /// A search text is entered: the groups were opened for it, their state is not the user's.
+    group_search: bool,
     images: isize,
     thumbs: thumbs::Shared,
     monitors: usize,
@@ -745,6 +761,9 @@ impl Launcher {
             search: 0,
             filter: 0,
             list: 0,
+            collapsed: Vec::new(),
+            groups: Vec::new(),
+            group_search: false,
             images: 0,
             thumbs: Arc::new(Mutex::new(Vec::new())),
             monitors: detected_monitors.len().max(1),
@@ -1147,22 +1166,57 @@ impl Launcher {
         let pics = self.thumbs.lock().map(|v| v.clone()).unwrap_or_default();
         let query = text(self.search).to_lowercase();
         let kind = SendMessageW(self.filter, CB_GETCURSEL, 0, 0).max(0) as usize;
-        self.visible = self.entries.iter().enumerate().filter(|(_, e)| matches_filter(e, &query, kind, &self.favorites)).map(|(i, _)| i).collect();
-        let mut visible = self.visible.iter().copied().enumerate().peekable();
-        for (i, e) in self.entries.iter().enumerate() {
+        for i in 0..self.entries.len() {
             let pic = pics.get(i).and_then(|p| p.as_ref()).unwrap_or(&blank);
             let bmp = CreateBitmap(thumbs::W as i32, thumbs::H as i32, 1, 32, pic.as_ptr() as *const std::ffi::c_void);
             ImageList_Add(self.images, bmp, 0);
             DeleteObject(bmp);
-            if visible.peek().map(|(_, index)| *index) != Some(i) { continue; }
-            let row = visible.next().unwrap().0;
+        }
+        // The folded-in groups as the user left them, before the groups are made anew.
+        self.collapsed = self.collapsed_now();
+        self.group_search = !query.is_empty();
+        // The shown entries, grouped: the list's item numbers are the order they are inserted in
+        // (and Msg::ListChanged / Clicked give item numbers), so `visible` is the group order and
+        // item n is always `entries[visible[n]]`, however the list draws the groups.
+        let shown: Vec<usize> = self.entries.iter().enumerate().filter(|(_, e)| matches_filter(e, &query, kind, &self.favorites)).map(|(i, _)| i).collect();
+        let folders = if self.c.folders != 0 { list_texts(self.c.folders) } else { self.settings.folders.clone() };
+        let mut grouped: Vec<(library::Group, usize)> = shown.iter().map(|&i| (library::group_of(&self.entries[i], &folders), i)).collect();
+        grouped.sort_by_key(|(g, i)| (g.rank, *i));
+        self.visible = grouped.iter().map(|(_, i)| *i).collect();
+        SendMessageW(self.list, LVM_REMOVEALLGROUPS, 0, 0);
+        SendMessageW(self.list, LVM_ENABLEGROUPVIEW, 1, 0);
+        self.groups.clear();
+        let mut group_ids = Vec::with_capacity(grouped.len());
+        for (g, _) in &grouped {
+            if self.groups.last().map(|(k, _)| k) != Some(&g.key) {
+                let count = grouped.iter().filter(|(o, _)| o.key == g.key).count();
+                let id = self.groups.len() as i32;
+                let mut header = wide(&format!("{} ({count})", g.name));
+                let mut subtitle = wide(&g.subtitle);
+                // A search shows the groups with hits open.
+                let folded = !self.group_search && self.collapsed.iter().any(|k| k == &g.key);
+                let mut group: LVGROUP = std::mem::zeroed();
+                group.cbSize = std::mem::size_of::<LVGROUP>() as u32;
+                group.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE | if g.subtitle.is_empty() { 0 } else { LVGF_SUBTITLE };
+                group.pszHeader = header.as_mut_ptr();
+                group.pszSubtitle = subtitle.as_mut_ptr();
+                group.iGroupId = id;
+                group.stateMask = LVGS_COLLAPSIBLE | LVGS_COLLAPSED;
+                group.state = LVGS_COLLAPSIBLE | if folded { LVGS_COLLAPSED } else { 0 };
+                SendMessageW(self.list, LVM_INSERTGROUP, -1isize as usize, &group as *const LVGROUP as LPARAM);
+                self.groups.push((g.key.clone(), id));
+            }
+            group_ids.push(self.groups.len() as i32 - 1);
+        }
+        for (row, &i) in self.visible.iter().enumerate() {
+            let e = &self.entries[i];
             let label = match e.kind {
                 Kind::Simulation => e.title.clone(),
                 k => format!("{} ({})", e.title, k.label()),
             };
             let mut text = wide(&label);
             let item = LVITEMW {
-                mask: LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM,
+                mask: LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM | LVIF_GROUPID,
                 iItem: row as i32,
                 iSubItem: 0,
                 state: 0,
@@ -1172,7 +1226,7 @@ impl Launcher {
                 iImage: i as i32,
                 lParam: i as isize,
                 iIndent: 0,
-                iGroupId: 0,
+                iGroupId: group_ids[row],
                 cColumns: 0,
                 puColumns: std::ptr::null_mut(),
                 piColFmt: std::ptr::null_mut(),
@@ -1186,6 +1240,26 @@ impl Launcher {
         }
         FILLING.set(false);
         self.select_current();
+    }
+
+    /// The folded-in groups: what was known, brought up to date from the groups in the list.
+    /// While a search has them open, the list says nothing about what the user chose.
+    unsafe fn collapsed_now(&self) -> Vec<String> {
+        let mut now = self.collapsed.clone();
+        if self.group_search {
+            return now;
+        }
+        for (key, id) in &self.groups {
+            let folded = SendMessageW(self.list, LVM_GETGROUPSTATE, *id as usize, LVGS_COLLAPSED as LPARAM) as u32 & LVGS_COLLAPSED != 0;
+            match (now.iter().position(|k| k == key), folded) {
+                (None, true) => now.push(key.clone()),
+                (Some(p), false) => {
+                    now.remove(p);
+                }
+                _ => {}
+            }
+        }
+        now
     }
 
     fn playlist_selection(&self) -> Option<&str> {
@@ -1404,6 +1478,8 @@ impl Launcher {
         }
         self.playlist = s.playlist.clone();
         self.favorites = s.favorites.clone();
+        self.collapsed = s.collapsed.clone();
+        self.groups.clear(); // the old groups must not overwrite what was just loaded
         // A "playlist" of one never changes: that is one wallpaper.
         self.playlist_mode = s.playlist.len() > 1 && s.playlist_minutes > 0;
         let set_sel = |h: HWND, i: usize| SendMessageW(h, CB_SETCURSEL, i, 0);
@@ -1469,6 +1545,7 @@ impl Launcher {
         // The playlist is kept when "one wallpaper" is chosen, it only stops changing.
         s.playlist = self.playlist.clone();
         s.favorites = self.favorites.clone();
+        s.collapsed = self.collapsed_now();
         let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
         if self.playlist_mode && !s.playlist.is_empty() {
             s.playlist_minutes = PLAYLIST_MINUTES[sel(self.c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
@@ -1867,7 +1944,7 @@ impl Launcher {
                 );
                 if message_box(self.hwnd, ask, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
                     let cur = self.read();
-                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, ..Settings::default() };
+                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, collapsed: cur.collapsed, ..Settings::default() };
                     SUPPRESS_COMMANDS.set(true);
                     self.show(&d, true);
                     SUPPRESS_COMMANDS.set(false);
@@ -1884,6 +1961,14 @@ impl Launcher {
             Msg::Command(ID_CLOSE) => {
                 if RUNNING.load(Ordering::Relaxed) && !self.outdated {
                     self.apply_live();
+                }
+                // Folding groups in or out is no change to apply, but it is remembered.
+                let folded = self.collapsed_now();
+                let path = settings::path();
+                if folded != self.settings.collapsed && !self.outdated && path.exists() {
+                    let mut s = Settings::load(&path);
+                    s.collapsed = folded;
+                    let _ = s.save(&path);
                 }
                 DestroyWindow(self.hwnd);
             }
