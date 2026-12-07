@@ -258,11 +258,19 @@ What makes it efficient:
 
 ### Updates
 
-The check for a new version is on by default: every start of the program asks GitHub for the
-latest release (at most once every ten minutes). It only requests `api.github.com` with a generic user agent and sends no
-identifiers. You can switch it off in the System tab. If an update is available, the tray icon
-shows a notice. „Update installieren“ (Install update) downloads the executable, checks its SHA-256 against the
-release notes, and replaces the installed version. Settings are preserved.
+The check for a new version is on by default. It asks GitHub for the latest release when the
+program starts (at most once every ten minutes), again every 12 hours while the wallpaper keeps
+running, and when the settings window opens. It only requests `api.github.com` with a generic
+user agent and sends no identifiers. On a metered connection (a mobile hotspot or data plan, as
+Windows reports it) the automatic check waits for a free connection. You can switch it off in
+the System tab; then nothing is contacted unless you ask.
+
+When a new version exists, the tray icon says so once and its menu offers „Update installieren“
+(Install update). The System tab has „Jetzt nach Updates sehen“ (Look for updates now) with a
+status line; once a version is found, the same button installs it. Installing downloads the
+executable in the background, checks its SHA-256 against the release notes, stops the wallpaper
+and the cat, replaces the installed version and starts the wallpaper again. Settings are
+preserved, and nothing is installed when the checksum does not match.
 
 Preview versions: the System tab option „Auch Vorschauversionen anbieten“ (Also offer preview
 versions, off by default) also offers prereleases such as `1.2.1-preview.2`. Without it, only
