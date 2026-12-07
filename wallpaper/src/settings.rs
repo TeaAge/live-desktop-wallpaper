@@ -111,6 +111,10 @@ pub struct Settings {
     pub update_check: bool,
     /// Unix seconds of the last check.
     pub update_checked: u64,
+    /// Also offer preview (prerelease) versions, not only the latest stable release.
+    pub update_previews: bool,
+    /// The one-time hint that automatic update checks are off was shown.
+    pub update_hint_shown: bool,
     /// Simulations react to the mouse.
     pub mouse: bool,
     /// For the sky: degrees, None = estimated from the time zone.
@@ -162,6 +166,8 @@ impl Default for Settings {
             design: 0,
             update_check: true,
             update_checked: 0,
+            update_previews: false,
+            update_hint_shown: false,
             mouse: true,
             latitude: None,
             longitude: None,
@@ -296,6 +302,8 @@ impl Settings {
             "design" => self.design = match v.to_ascii_lowercase().as_str() { "hell" => 1, "dunkel" => 2, _ => 0 },
             "updates" => self.update_check = flag(v),
             "updates_geprueft" => self.update_checked = v.parse().unwrap_or(0),
+            "updates_vorschau" => self.update_previews = flag(v),
+            "updates_hinweis" => self.update_hint_shown = flag(v),
             "maus" => self.mouse = flag(v),
             "breitengrad" => self.latitude = v.replace(',', ".").parse().ok(),
             "laengengrad" => self.longitude = v.replace(',', ".").parse().ok(),
@@ -442,6 +450,10 @@ impl Settings {
         let _ = writeln!(t, "# Einmal am Tag auf GitHub nach einer neuen Version sehen");
         let _ = writeln!(t, "updates = {}", yes(self.update_check));
         let _ = writeln!(t, "updates_geprueft = {}", self.update_checked);
+        let _ = writeln!(t, "# Auch Vorschauversionen (z. B. 1.2.0-preview.7) anbieten");
+        let _ = writeln!(t, "updates_vorschau = {}", yes(self.update_previews));
+        let _ = writeln!(t, "# Hinweis, dass die Update-Suche aus ist, schon einmal gezeigt");
+        let _ = writeln!(t, "updates_hinweis = {}", yes(self.update_hint_shown));
         let _ = writeln!(t, "# Simulationen reagieren auf die Maus");
         let _ = writeln!(t, "maus = {}", yes(self.mouse));
         let _ = writeln!(t, "# Ort für den Himmel (leer = aus der Zeitzone geschätzt)");
@@ -520,6 +532,8 @@ mod tests {
             design: 2,
             update_check: true,
             update_checked: 1_700_000_000,
+            update_previews: true,
+            update_hint_shown: true,
             mouse: false,
             latitude: Some(52.5),
             longitude: Some(13.4),

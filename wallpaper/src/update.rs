@@ -13,6 +13,8 @@ use crate::win32::*;
 
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/TeaAge/windmill/releases/latest";
+/// With the preview option: the newest releases, prereleases included (picked by version).
+const API_LIST_PATH: &str = "/repos/TeaAge/windmill/releases?per_page=10";
 const ASSET: &str = "Windmuehle.exe";
 /// Minimum time between two checks, so quick restarts or a crash loop do not hammer the API.
 const MIN_CHECK_INTERVAL_SECS: u64 = 10 * 60;
@@ -40,9 +42,9 @@ fn due_at(enabled: bool, last: u64, now: u64) -> bool {
 
 /// Ask GitHub on a helper thread; a newer version lands in `slot` and `hwnd` gets
 /// [`crate::app::WM_UPDATE_FOUND`].
-pub fn check_in_background(hwnd: HWND, slot: Arc<Mutex<Option<UpdateInfo>>>) {
+pub fn check_in_background(hwnd: HWND, slot: Arc<Mutex<Option<UpdateInfo>>>, previews: bool) {
     let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
-        if let Ok(Some(info)) = check() {
+        if let Ok(Some(info)) = check(previews) {
             if let Ok(mut s) = slot.lock() {
                 *s = Some(info);
             }
@@ -51,16 +53,18 @@ pub fn check_in_background(hwnd: HWND, slot: Arc<Mutex<Option<UpdateInfo>>>) {
     });
 }
 
-/// The latest release if it is newer than this version.
-pub fn check() -> Result<Option<UpdateInfo>, String> {
-    let info = latest()?;
+/// The latest release if it is newer than this version (with `previews`: the newest one,
+/// prereleases included).
+pub fn check(previews: bool) -> Result<Option<UpdateInfo>, String> {
+    let info = latest(previews)?;
     Ok(newer(&info.version, install::VERSION).then_some(info))
 }
 
-/// The latest release on GitHub.
-fn latest() -> Result<UpdateInfo, String> {
-    let body = http_get(API_HOST, API_PATH)?;
-    let text = String::from_utf8_lossy(&body);
+/// The latest release on GitHub, or with `previews` the newest of the recent releases.
+fn latest(previews: bool) -> Result<UpdateInfo, String> {
+    let body = if previews { http_get(API_HOST, API_LIST_PATH)? } else { http_get(API_HOST, API_PATH)? };
+    let all = String::from_utf8_lossy(&body);
+    let text: &str = if previews { pick_newest(&all).ok_or(tr("kein Release gefunden", "no release found"))? } else { &all };
     let tag = json_top_string(&text, "tag_name").ok_or(tr("keine Version in der Antwort", "no version in the reply"))?;
     let version = tag.trim_start_matches(['v', 'V']).to_string();
     // The asset's download URL (inside the "assets" array).
@@ -74,6 +78,82 @@ fn latest() -> Result<UpdateInfo, String> {
         .ok_or(tr("keine Windmuehle.exe im Release", "no Windmuehle.exe in the release"))?;
     let notes = json_top_string(&text, "body").unwrap_or_default();
     Ok(UpdateInfo { version, url, sha256: find_sha256(&notes) })
+}
+
+/// From a releases list (a JSON array), the release object with the highest version, drafts
+/// skipped. Prereleases count, so `1.2.1-preview.1` beats `1.2.0`.
+fn pick_newest(list: &str) -> Option<&str> {
+    json_array_objects(list)
+        .into_iter()
+        .filter(|o| json_top_bool(o, "draft") != Some(true))
+        .filter_map(|o| json_top_string(o, "tag_name").map(|tag| (o, tag)))
+        .max_by(|(_, a), (_, b)| version_cmp(a, b))
+        .map(|(o, _)| o)
+}
+
+/// The objects of the top-level JSON array in `text`, as slices of it.
+fn json_array_objects(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let (mut out, mut depth, mut start, mut i) = (Vec::new(), 0i32, 0usize, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' => {
+                if depth == 1 {
+                    start = i;
+                }
+                depth += 1;
+            }
+            b'[' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 1 {
+                    out.push(&text[start..=i]);
+                }
+            }
+            b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The boolean value of `"key"` in the top-level object `obj` (`None` if absent or not a bool).
+fn json_top_bool(obj: &str, key: &str) -> Option<bool> {
+    let b = obj.as_bytes();
+    let (mut i, mut depth) = (0usize, 0i32);
+    while i < b.len() {
+        match b[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => {
+                let start = i + 1;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                if depth == 1 && obj.get(start..i) == Some(key) {
+                    let rest = obj.get(i + 1..)?.trim_start().strip_prefix(':')?.trim_start();
+                    return if rest.starts_with("true") {
+                        Some(true)
+                    } else if rest.starts_with("false") {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Whether version `a` is newer than `b`, compared the SemVer way: `1.10.0` > `1.9.3`, and
@@ -298,7 +378,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_latest_release() {
-        let info = latest().expect("GitHub");
+        let info = latest(false).expect("GitHub");
         assert!(info.url.ends_with("/Windmuehle.exe"), "{}", info.url);
         assert!(info.sha256.as_ref().is_some_and(|h| h.len() == 64), "{:?}", info.sha256);
         println!("{info:?}");
@@ -308,7 +388,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_download_matches_checksum() {
-        let info = latest().expect("GitHub");
+        let info = latest(false).expect("GitHub");
         let (host, path) = split_url(&info.url).unwrap();
         let data = http_get(&host, &path).expect("download");
         assert_eq!(Some(hex(&sha256(&data))), info.sha256);
@@ -357,6 +437,42 @@ mod tests {
         assert!(!newer("1.2.0+build5", "1.2.0"));
         assert!(newer("1.2.0-preview.2", "1.2.0-preview"));
         assert!(newer("1.2.0-rc.1", "1.2.0-preview.9"));
+    }
+
+    /// A release list as GitHub sends it (newest first), with a draft and a body that has braces.
+    const RELEASES: &str = r#"[
+      {"tag_name": "v1.2.2-preview.1", "draft": true, "prerelease": true, "body": "{ not a [release] }", "assets": []},
+      {"tag_name": "v1.2.1-preview.2", "draft": false, "prerelease": true, "body": "say \"}\" here", "assets": [{"browser_download_url": "https://github.com/TeaAge/windmill/releases/download/v1.2.1-preview.2/Windmuehle.exe"}]},
+      {"tag_name": "v1.2.1-preview.1", "draft": false, "prerelease": true, "assets": []},
+      {"tag_name": "v1.2.0", "draft": false, "prerelease": false, "assets": []}
+    ]"#;
+
+    #[test]
+    fn picks_newest_prerelease_and_skips_drafts() {
+        let picked = pick_newest(RELEASES).expect("a release");
+        assert_eq!(json_top_string(picked, "tag_name").as_deref(), Some("v1.2.1-preview.2"));
+        // The object is complete: its asset is still found by the parser.
+        assert!(picked.contains("Windmuehle.exe"));
+        assert_eq!(json_top_bool(picked, "draft"), Some(false));
+    }
+
+    #[test]
+    fn picks_stable_over_older_previews_and_nothing_from_drafts_only() {
+        let list = r#"[{"tag_name": "v1.2.0", "draft": false}, {"tag_name": "v1.2.0-preview.9", "draft": false}, {"tag_name": "v9.9.9", "draft": true}]"#;
+        let picked = pick_newest(list).expect("a release");
+        assert_eq!(json_top_string(picked, "tag_name").as_deref(), Some("v1.2.0"));
+        assert_eq!(pick_newest(r#"[{"tag_name": "v2.0.0", "draft": true}]"#), None);
+        assert_eq!(pick_newest("[]"), None);
+        assert_eq!(pick_newest("garbage"), None);
+    }
+
+    #[test]
+    fn splits_the_release_array_into_objects() {
+        let objects = json_array_objects(RELEASES);
+        assert_eq!(objects.len(), 4);
+        assert!(objects.iter().all(|o| o.starts_with('{') && o.ends_with('}')));
+        assert_eq!(json_top_string(objects[1], "tag_name").as_deref(), Some("v1.2.1-preview.2"));
+        assert_eq!(json_top_string(objects[1], "body").as_deref(), Some("say \"}\" here"));
     }
 
     #[test]
