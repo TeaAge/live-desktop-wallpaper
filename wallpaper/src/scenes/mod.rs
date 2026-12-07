@@ -2,6 +2,7 @@
 
 pub mod cathouse;
 pub mod glsl;
+pub mod parkour;
 pub mod picture;
 pub mod reaction;
 pub mod shader;

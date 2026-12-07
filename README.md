@@ -270,7 +270,7 @@ a draft release with a checksum. The winget manifests are in `packaging/winget`.
 | `DATEI` | Set and display this file (or folder) as the wallpaper |
 | `--hintergrund` | Start as wallpaper (used by startup) |
 | `--deinstallieren` | Uninstall Windmühle (after confirmation) |
-| `--szene X` | Display X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum`, or a file |
+| `--szene X` | Display X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum`, `katzenhaus`, `parkour`, or a file |
 | `--fenster` | Open in a regular window instead of as wallpaper (keys `1`–`9`, `←` `→`, Space, `N`, `R`, `Esc`, right-click = menu) |
 | `--beenden` | Quit the running wallpaper |
 | `--stil N` | Start with style N |

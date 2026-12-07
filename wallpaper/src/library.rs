@@ -33,6 +33,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("plasma", "Plasma", "Plasma"),
     ("spektrum", "Klangspektrum (reagiert auf Ton)", "Sound spectrum (reacts to audio)"),
     ("katzenhaus", "Katzenhaus (Pixel-Katzen)", "Cat house (pixel cats)"),
+    ("parkour", "Parkour-Läufer", "Parkour runner"),
 ];
 
 /// The built-in simulation a setting value names.
