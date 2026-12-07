@@ -5,6 +5,19 @@
 //! BGRA [`Image`]. Hosts own scheduling, window selection and pointer hit testing.
 
 use crate::raster::Image;
+use crate::world::Rect;
+
+/// A window the dragon sits on that moves or resizes by more than this many pixels on any edge
+/// between two observations startles it.
+pub const WINDOW_DISTURB_PX: f32 = 4.0;
+
+/// True when the perched window changed position or size by more than `threshold` on any edge.
+pub fn window_disturbed(before: Rect, now: Rect, threshold: f32) -> bool {
+    (before.l - now.l).abs() > threshold
+        || (before.t - now.t).abs() > threshold
+        || (before.r - now.r).abs() > threshold
+        || (before.b - now.b).abs() > threshold
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragonPhase { Away, Entering, Flying, Perched, Startled, Tumbling, Dazed, Leaving }
@@ -31,6 +44,8 @@ pub struct DragonInput {
     pub rapid_pointer: bool,
     pub hover: bool,
     pub clicked: bool,
+    /// The perched window was moved or resized: startle and flee, like a fast pointer.
+    pub disturbed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,7 +153,8 @@ impl Dragon {
                     else if (6.0..10.0).contains(&t) { DragonExpression::Doze }
                     else { DragonExpression::Rest };
                 if input.hover { self.hover_time += dt; } else { self.hover_time = (self.hover_time - dt * 2.0).max(0.0); }
-                if !input.perch_valid { self.state.phase = DragonPhase::Leaving; self.phase_time = 0.0; }
+                if input.disturbed { self.panic = true; self.state.phase = DragonPhase::Startled; self.phase_time = 0.0; }
+                else if !input.perch_valid { self.state.phase = DragonPhase::Leaving; self.phase_time = 0.0; }
                 else if input.rapid_pointer { self.panic = true; self.state.phase = DragonPhase::Startled; self.phase_time = 0.0; }
                 else if input.clicked || self.hover_time > 0.65 { self.panic = false; self.state.phase = DragonPhase::Leaving; self.phase_time = 0.0; }
                 else if self.visit_time > 50.0 + self.state.trust * 100.0 { self.state.phase = DragonPhase::Leaving; self.phase_time = 0.0; }
@@ -330,6 +346,32 @@ mod tests {
             }
         }
         assert!(found_crash && styles.into_iter().all(|seen|seen));
+    }
+
+    #[test] fn moving_or_resizing_the_perch_window_startles_then_flees() {
+        let before = Rect::new(300.0, 200.0, 900.0, 700.0);
+        let moved = Rect::new(340.0, 230.0, 940.0, 730.0);
+        let resized = Rect::new(300.0, 200.0, 900.0, 760.0);
+        assert!(window_disturbed(before, moved, WINDOW_DISTURB_PX));
+        assert!(window_disturbed(before, resized, WINDOW_DISTURB_PX));
+        let mut d=Dragon::new(4); d.begin_visit(DragonInput{perch:Some(PerchKind::Window),..Default::default()});
+        perch(&mut d);
+        // The window is now in the foreground and still resets, so the perch is invalid as well.
+        d.step(0.05,DragonInput{perch_valid:false,disturbed:true,..Default::default()});
+        assert_eq!(d.state.phase,DragonPhase::Startled);
+        for _ in 0..30 { if d.state.phase != DragonPhase::Startled { break; } d.step(0.05,DragonInput{perch_valid:false,..Default::default()}); }
+        assert_eq!(d.state.phase,DragonPhase::Leaving);
+        assert!(d.state.y < d.state.target_y-40.0);
+    }
+
+    #[test] fn tiny_window_jitter_does_not_startle_a_perched_dragon() {
+        let before = Rect::new(300.0, 200.0, 900.0, 700.0);
+        let jittered = Rect::new(301.0, 199.0, 901.0, 701.0);
+        assert!(!window_disturbed(before, jittered, WINDOW_DISTURB_PX));
+        let mut d=Dragon::new(4); d.begin_visit(DragonInput{perch:Some(PerchKind::Window),..Default::default()});
+        perch(&mut d);
+        for _ in 0..20 { d.step(0.05,DragonInput{perch_valid:true,disturbed:window_disturbed(before,jittered,WINDOW_DISTURB_PX),..Default::default()}); }
+        assert_eq!(d.state.phase,DragonPhase::Perched);
     }
 
     #[test] fn hover_has_a_grace_period_and_click_leaves_immediately() {

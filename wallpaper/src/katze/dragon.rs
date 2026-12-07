@@ -9,7 +9,7 @@ use super::desk::MONITOR_DEFAULTTONEAREST;
 use super::ffi::*;
 use super::sprite::Sprite;
 use crate::win32::{MonitorFromPoint, POINT, RECT};
-use windmill_cat::dragon::{Dragon, DragonInput, DragonPhase, PerchKind};
+use windmill_cat::dragon::{window_disturbed, Dragon, DragonInput, DragonPhase, PerchKind, WINDOW_DISTURB_PX};
 use windmill_cat::raster::Image;
 use windmill_cat::sim::Input;
 use windmill_cat::world::{Desk, Rect};
@@ -26,6 +26,8 @@ pub struct DragonHost {
     perch_id: Option<u64>,
     perch_kind: Option<PerchKind>,
     perch_point: (i32, i32),
+    /// Rect of the perch window at the previous observation (window perches only).
+    perch_rect: Option<Rect>,
     scale: usize,
     scale_monitor: Option<Rect>,
     last_perch_search: Instant,
@@ -40,7 +42,7 @@ impl DragonHost {
         }
         let sprite = Sprite::new(class, -3)?;
         sprite.exclude_from_capture(hide_from_capture);
-        Ok(Self { dragon, sprite, image: Image::default(), trust_path, last_save: Instant::now(), cursor: (0,0), perch_id: None, perch_kind: None, perch_point: (0,0), scale: 2, scale_monitor: None, last_perch_search: Instant::now()-Duration::from_secs(10) })
+        Ok(Self { dragon, sprite, image: Image::default(), trust_path, last_save: Instant::now(), cursor: (0,0), perch_id: None, perch_kind: None, perch_point: (0,0), perch_rect: None, scale: 2, scale_monitor: None, last_perch_search: Instant::now()-Duration::from_secs(10) })
     }
 
     pub fn set_frequency(&mut self, n: u8) { self.dragon.set_frequency(n); }
@@ -58,11 +60,13 @@ impl DragonHost {
             if let Some((kind, id, rect)) = choose_perch(desk, primary_only) {
                 self.perch_kind = Some(kind); self.perch_id = id;
                 self.perch_point = perch_point(rect, kind);
+                self.perch_rect = (kind == PerchKind::Window).then_some(rect);
             }
         }
         let perch = self.perch_kind.and_then(|kind| resolve_perch(desk, self.perch_id, kind));
         let valid = perch.is_some();
         if let Some((rect, kind)) = perch { self.perch_point = perch_point(rect, kind); }
+        let disturbed = self.observe_perch_window(desk);
         let phase = self.dragon.state.phase;
         let monitor = desk.monitors.iter().min_by(|a,b| {
             let dist = |r: &Rect| (self.perch_point.0 as f32-r.center().x).abs() + (self.perch_point.1 as f32-r.center().y).abs();
@@ -78,9 +82,9 @@ impl DragonHost {
         let rapid = (now_cursor.0-self.cursor.0).abs() + (now_cursor.1-self.cursor.1).abs() > 36;
         self.cursor = now_cursor;
         let calm = valid && calm_now && !input.fullscreen && !input.away;
-        self.dragon.step(dt, DragonInput { calm, perch_valid: valid, perch: self.perch_kind, pointer: Some(((pointer.x as i32-rect.left as i32).clamp(i16::MIN as i32,i16::MAX as i32) as i16,(pointer.y as i32-rect.top as i32).clamp(i16::MIN as i32,i16::MAX as i32) as i16)), rapid_pointer: over && rapid, hover: over, clicked: over && input.button });
+        self.dragon.step(dt, DragonInput { calm, perch_valid: valid, perch: self.perch_kind, pointer: Some(((pointer.x as i32-rect.left as i32).clamp(i16::MIN as i32,i16::MAX as i32) as i16,(pointer.y as i32-rect.top as i32).clamp(i16::MIN as i32,i16::MAX as i32) as i16)), rapid_pointer: over && rapid, hover: over, clicked: over && input.button, disturbed });
         if self.dragon.state.phase == DragonPhase::Away {
-            self.perch_kind=None; self.perch_id=None;
+            self.perch_kind=None; self.perch_id=None; self.perch_rect=None;
             self.sprite.hide();
         } else {
             let phase = self.dragon.state.phase;
@@ -90,6 +94,18 @@ impl DragonHost {
             self.sprite.set_clickable(false);
         }
         if self.last_save.elapsed() > Duration::from_secs(120) { self.save_trust(); }
+    }
+
+    /// Follows the perch window as it is now (even while it is in front, which makes the perch
+    /// invalid) and reports whether it was moved or resized since the last observation.
+    /// Taskbar perches are never disturbed.
+    fn observe_perch_window(&mut self, desk: &Desk) -> bool {
+        if self.perch_kind != Some(PerchKind::Window) { return false; }
+        let Some(now) = desk.windows.iter().find(|w| Some(w.id) == self.perch_id).map(|w| w.rect) else { return false };
+        let disturbed = self.perch_rect.is_some_and(|before| window_disturbed(before, now, WINDOW_DISTURB_PX));
+        self.perch_rect = Some(now);
+        self.perch_point = perch_point(now, PerchKind::Window);
+        disturbed
     }
 
     fn scale_for(&mut self, at: (i32,i32), monitor: Option<Rect>) -> usize {
