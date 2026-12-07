@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: TeaAge.Windmuehle
+PackageVersion: 1.2.0
+PackageLocale: en-US
+Publisher: TeaAge
+PublisherUrl: https://github.com/TeaAge
+PackageName: Windmühle
+PackageUrl: https://github.com/TeaAge/windmill
+License: See repository
+LicenseUrl: https://github.com/TeaAge/windmill
+ShortDescription: Frugal wallpaper engine for Windows with simulations, shaders, videos and pictures.
+Description: |-
+  Live wallpapers behind the desktop icons: the windmill from IMO 2011 and further simulations,
+  shaders (HLSL and Shadertoy GLSL), videos with an own GPU decoder for H.264 and HEVC, pictures
+  and GIFs, on several monitors, optionally with sound. Finds wallpapers from Wallpaper Alive,
+  Wallpaper Engine (videos) and Lively. The program is available in German and English.
+Tags:
+  - wallpaper
+  - live-wallpaper
+  - desktop
+  - simulation
+ReleaseNotesUrl: https://github.com/TeaAge/windmill/releases/tag/v1.2.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

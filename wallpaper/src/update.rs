@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::i18n::tr;
 use crate::install;
 use crate::library::json_top_string;
 use crate::settings::Settings;
@@ -60,7 +61,7 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
 fn latest() -> Result<UpdateInfo, String> {
     let body = http_get(API_HOST, API_PATH)?;
     let text = String::from_utf8_lossy(&body);
-    let tag = json_top_string(&text, "tag_name").ok_or("keine Version in der Antwort")?;
+    let tag = json_top_string(&text, "tag_name").ok_or(tr("keine Version in der Antwort", "no version in the reply"))?;
     let version = tag.trim_start_matches(['v', 'V']).to_string();
     // The asset's download URL (inside the "assets" array).
     let url = text
@@ -70,7 +71,7 @@ fn latest() -> Result<UpdateInfo, String> {
             Some(rest[..rest.find('"')?].to_string())
         })
         .find(|u| u.ends_with(ASSET))
-        .ok_or("keine Windmuehle.exe im Release")?;
+        .ok_or(tr("keine Windmuehle.exe im Release", "no Windmuehle.exe in the release"))?;
     let notes = json_top_string(&text, "body").unwrap_or_default();
     Ok(UpdateInfo { version, url, sha256: find_sha256(&notes) })
 }
@@ -136,12 +137,12 @@ fn find_sha256(notes: &str) -> Option<String> {
 
 /// Download the new exe, check it, start it with `--aktualisieren` (it then replaces us).
 pub fn download_and_start(info: &UpdateInfo) -> Result<(), String> {
-    let expected = info.sha256.clone().ok_or("die Release-Notizen nennen keine Prüfsumme")?;
-    let (host, path) = split_url(&info.url).ok_or("ungültige Adresse")?;
+    let expected = info.sha256.clone().ok_or(tr("die Release-Notizen nennen keine Prüfsumme", "the release notes give no checksum"))?;
+    let (host, path) = split_url(&info.url).ok_or(tr("ungültige Adresse", "invalid address"))?;
     let data = http_get(&host, &path)?;
     let got = hex(&sha256(&data));
     if got != expected {
-        return Err(format!("Prüfsumme stimmt nicht ({got})"));
+        return Err(format!("{} ({got})", tr("Prüfsumme stimmt nicht", "checksum does not match")));
     }
     let file: PathBuf = std::env::temp_dir().join(format!("Windmuehle-{}.exe", info.version));
     std::fs::write(&file, &data).map_err(|e| e.to_string())?;
@@ -157,7 +158,8 @@ pub fn finish_update() {
         Ok(exe) => {
             let _ = install::start_wallpaper(&exe);
         }
-        Err(e) => crate::app::message_box(&format!("Update: {e}"), true),
+        Err(e) => crate::app::message_box(&format!("{}
+{e}", tr("Das Update ging nicht:", "The update failed:")), true),
     }
 }
 
@@ -172,24 +174,24 @@ fn http_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
     unsafe {
         let session = WinHttpOpen(wide("Windmuehle-Updater").as_ptr(), 0, std::ptr::null(), std::ptr::null(), 0);
         if session == 0 {
-            return Err("WinHTTP nicht verfügbar".into());
+            return Err(tr("WinHTTP nicht verfügbar", "WinHTTP not available").into());
         }
         WinHttpSetTimeouts(session, 10_000, 10_000, 10_000, 30_000);
         let result = (|| {
             let connect = WinHttpConnect(session, wide(host).as_ptr(), 443, 0);
             if connect == 0 {
-                return Err(format!("keine Verbindung zu {host}"));
+                return Err(format!("{} {host}", tr("keine Verbindung zu", "no connection to")));
             }
             let any = wide("*/*");
             let accept = [any.as_ptr(), std::ptr::null()];
             let request = WinHttpOpenRequest(connect, wide("GET").as_ptr(), wide(path).as_ptr(), std::ptr::null(), std::ptr::null(), accept.as_ptr(), 0x0080_0000);
             let r = (|| {
                 if request == 0 {
-                    return Err("Anfrage fehlgeschlagen".to_string());
+                    return Err(tr("Anfrage fehlgeschlagen", "request failed").to_string());
                 }
                 let headers = wide("Accept: application/vnd.github+json\r\n");
                 if WinHttpSendRequest(request, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(request, std::ptr::null_mut()) == 0 {
-                    return Err(format!("{host} antwortet nicht"));
+                    return Err(format!("{host} {}", tr("antwortet nicht", "does not answer")));
                 }
                 let mut status = 0u32;
                 let mut len = 4u32;
@@ -208,11 +210,11 @@ fn http_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
                     body.resize(start + avail as usize, 0);
                     let mut read = 0u32;
                     if WinHttpReadData(request, body[start..].as_mut_ptr() as *mut std::ffi::c_void, avail, &mut read) == 0 {
-                        return Err("Lesen fehlgeschlagen".into());
+                        return Err(tr("Lesen fehlgeschlagen", "reading failed").into());
                     }
                     body.truncate(start + read as usize);
                     if body.len() > 64 << 20 {
-                        return Err("Antwort zu groß".into());
+                        return Err(tr("Antwort zu groß", "reply too large").into());
                     }
                 }
                 Ok(body)

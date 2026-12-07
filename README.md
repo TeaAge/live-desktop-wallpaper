@@ -106,6 +106,12 @@ Clicking „Starten“ copies the program to `%LOCALAPPDATA%\Programs\Windmuehle
 menu entry, configures Windmühle to start with Windows (optional), and launches it immediately.
 Dropping a file onto the executable immediately sets it as the wallpaper.
 
+On a fresh install the program first asks for the language (German or English, preselected from
+the Windows display language). The choice is saved in the settings and used for the settings
+window, the tray menu, the update and uninstall dialogs, the Start menu entry and the
+“Apps & Features” entry. Changing the language later in the settings window updates the Start
+menu entry and the “Apps & Features” entry too.
+
 ![Settings window](docs/launcher.png)
 
 The settings window shows a thumbnail of each wallpaper on the left, with search, type
@@ -140,6 +146,15 @@ Strg+Alt+M sound on/off. If a shortcut is already in use, it is noted in the log
 
 **Uninstall:** In Windows Settings, go to “Apps & Features” → “Windmühle” → “Uninstall”, or
 choose „Deinstallieren …“ in the settings window.
+
+**Installation (Deutsch):** Die `Windmuehle.exe` herunterladen und starten. Beim ersten Start
+fragt das Programm nach der Sprache (Deutsch oder English, vorbelegt nach der Windows-Anzeigesprache).
+„Starten“ kopiert das Programm nach `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen
+Startmenü-Eintrag an, richtet auf Wunsch den Autostart ein und startet die Windmühle sofort. Das
+geht ohne Administratorrechte. Die gewählte Sprache gilt auch für Update und Deinstallation sowie
+für den Startmenü- und den „Apps & Features“-Eintrag; in den Einstellungen lässt sie sich später
+ändern. Per winget: `winget install TeaAge.Windmuehle`. **Deinstallieren:** Windows-Einstellungen →
+„Apps & Features“ → „Windmühle“ → „Deinstallieren“, oder „Deinstallieren …“ im Einstellungsfenster.
 
 ### What it can display
 
