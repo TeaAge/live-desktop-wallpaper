@@ -885,6 +885,19 @@ pub const LVM_INSERTITEMW: u32 = 0x104D;
 pub const LVIF_TEXT: u32 = 0x1;
 pub const LVIF_IMAGE: u32 = 0x2;
 pub const LVIF_PARAM: u32 = 0x4;
+pub const LVIF_GROUPID: u32 = 0x100;
+pub const LVM_GETGROUPSTATE: u32 = 0x105C;
+pub const LVM_INSERTGROUP: u32 = 0x1091;
+pub const LVM_REMOVEALLGROUPS: u32 = 0x10A0;
+pub const LVM_ENABLEGROUPVIEW: u32 = 0x109D;
+pub const LVGF_HEADER: u32 = 0x1;
+pub const LVGF_STATE: u32 = 0x4;
+pub const LVGF_GROUPID: u32 = 0x10;
+pub const LVGF_SUBTITLE: u32 = 0x100;
+pub const LVGS_COLLAPSED: u32 = 0x1;
+pub const LVGS_COLLAPSIBLE: u32 = 0x8;
+pub const LVCDI_GROUP: u32 = 1;
+pub const CDRF_NEWFONT: isize = 0x2;
 pub const LVIS_SELECTED: u32 = 0x2;
 pub const LVIS_FOCUSED: u32 = 0x1;
 pub const LVIS_STATEIMAGEMASK: u32 = 0xF000;
@@ -930,6 +943,45 @@ pub struct LVITEMW {
     pub puColumns: *mut u32,
     pub piColFmt: *mut i32,
     pub iGroup: i32,
+}
+
+/// LVGROUP (Vista and later).
+#[repr(C)]
+pub struct LVGROUP {
+    pub cbSize: u32,
+    pub mask: u32,
+    pub pszHeader: *mut u16,
+    pub cchHeader: i32,
+    pub pszFooter: *mut u16,
+    pub cchFooter: i32,
+    pub iGroupId: i32,
+    pub stateMask: u32,
+    pub state: u32,
+    pub uAlign: u32,
+    pub pszSubtitle: *mut u16,
+    pub cchSubtitle: u32,
+    pub pszTask: *mut u16,
+    pub cchTask: u32,
+    pub pszDescriptionTop: *mut u16,
+    pub cchDescriptionTop: u32,
+    pub pszDescriptionBottom: *mut u16,
+    pub cchDescriptionBottom: u32,
+    pub iTitleImage: i32,
+    pub iExtendedImage: i32,
+    pub iFirstItem: i32,
+    pub cItems: u32,
+    pub pszSubsetTitle: *mut u16,
+    pub cchSubsetTitle: u32,
+}
+
+/// NMLVCUSTOMDRAW up to the item type.
+#[repr(C)]
+pub struct NMLVCUSTOMDRAW {
+    pub nmcd: NMCUSTOMDRAW,
+    pub clrText: u32,
+    pub clrTextBk: u32,
+    pub iSubItem: i32,
+    pub dwItemType: u32,
 }
 
 #[repr(C)]

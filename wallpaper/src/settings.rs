@@ -80,6 +80,8 @@ pub struct Settings {
     pub fade: f32,
     /// Extra folders whose media appear in the library.
     pub folders: Vec<String>,
+    /// Keys of the library groups that are folded in (`library::group_of`).
+    pub collapsed: Vec<String>,
     pub sound: bool,
     /// 0..100
     pub volume: u32,
@@ -144,6 +146,7 @@ impl Default for Settings {
             schedule: Vec::new(),
             fade: 1.0,
             folders: Vec::new(),
+            collapsed: Vec::new(),
             sound: false,
             volume: 60,
             instrument: 2,
@@ -265,6 +268,7 @@ impl Settings {
             }
             "ueberblenden" => self.fade = v.replace(',', ".").parse().unwrap_or(self.fade),
             "ordner" => self.folders = list(v),
+            "zugeklappt" => self.collapsed = list(v),
             "ton" => self.sound = flag(v),
             "lautstaerke" => self.volume = v.parse().unwrap_or(self.volume),
             "klang" => self.instrument = v.parse().unwrap_or(self.instrument),
@@ -410,6 +414,8 @@ impl Settings {
         let _ = writeln!(t, "ueberblenden = {}", self.fade);
         let _ = writeln!(t, "# Weitere Ordner mit Videos und Bildern (mit | getrennt)");
         let _ = writeln!(t, "ordner = {}", self.folders.join(" | "));
+        let _ = writeln!(t, "# Zugeklappte Gruppen der Bilderliste (mit | getrennt)");
+        let _ = writeln!(t, "zugeklappt = {}", self.collapsed.join(" | "));
         let _ = writeln!(t, "#");
         let _ = writeln!(t, "# Ton (Videos mit Tonspur, Töne der Windmühle)");
         let _ = writeln!(t, "ton = {}", yes(self.sound));
@@ -498,6 +504,7 @@ mod tests {
             schedule: vec![(7 * 60, "windmuehle".into()), (20 * 60 + 30, r"D:\nacht.mp4".into())],
             fade: 2.5,
             folders: vec![r"D:\Wallpaper".into()],
+            collapsed: vec!["shader".into(), r"ordner:d:\wallpaper".into()],
             sound: true,
             volume: 35,
             instrument: 1,

@@ -143,6 +143,46 @@ pub fn is_under(value: &str, folder: &str) -> bool {
     value == folder || value.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('\\'))
 }
 
+/// The library group an entry is listed in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// Stable, language independent; what the settings remember.
+    pub key: String,
+    pub name: String,
+    /// The full path for a folder's group, else empty.
+    pub subtitle: String,
+    /// Position of the group in the list.
+    pub rank: usize,
+}
+
+/// Rank of the group of files the user picked one by one: last.
+const SINGLE_FILES_RANK: usize = 10_000;
+
+/// The group of an entry: by its source; media of an added folder (and the folder's slide show)
+/// go to that folder's group, the deepest one if folders are nested; anything else is a single
+/// file.
+pub fn group_of(entry: &Entry, folders: &[String]) -> Group {
+    let fixed = |key: &str, name: &str, rank| Group { key: key.into(), name: name.into(), subtitle: String::new(), rank };
+    match entry.source {
+        "eingebaut" => fixed("eingebaut", tr("Eingebaute Animationen", "Built-in animations"), 0),
+        "Shader" => fixed("shader", tr("Shader", "Shaders"), 1),
+        "Wallpaper Engine" => fixed("wallpaper-engine", "Wallpaper Engine", 2),
+        "Wallpaper Alive" => fixed("wallpaper-alive", "Wallpaper Alive", 3),
+        "Lively" => fixed("lively", "Lively", 4),
+        "Ordner" => {
+            let best = folders.iter().enumerate().filter(|(_, f)| is_under(&entry.value, f)).max_by_key(|(_, f)| path_key(f).len());
+            match best {
+                Some((i, f)) => {
+                    let name = Path::new(f.trim().trim_end_matches(['\\', '/'])).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| f.trim().to_string());
+                    Group { key: format!("{FOLDER_PREFIX}{}", path_key(f)), name, subtitle: f.trim().to_string(), rank: 10 + i }
+                }
+                None => fixed("dateien", tr("Einzelne Dateien", "Single files"), SINGLE_FILES_RANK),
+            }
+        }
+        _ => fixed("dateien", tr("Einzelne Dateien", "Single files"), SINGLE_FILES_RANK),
+    }
+}
+
 /// Drop every value that lies in `folder` (for a removed folder: its playlist and favourites).
 pub fn drop_under(list: &mut Vec<String>, folder: &str) {
     list.retain(|v| !is_under(v, folder));
@@ -539,6 +579,38 @@ mod tests {
         assert!(!is_under(r"D:\Other\Wall\x.mp4", r"D:\Wall"));
         assert!(!is_under("windmuehle", r"D:\Wall"));
         assert!(!is_under(r"D:\Wall\a.mp4", ""));
+    }
+
+    fn entry(source: &'static str, value: &str) -> Entry {
+        Entry { title: "x".into(), kind: Kind::Video, source, value: value.into(), preview: None }
+    }
+
+    #[test]
+    fn entries_land_in_their_groups() {
+        let folders = vec![r"D:\Wall".to_string(), r"D:\Wall\Nature".to_string(), r"E:\Clips\".to_string()];
+        let g = |e: &Entry| group_of(e, &folders);
+        assert_eq!(g(&entry("eingebaut", "leben")).key, "eingebaut");
+        assert_eq!(g(&entry("Shader", r"C:\s\a.glsl")).key, "shader");
+        assert_eq!(g(&entry("Wallpaper Engine", r"C:\we\a.mp4")).key, "wallpaper-engine");
+        assert_eq!(g(&entry("Wallpaper Alive", r"C:\wa\a.mp4")).key, "wallpaper-alive");
+        assert_eq!(g(&entry("Lively", r"C:\l\a.mp4")).key, "lively");
+        // A folder's media and its slide show share the folder's group.
+        let a = g(&entry("Ordner", r"D:\Wall\a.mp4"));
+        assert_eq!(a, g(&entry("Ordner", r"ordner:D:\WALL")));
+        assert_eq!((a.name.as_str(), a.subtitle.as_str(), a.rank), ("Wall", r"D:\Wall", 10));
+        // The longest matching folder wins.
+        let n = g(&entry("Ordner", r"D:\Wall\Nature\b.png"));
+        assert_eq!((n.name.as_str(), n.rank), ("Nature", 11));
+        assert_ne!(n.key, a.key);
+        assert_eq!(g(&entry("Ordner", r"ordner:D:\Wall\Nature")).key, n.key);
+        // Trailing separator in the folder list.
+        assert_eq!(g(&entry("Ordner", r"E:\Clips\c.gif")).name, "Clips");
+        // Not in any folder, or picked one by one: single files (last).
+        let single = g(&entry("Datei", r"D:\Wall\a.mp4"));
+        assert_eq!((single.key.as_str(), single.rank), ("dateien", SINGLE_FILES_RANK));
+        assert_eq!(g(&entry("Ordner", r"Z:\gone\a.mp4")), single);
+        assert_eq!(g(&entry("unbekannt", "x")), single);
+        assert!(g(&entry("eingebaut", "")).rank < g(&entry("Shader", "")).rank && n.rank < single.rank);
     }
 
     #[test]
