@@ -14,7 +14,7 @@ Three principles:
 - **You can play with her, and she remembers how you treat her** (sections 5 and 6).
 
 This document was the plan. It has since been implemented; see [KATZE.md](KATZE.md) for how
-to use the cat. Differences from the plan:
+to use the cat. Differences from the plan (German labels are quoted with the English label in parentheses):
 
 - Instead of DirectComposition per monitor, a custom software renderer (the `windmill-cat`
   crate, with no dependencies) draws into a small window fitted around the cat, displayed with
@@ -83,7 +83,7 @@ Unlike the wallpaper, the cat may use noticeable resources so that she feels lif
   return, a timer catches up on elapsed time.
 - **Separate from the wallpaper**: the cat has her own budget. The wallpaper remains as
   efficient as before, even while she moves. On battery, budgets are halved.
-- **Adjustable**: „Qualität“ low, medium, high. Low matches the original plan (almost 0% while
+- **Adjustable**: „Qualität“ (Quality) low, medium, high. Low matches the original plan (almost 0% while
   sitting); high uses the full budget.
 
 ## 4. Behavior (without AI)
@@ -121,7 +121,7 @@ observes, staying small and near an edge:
 - **Quiet invitations**: when she wants to play, she sits near the pointer, looks at it, and
   wags her tail, at most every few hours. No thought bubbles in the middle of work, no sound,
   no notifications. She never invites you while you type or watch a game or video.
-- **Hide completely**: a keyboard shortcut (e.g. Strg+Alt+K) sends her to sleep until you call
+- **Hide completely**: a keyboard shortcut (e.g. Ctrl+Alt+K; Strg+Alt+K in the German interface) sends her to sleep until you call
   her again. This does not count as ignoring her.
 
 Important: the cat **does not change anything**. She does not move windows, click anything, or
@@ -133,7 +133,7 @@ Play uses the mouse. The cat is clickable only where she is (section 1); elsewhe
 to windows as usual.
 
 - **Start playing**: click the cat, accept her invitation (approach and click), or choose
-  „Spielen“ in the tray menu. Clicking elsewhere, typing, or 30 seconds without movement ends
+  „Spielen“ (Play) in the tray menu. Clicking elsewhere, typing, or 30 seconds without movement ends
   play. The cat then returns to her spot.
 - **Feather**: during play, a feather follows the pointer. The cat stalks, crouches, wiggles
   her hindquarters, and jumps. Quick zigzags excite her; slow movement in front of her nose
@@ -183,7 +183,7 @@ purring. The greater her affection, the faster she forgives.
 - Offense is expressed only in body language. No messages or written reproaches (including
   through AI), no foreground sounds, and she never blocks anything.
 - The most she does is sulk. She never runs away or disappears forever.
-- A „Empfindlichkeit“ setting: off, relaxed, normal, diva. At “off”, she never gets offended.
+- A „Empfindlichkeit“ (Sensitivity) setting: off, relaxed, normal, diva. At “off”, she never gets offended.
 - After a long absence (vacation, PC off for days), she is simply happy you are back.
 
 ## 7. With AI (optional, explicitly enabled)

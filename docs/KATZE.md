@@ -9,6 +9,9 @@ optional (see “With AI”); she is just as lively without it.
 
 The original plan is in [ZUKUNFT-KATZE.md](ZUKUNFT-KATZE.md).
 
+The program is bilingual. Menu labels are quoted below in German with the English label in
+parentheses. The setting keys in `katze.ini` are German and do not change with the language.
+
 ## Appearance: pixel art
 
 She uses pixel art from LuizMelo's [Pet Cats Pack](https://luizmelo.itch.io/pet-cat-pack)
@@ -26,15 +29,16 @@ personality, then leaves. Visitors are shy: clicks pass through them. Set `besuc
 
 ## Companion cats and dragon visits
 
-Open **Other cats** in the tray to add a companion or manage an existing one. Each cat has
+Open **„Weitere Katzen“** (Other cats) in the tray to add a companion or manage an existing one. Each cat has
 her own personality and memory. The `begleiter` key in `katze.ini` selects slots 2 through 5;
 their numbered settings and memory files include `katze-2.ini` and
 `katze-2-gedaechtnis.txt`. Familiar cats may rest together or take turns chasing each other.
 Removing a companion keeps her saved settings and memory.
 
-A rare pixel-art dragon can also visit the desktop. `drache=an` enables visits and
-`drachenhaeufigkeit` sets their frequency (0 is rare, up to 2 for more frequent visits). The
-dragon remembers trust in `drachen-gedaechtnis.txt`.
+A rare pixel-art dragon can also visit the desktop. Visits are on by default; set
+`drache=aus` to turn them off (tray: „Seltenen Drachenbesuch erlauben“, Allow rare dragon
+visits). `drachenhaeufigkeit` sets their frequency (0 is rare, the default, up to 2 for more
+frequent visits). The dragon remembers trust in `drachen-gedaechtnis.txt`.
 
 ## The cat slide
 
@@ -44,12 +48,13 @@ back up. She leaves faint scratch marks that fade. It takes a few seconds, never
 and clicks go straight through. The scratching is quiet and follows the cat's volume and sound
 switch (`toene`).
 
-* `rutsche=an|aus`: master switch (default on). Tray: Settings, "Random cat slide".
+* `rutsche=an|aus`: master switch (default on). Tray: „Einstellungen“ (Settings), „Zufällige Katzen-Rutsche über den Bildschirm“ (Random
+  cat slide down the screen).
 * `rutschhaeufigkeit=0|1|2`: about every two hours, hourly (default) or every half hour, with
   a minimum gap of ten minutes. The next time is remembered loosely in
   `rutsche-gedaechtnis.txt`, so a restart does not trigger a slide at once.
 * `rutsche_vollbild=aus|an`: also over borderless fullscreen apps, games and video players.
-  Default **off**.
+  Default **off**. Tray: „Rutsche auch über Vollbild-Apps und Spielen …“ (Slide also over fullscreen apps and games).
 
 It stays away while the session is locked, the display is off, or the cat is hidden, and is
 left out of screenshots and sharing when `aufnahmen=verstecken` is set. **Exclusive fullscreen
@@ -57,11 +62,11 @@ left out of screenshots and sharing when `aufnahmen=verstecken` is set. **Exclus
 reports that state through `SHQueryUserNotificationState`. The slide is a normal separate
 window like the cat's other windows: no hooks, no injection, nothing that touches a game's
 process, so anti-cheat software has nothing to see. If you play competitive games, leave
-"also over fullscreen apps and games" off.
+the fullscreen option (`rutsche_vollbild`) off.
 
 ## The cat house
 
-Among the wallpapers is **Katzenhaus**: a pixel-art room with a window (the sky changes with
+Among the wallpapers is **Katzenhaus** (Cat house; scene name `katzenhaus`): a pixel-art room with a window (the sky changes with
 the time of day and is dark with lamplight at night), a scratching post, and three small
 houses. Two to four of the six cats wander around, walk, sleep, groom themselves, and jump on
 the scratching post; occasionally one goes home through a door and another comes out. Click a
@@ -74,28 +79,28 @@ She greets nearby cats, scratches at the post, and carries what she learned back
 
 ## Living in the cat house
 
-When the cat house is active and **Live in the cat house** is enabled, the desktop cat can join the room as one of its cats. Her desktop window is hidden while she is represented in the scene; her mood, memory, menu, treats, and AI continue to run in the cat process. The setting is stored as `katzenhaus=an` or `katzenhaus=aus` in `katze.ini` and is on by default.
+When the cat house is active and **„Im Katzenhaus wohnen“** (Live in the cat house) is enabled, the desktop cat can join the room as one of its cats. Her desktop window is hidden while she is represented in the scene; her mood, memory, menu, treats, and AI continue to run in the cat process. The setting is stored as `katzenhaus=an` or `katzenhaus=aus` in `katze.ini` and is on by default.
 
-The **Hide from screen capture** setting only applies to the desktop cat window. While she is drawn as part of the cat house wallpaper, that setting cannot exclude her from screenshots or screen sharing.
+The **„In Bildschirmaufnahmen verstecken“** (Hide from screenshots and sharing) setting only applies to the desktop cat window. While she is drawn as part of the cat house wallpaper, that setting cannot exclude her from screenshots or screen sharing.
 
 ## Starting and quitting
 
 The cat runs as a separate process of the same `Windmuehle.exe`, independently of the
 wallpaper, including when it is not running:
 
-- **Windmühle settings window**, **System** tab: „Katze auf dem Desktop“.
-- **Windmühle tray menu**: „Katze auf dem Desktop“.
+- **Windmühle settings window**, **System** tab: „Katze auf dem Desktop“ (Cat on the desktop).
+- **Windmühle tray menu**: „Katze auf dem Desktop“ (Cat on the desktop).
 - **Command line**: `Windmuehle.exe --katze` starts her (if already running, she comes to the
   pointer); `Windmuehle.exe --katze --beenden` dismisses her.
 
 She has her own notification area icon, a cat's head in her coat color. Click it (or right-
-click the cat) to open her menu. It also contains „Mit Windows starten“ and „Beenden“. When
+click the cat) to open her menu. It also contains „Mit Windows starten“ (Start with Windows) and „Beenden“ (Quit). When
 she quits, she saves what she has remembered.
 
 On first launch, she gets a name and a distinct personality: temperament, curiosity,
 playfulness, affection, boldness, talkativeness, how quickly she forgives, and her favorite
 toy, along with her proportions and coat pattern. All of this comes from a random seed
-(`samen` in `katze.ini`). Select „Eine andere Katze …“ in the menu to get a new cat.
+(`samen` in `katze.ini`). Select „Eine andere Katze …“ (A different cat …) in the menu to get a new cat.
 
 ## What she does
 
@@ -135,11 +140,12 @@ When the pointer has rested over her briefly, you can click her:
 - **Pet**: move the pointer slowly over her without clicking. She purrs, arches her back, or
   rolls over depending on her mood and where you pet her.
 - **Pick her up**: drag while holding the mouse button. She dangles and lands when released.
-- **Play** in the menu: feather wand, laser pointer, or ball. The feather follows the pointer;
+- **„Spielen“** (Play) in the menu: feather wand („Federangel“), laser pointer („Laserpunkt“), or ball. The feather follows the pointer;
   the laser point is the pointer; you can grab and throw the ball, which bounces off windows
   and the taskbar. Typing, clicking elsewhere, or leaving the pointer still for a while ends play.
-- **Give a treat** (four per day) and **Call** her in the menu.
-- **Send her to bed** (Strg+Alt+K) hides her until you call. This does not count as ignoring her.
+- **„Leckerli geben“** (Give a treat, four per day) and **„Rufen“** (Call her) in the menu.
+- **Send her to her basket** („Ins Körbchen schicken“, Ctrl+Alt+K; Strg+Alt+K in the German
+  interface) hides her until you call. This does not count as ignoring her.
 
 Over time she develops preferences, such as liking the laser more than the feather.
 
@@ -163,12 +169,12 @@ petting, and treats make up with her.
 Only time when she is visible and someone is at the computer counts. A long workday without a
 break does not offend her, and after a vacation she is simply happy to see you. Offense is
 expressed only through body language: no messages or reproaches, even with AI. The
-**sensitivity** setting (never offended, relaxed, normal, diva) is in the menu.
+**„Empfindlichkeit“** (Sensitivity) setting (never offended, relaxed, normal, diva) is in the menu.
 
 ## Sound
 
 Synthesized sounds, with no recordings: meows, chirps, purring, chattering at a target, and a
-short “Hmpf”. Sound is on during play; otherwise enable it under Settings → Tones. It comes
+short “Hmpf”. Sound is on during play; otherwise enable it under „Einstellungen“ → „Töne“ (Settings → Sounds). It comes
 from the side where she is and is muted while another program plays audio.
 
 ## Performance
@@ -183,7 +189,7 @@ screen locked or off, and during Remote Desktop.
 
 Her icon's menu contains the main settings. They are stored in
 `%APPDATA%\Windmill\katze.ini` and take effect as soon as the file is saved (use
-„Einstellungsdatei öffnen“ in the menu).
+„Einstellungsdatei öffnen“, Open the settings file, in the menu).
 
 | Key | Values | Meaning |
 |---|---|---|
@@ -197,7 +203,7 @@ Her icon's menu contains the main settings. They are stored in
 | `qualitaet` | `sparsam`, `normal`, `hoch` | Frame rate |
 | `monitore` | `alle`, `haupt` | Where she may live |
 | `aufnahmen` | `zeigen`, `verstecken` | Hide in screenshots and screen shares |
-| `tastenkuerzel` | `an`, `aus` | Strg+Alt+K |
+| `tastenkuerzel` | `an`, `aus` | Ctrl+Alt+K (Strg+Alt+K) |
 | `ki_…` | | See below |
 
 Other files in the same folder: `katze-gedaechtnis.txt` (mood, needs, preferences),
@@ -206,13 +212,13 @@ Other files in the same folder: `katze-gedaechtnis.txt` (mood, needs, preference
 
 ## With AI (optional)
 
-Everything under **KI (optional)** in the menu is off until enabled. Each level has its own
+Everything under **„KI (optional)“** (AI (optional)) in the menu is off until enabled. Each level has its own
 toggle and shows what it can see and where data goes when enabled. The following applies to
 all levels:
 
 - No keyboard input, window titles, or window content is sent (except the level 2 screen crop,
   which never leaves the computer).
-- Every request and reply is recorded in `ki.log` (open „Protokoll ansehen“ in the menu); the
+- Every request and reply is recorded in `ki.log` (open „Protokoll ansehen (ki.log)“, View the log, in the menu); the
   menu shows the number of requests in the past hour.
 - Hard limits: `ki_anfragen_pro_stunde` (default 12) per level; at most 60 chat messages per
   hour. No requests are made in fullscreen, while the screen is locked, after ten minutes of
@@ -245,7 +251,7 @@ Both local levels only communicate with this computer: `ki_lokal_adresse` must b
 
 ### Level 3: Talk to her, Claude
 
-Open a chat window („Mit … reden“ in the menu). It requires your own API key from
+Open a chat window („Mit <name> reden …“, Talk to <name> …, in the menu). It requires your own API key from
 [console.anthropic.com](https://console.anthropic.com) (paid, billed by usage). Enter it in the
 window when you first open it; it is encrypted with DPAPI so only your Windows user can read it.
 
@@ -253,7 +259,7 @@ Only what you type in the window is sent, along with the time, her mood and need
 notes she remembered from earlier conversations (`katze-ki.txt`). Never screen content or
 window titles. She replies briefly and like a cat, in her own personality: she may open up to
 you, suggest a game, or lie down, and never reproaches you when offended. A new day starts a
-new conversation; her memories persist. „Erinnerungen löschen“ in the menu clears them all.
+new conversation; her memories persist. „Erinnerungen löschen“ (Delete memories) in the menu clears them all.
 
 ### Models
 
@@ -268,5 +274,5 @@ without them.
 
 ## Uninstalling
 
-„Deinstallieren …“ in Windmühle also quits the cat, removes her startup entry, and deletes
+„Deinstallieren …“ (Uninstall …) in Windmühle also quits the cat, removes her startup entry, and deletes
 everything she saved in `%APPDATA%\Windmill`, including the API key.

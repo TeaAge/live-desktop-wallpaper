@@ -1,26 +1,32 @@
 # Windmühle – Wallpaper Engine for Windows
 
-A small, highly efficient wallpaper engine for Windows, written in Rust. It renders behind
-the desktop icons on every monitor:
+*Deutsche Kurzfassung: [siehe unten](#deutsch).*
+
+A small, efficient wallpaper engine for Windows, written in Rust. The program is called
+Windmühle (Windmill). It renders behind the desktop icons on every monitor. The interface is
+in German or English. Where this document quotes a German label, the English one follows in
+parentheses.
 
 - **Simulations**: the windmill from IMO 2011 (Problem 2), Game of Life, flocking, reaction
   and diffusion, double pendulum, Lorenz attractor, Fourier epicycle, real-time solar system,
   Mandelbrot zoom, time-of-day sky, aurora, plasma, an audio spectrum that responds to PC
-  audio, and the cat house with pixel cats (see [docs/KATZE.md](docs/KATZE.md)).
+  audio, a parkour runner, and the cat house with pixel cats (see
+  [docs/KATZE.md](docs/KATZE.md)).
 - **Shaders**: custom HLSL files and Shadertoy GLSL (`mainImage`, `iTime`, `iMouse`, audio
   as `iChannel0`).
 - **Videos**: custom H.264 and HEVC decoders directly on the graphics card (without Windows
   extensions); everything else uses Media Foundation, with optional audio.
 - **Images and GIFs**.
 
-Alongside the wallpaper, independently: **a cat that lives on the desktop**. She walks along
-the taskbar and window edges, sleeps on stationary windows, plays with a feather, laser
-pointer, and ball, lets you pet her, and remembers how you treat her; optionally with AI
-(local via Ollama, conversations via Claude). See [docs/KATZE.md](docs/KATZE.md).
-Now and then she slides down the screen from the top edge, scratching softly (switchable). By
-default this never happens over fullscreen apps or games; the optional setting allows borderless
-fullscreen and video players only, never exclusive fullscreen, and never touches a game's
-process (a plain click-through window, no hooks or injection).
+Separately from the wallpaper, there is **a cat that lives on the desktop**. She walks along
+the taskbar and window edges, sleeps on windows that stay still, plays with a feather, laser
+pointer and ball, lets you pet her, and remembers how you treat her. AI is optional (local
+through Ollama, conversations through Claude). See [docs/KATZE.md](docs/KATZE.md).
+Now and then she slides down the screen from the top edge, scratching softly (this can be
+switched off). By default this never happens over fullscreen apps or games. An optional
+setting allows it over borderless fullscreen windows and video players, but never over
+exclusive fullscreen. It never touches a game's process: it is a plain click-through window,
+with no hooks or injection.
 
 Wallpapers are discovered from **Wallpaper Alive**, video wallpapers from **Wallpaper
 Engine**, the **Lively Wallpaper** library, and custom folders. The only external library is
@@ -31,7 +37,9 @@ C interface, and older machine-code version are on `main`.
 
 **Download:** get `Windmuehle.exe` from the
 [releases](https://github.com/TeaAge/windmill/releases/latest), double-click it, then click
-„Starten“.
+„Starten“ (Start).
+
+**Layout of the repository:**
 
 ```
 core/       windmill-core       pure Rust: windmill simulation, styles, sounds (no unsafe)
@@ -50,11 +58,14 @@ wallpaper/  windmill-wallpaper  the application
             desktop.rs    wallpaper layer (including Windows 11 24H2), monitors, occlusion detection
             library.rs    discover wallpapers (Wallpaper Alive, Wallpaper Engine, Lively, folders)
             launcher.rs   settings window with previews; thumbs.rs generates them
+            settings.rs   wallpaper.ini
+            i18n.rs       German or English texts
             update.rs     update check (optional, SHA-256 verified)
             install.rs    setup, startup, uninstall
             katze/        the cat as a separate process (--katze): windows, desktop map,
                           tray menu, audio, katze.ini, optional AI (ki.rs, chat.rs)
-packaging/  winget manifests, signing guide
+            house_*.rs    link between the cat process and the cat house wallpaper
+packaging/  winget manifests, signing guide, release notes
 docs/       images, KATZE.md (the desktop cat), ZUKUNFT-KATZE.md (its original plan)
 ```
 
@@ -62,9 +73,11 @@ docs/       images, KATZE.md (the desktop cat), ZUKUNFT-KATZE.md (its original p
 
 | | | |
 |---|---|---|
-| ![Klassik](docs/stile/1-klassik.jpg) **1 Klassik** | ![Aurora](docs/stile/2-aurora.jpg) **2 Aurora** | ![Tinte](docs/stile/3-tinte.jpg) **3 Tinte** |
-| ![Neon](docs/stile/4-neon.jpg) **4 Neon** | ![Minimal](docs/stile/5-minimal.jpg) **5 Minimal** | ![Fadenkunst](docs/stile/6-fadenkunst.jpg) **6 Fadenkunst** *(exp.)* |
-| ![Kosmos](docs/stile/7-kosmos.jpg) **7 Kosmos** *(exp.)* | ![Kaleidoskop](docs/stile/8-kaleidoskop.jpg) **8 Kaleidoskop** *(exp.)* | ![Oszilloskop](docs/stile/9-oszilloskop.jpg) **9 Oszilloskop** *(exp.)* |
+| ![Klassik](docs/stile/1-klassik.jpg) **1 Klassik** (Classic) | ![Aurora](docs/stile/2-aurora.jpg) **2 Aurora** | ![Tinte](docs/stile/3-tinte.jpg) **3 Tinte** (Ink) |
+| ![Neon](docs/stile/4-neon.jpg) **4 Neon** | ![Minimal](docs/stile/5-minimal.jpg) **5 Minimal** | ![Fadenkunst](docs/stile/6-fadenkunst.jpg) **6 Fadenkunst** (String art) *(experimental)* |
+| ![Kosmos](docs/stile/7-kosmos.jpg) **7 Kosmos** (Cosmos) *(experimental)* | ![Kaleidoskop](docs/stile/8-kaleidoskop.jpg) **8 Kaleidoskop** (Kaleidoscope) *(experimental)* | ![Oszilloskop](docs/stile/9-oszilloskop.jpg) **9 Oszilloskop** (Oscilloscope) *(experimental)* |
+
+The style names are German in both interface languages.
 
 ### Styles
 
@@ -72,25 +85,25 @@ Each style is essentially a data record (`core/src/style.rs`). The renderer impl
 effect type once; each style only selects its parameters. This keeps it looking the same on
 every platform.
 
-- **Klassik**: a gold line with a soft fan on a midnight-blue background.
+- **Klassik** (Classic): a gold line with a soft fan on a midnight-blue background.
 - **Aurora**: aurora borealis. Color follows the line's direction, and the fan glows for a long time.
-- **Tinte**: ink on paper, ink rings on every hit, and a red seal point.
+- **Tinte** (Ink): ink on paper, ink rings on every hit, and a red seal point.
 - **Neon**: synthwave with a grid floor stretching to the horizon.
 - **Minimal**: black and white, without effects.
-- **Fadenkunst** *(experimental)*: the entire line remains as a thread after every hit,
+- **Fadenkunst** (String art) *(experimental)*: the entire line remains as a thread after every hit,
   forming envelopes over time.
-- **Kosmos** *(experimental)*: a starfield. Successive pivot points are connected into
+- **Kosmos** (Cosmos) *(experimental)*: a starfield. Successive pivot points are connected into
   constellations.
-- **Kaleidoskop** *(experimental)*: rotated and reflected sixfold in every rainbow color.
-- **Oszilloskop** *(experimental)*: green phosphor with a grid and scanlines.
+- **Kaleidoskop** (Kaleidoscope) *(experimental)*: rotated and reflected sixfold in every rainbow color.
+- **Oszilloskop** (Oscilloscope) *(experimental)*: green phosphor with a grid and scanlines.
 
 Styles crossfade smoothly when switching.
 
 Starting lines:
-- **Balanced (Beweis)**: the construction from the proof. Every point becomes the pivot in
+- **Balanced (proof)**, German „Ausgewogen (Beweis)“: the construction from the proof. Every point becomes the pivot in
   every half-rotation.
-- **Random**: a random pivot and direction.
-- **Hull edge**: a support line of the convex hull. Only hull vertices are visited, showing
+- **Random** („Zufällig“): a random pivot and direction.
+- **Hull edge** („Hüllenkante“): a support line of the convex hull. Only hull vertices are visited, showing
   why the choice of starting line matters.
 
 ## The wallpaper
@@ -100,13 +113,13 @@ Starting lines:
 1. Download [`Windmuehle.exe`](https://github.com/TeaAge/windmill/releases/latest).
 2. Double-click it. For new, unsigned programs, Windows may show “Windows protected your PC”:
    click “More info” and then “Run anyway”.
-3. Choose a wallpaper on the left and click **„Starten“**. Done.
+3. Choose a wallpaper on the left and click **„Starten“** (Start). Done.
 
 Requirements: Windows 10 or 11 (64-bit) with Direct3D 11. It has been tested on Windows 10
 with an NVIDIA card and two monitors. Windows 11 (including 24H2) and other graphics cards
 have not yet been tested.
 
-Clicking „Starten“ copies the program to `%LOCALAPPDATA%\Programs\Windmuehle`, adds a Start
+Clicking „Starten“ (Start) copies the program to `%LOCALAPPDATA%\Programs\Windmuehle`, adds a Start
 menu entry, configures Windmühle to start with Windows (optional), and launches it immediately.
 Dropping a file onto the executable immediately sets it as the wallpaper.
 
@@ -119,46 +132,41 @@ menu entry and the “Apps & Features” entry too.
 ![Settings window](docs/launcher.png)
 
 The settings window shows a thumbnail of each wallpaper on the left, with search, type
-filters, and favorites. Choose **Live preview** to open the selected scene at a larger size
+filters, and favorites. Choose **„Live-Vorschau …“** (Live preview) to open the selected scene at a larger size
 without sound. Simulations are rendered by the engine; video thumbnails use the source
 preview or the Windows thumbnail. Choose what to run at the top:
 
-- **Ein Hintergrund**: Click an image to select it. Choose the same wallpaper on all
-  monitors, individual wallpapers, or one wallpaper spanning them all. In individual mode,
-  **Arrangement** shows the position of each monitor and lets you pick it directly.
-- **Playlist**: Click an image to add or remove it, and use **Up** and **Down** to change its
-  position. Set the interval and random order above the list.
+- **„Ein Hintergrund“** (One wallpaper): Click an image to select it. Choose the same
+  wallpaper on all monitors, individual wallpapers, or one wallpaper spanning them all. In
+  individual mode, **„Anordnung …“** (Layout) shows the position of each monitor and lets you
+  pick it directly.
+- **„Playlist (wechselt ab)“** (Playlist, takes turns): Click an image to add or remove it,
+  and use **„Hoch“** and **„Runter“** (Move up, Move down) to change its position. Set the
+  interval and random order above the list.
 
-Files and folders can be dragged into the window. Four tabs are on the right. **Reset
-section** restores the defaults for the active tab:
+Files and folders can be dragged into the window. Four tabs are on the right.
+**„Abschnitt zurücksetzen …“** (Reset section) restores the defaults for the active tab:
 
-- **Darstellung**: video and image adjustments, frame rate for all animations (videos keep
+- **„Darstellung“** (Look): video and image adjustments, frame rate for all animations (videos keep
   their own); for the windmill, style, points, speed, direction, starting line, trail,
   brightness, automatic transitions, and progress.
-- **Ton**: on/off, volume, windmill sound, and when audio is allowed (see below).
-- **Wechsel**: crossfade, schedule (e.g. windmill from 7 a.m., night video from 8 p.m.), custom folders.
+- **„Ton“** (Sound): on/off, volume, windmill sound, and when audio is allowed (see below).
+- **„Wechsel“** (Changing): crossfade, schedule (e.g. windmill from 7 a.m., night video from 8 p.m.), custom folders.
 - **System**: battery mode, pause when the desktop is obscured, remote access and selected
   programs, hand still images to Windows, mouse, keyboard shortcuts, language (German/English),
-  appearance, update checks, startup. **Appearance** follows Windows by default, with light and
-  dark overrides. Windows high contrast takes precedence.
+  appearance, update checks, startup, and the desktop cat. **„Design“** (Appearance) follows
+  Windows by default, with light and dark overrides. Windows high contrast takes precedence.
 
 While a wallpaper is running, every change takes effect immediately without a restart. The
 taskbar icon menu contains the main settings, plus pause, next wallpaper, sound, and quit.
 
-**Keyboard shortcuts** (can be disabled): Strg+Alt+P pause, Strg+Alt+N next wallpaper,
-Strg+Alt+M sound on/off. If a shortcut is already in use, it is noted in the log.
+**Keyboard shortcuts** (can be disabled): Ctrl+Alt+P pause, Ctrl+Alt+N next wallpaper,
+Ctrl+Alt+M sound on/off. In the German interface these read Strg+Alt+… If a shortcut is
+already in use, it is noted in the log.
 
 **Uninstall:** In Windows Settings, go to “Apps & Features” → “Windmühle” → “Uninstall”, or
-choose „Deinstallieren …“ in the settings window.
-
-**Installation (Deutsch):** Die `Windmuehle.exe` herunterladen und starten. Beim ersten Start
-fragt das Programm nach der Sprache (Deutsch oder English, vorbelegt nach der Windows-Anzeigesprache).
-„Starten“ kopiert das Programm nach `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen
-Startmenü-Eintrag an, richtet auf Wunsch den Autostart ein und startet die Windmühle sofort. Das
-geht ohne Administratorrechte. Die gewählte Sprache gilt auch für Update und Deinstallation sowie
-für den Startmenü- und den „Apps & Features“-Eintrag; in den Einstellungen lässt sie sich später
-ändern. Per winget: `winget install TeaAge.Windmuehle`. **Deinstallieren:** Windows-Einstellungen →
-„Apps & Features“ → „Windmühle“ → „Deinstallieren“, oder „Deinstallieren …“ im Einstellungsfenster.
+choose **„Deinstallieren …“** (Uninstall …) in the settings window. The command line switch
+`--deinstallieren` does the same.
 
 ### What it can display
 
@@ -174,7 +182,7 @@ für den Startmenü- und den „Apps & Features“-Eintrag; in den Einstellungen
 | Image | drawn once, then idle; Windows can take over if desired |
 
 Custom shaders go in `%APPDATA%\Windmill\shader` (two examples are added on first launch),
-or can be selected from anywhere with „Andere Datei …“. HLSL shaders implement
+or can be selected from anywhere with **„Andere Datei …“** (Other file …). HLSL shaders implement
 `float4 mainImage(float2 fragCoord)` and have `iTime`, `iResolution`, `iMouse`, `iDate`,
 `iFrame`, `iAudio[8]` (32 frequency bands), and `iChannel0`. GLSL shaders use Shadertoy code
 as-is.
@@ -247,18 +255,15 @@ What makes it efficient:
 ### Updates
 
 The check for a new version is on by default: every start of the program asks GitHub for the
-latest release. It only requests `api.github.com` with a generic user agent and sends no
+latest release (at most once every ten minutes). It only requests `api.github.com` with a generic user agent and sends no
 identifiers. You can switch it off in the System tab. If an update is available, the tray icon
-shows a notice. „Update installieren“ downloads the executable, checks its SHA-256 against the
+shows a notice. „Update installieren“ (Install update) downloads the executable, checks its SHA-256 against the
 release notes, and replaces the installed version. Settings are preserved.
 
-Preview versions: the option „Auch Vorschauversionen anbieten“ (System tab, off by default) also
-offers prereleases such as `1.2.1-preview.2`; without it only the latest stable release counts.
-Existing installs with the check switched off get one quiet tray notice pointing to the setting.
-
-Preview versions: the System tab option "Also offer preview versions" (off by default) also
-offers prereleases such as `1.2.1-preview.2`; without it only the latest stable release counts.
-Existing installs with the check switched off get one quiet tray notice pointing to the setting.
+Preview versions: the System tab option „Auch Vorschauversionen anbieten“ (Also offer preview
+versions, off by default) also offers prereleases such as `1.2.1-preview.2`. Without it, only
+the latest stable release counts. Existing installs with the check switched off get one quiet
+tray notice pointing to the setting.
 
 ### Build it yourself
 
@@ -270,7 +275,9 @@ This builds `dist\windmill-wallpaper.exe` (and the same file as `dist\Windmuehle
 releases) and launches it as the wallpaper. Without Visual C++ Build Tools, the script
 installs the GNU version of Rust on first run; it includes its own linker and needs no
 administrator rights. Settings are in `%APPDATA%\Windmill\wallpaper.ini`; the log is
-`wallpaper.log`.
+`wallpaper.log`. The keys are German (for example `ordner` for custom folders, `updates` for
+the update check, `zugeklappt` for collapsed groups in the picture list, `kategorie` for
+custom categories); the file has a comment above each one.
 
 GitHub Actions builds and tests every push (`.github/workflows/ci.yml`). A `v*` tag builds the
 release executable, optionally signs it through SignPath (`packaging/SIGNING.md`), and creates
@@ -280,12 +287,14 @@ a draft release with a checksum. The winget manifests are in `packaging/winget`.
 |---|---|
 | *(none)* | Open settings window |
 | `DATEI` | Set and display this file (or folder) as the wallpaper |
-| `--hintergrund` | Start as wallpaper (used by startup) |
-| `--deinstallieren` | Uninstall Windmühle (after confirmation) |
-| `--szene X` | Display X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum`, `katzenhaus`, `parkour`, or a file |
-| `--fenster` | Open in a regular window instead of as wallpaper (keys `1`–`9`, `←` `→`, Space, `N`, `R`, `Esc`, right-click = menu) |
-| `--beenden` | Quit the running wallpaper |
-| `--stil N` | Start with style N |
+| `--hintergrund` | Start as wallpaper (used by startup). Also `--background` |
+| `--deinstallieren` | Uninstall Windmühle (after confirmation). Also `--uninstall` |
+| `--aktualisieren` | Finish an update (started by the updater). Also `--update` |
+| `--szene X` | Display X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum`, `katzenhaus`, `parkour`, or a file. Also `--scene` |
+| `--fenster` | Open in a regular window instead of as wallpaper (keys `1`–`9`, `←` `→`, Space, `N`, `R`, `Esc`, right-click = menu). Also `--window` |
+| `--beenden` | Quit the running wallpaper. Also `--quit` |
+| `--katze` | Start the desktop cat (with `--beenden`: dismiss her), see [docs/KATZE.md](docs/KATZE.md) |
+| `--stil N` | Start with style N. Also `--style` |
 | `--screenshot DATEI --frames N --vorlauf S` | Simulate ahead S seconds, save as BMP after N frames, and quit |
 | `--stunden H` | Start the windmill as if it had already run for H hours |
 | `--diagnose` | Write monitors, wallpaper layer, graphics, and covering windows to the log |
@@ -336,10 +345,11 @@ nothing is rendered (fullscreen, maximized window, lock screen), it continues in
 background, hit by hit. When the desktop returns, progress is exactly where it would have
 been without interruption. A test compares three hours at 66.7 frames per second with three
 hours including ten-minute gaps: hits, blessings, and random choices are identical. Replaying
-52 hours takes about one second. Only „Pause“ in the menu truly stops time.
+52 hours takes about one second. Only „Pause“ in the tray menu truly stops time.
 
-In the „Fortschritt“ menu: show/hide, count from when Windmühle starts or when Windows starts
-(then it catches up on the full runtime at launch), or reset. `--stunden H` starts as if it
+In the tray menu under „Fortschritt“ (Progress): show/hide, count from when Windmühle starts
+(„Zählt ab Start der Windmühle“) or when Windows starts („Zählt ab Windows-Start“; then it
+catches up on the full runtime at launch), or reset („Von vorn beginnen“, Start over). `--stunden H` starts as if it
 had already run for H hours.
 Note: With Windows Fast Startup, “from Windows startup” counts from the last full restart,
 not the last shutdown.
@@ -365,3 +375,31 @@ the settings file, JSON, and local AI address validation.
 cargo +stable-x86_64-pc-windows-gnu test --workspace --release
 ```
 
+## Deutsch
+
+**Was ist das?** Windmühle ist eine kleine, sparsame Hintergrundbild-Engine für Windows, in
+Rust geschrieben. Sie zeigt Simulationen (zum Beispiel die Windmühle aus der IMO 2011,
+Aufgabe 2), Shader, Videos, Bilder und GIFs hinter den Desktop-Symbolen, auf jedem Monitor.
+Unabhängig davon lebt auf dem Desktop eine Katze (siehe [docs/KATZE.md](docs/KATZE.md),
+englisch).
+
+**Installation:** `Windmuehle.exe` von den
+[Releases](https://github.com/TeaAge/windmill/releases/latest) herunterladen und starten. Beim
+ersten Start fragt das Programm nach der Sprache (Deutsch oder English, vorbelegt nach der
+Windows-Anzeigesprache). Ein Klick auf „Starten“ kopiert das Programm nach
+`%LOCALAPPDATA%\Programs\Windmuehle`, legt einen Startmenü-Eintrag an, richtet auf Wunsch den
+Autostart ein und startet die Windmühle sofort. Das geht ohne Administratorrechte. Die
+gewählte Sprache gilt auch für Update und Deinstallation sowie für den Startmenü- und den
+„Apps & Features“-Eintrag; in den Einstellungen lässt sie sich später ändern. Windows meldet
+bei neuen, unsignierten Programmen „Der Computer wurde durch Windows geschützt“: auf „Weitere
+Informationen“ und dann „Trotzdem ausführen“ klicken.
+
+**Einstellungen:** im Einstellungsfenster (Reiter „Darstellung“, „Ton“, „Wechsel“, „System“)
+und im Menü des Symbols im Infobereich. Gespeichert werden sie in
+`%APPDATA%\Windmill\wallpaper.ini`, das Protokoll steht in `wallpaper.log`. Die
+Einstellungen der Katze liegen in `%APPDATA%\Windmill\katze.ini`.
+
+**Deinstallieren:** Windows-Einstellungen → „Apps & Features“ → „Windmühle“ →
+„Deinstallieren“, oder „Deinstallieren …“ im Einstellungsfenster.
+
+Die Dokumentation ist auf Englisch. Fragen und Fehlermeldungen gern auch auf Deutsch.
