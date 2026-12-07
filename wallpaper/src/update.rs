@@ -1,5 +1,5 @@
-//! Optional update check (off unless switched on): once a day ask GitHub for the latest
-//! release. Installing downloads the new exe, checks its SHA-256 against the release notes and
+//! Optional update check (on by default, switched off in the settings): at every start ask
+//! GitHub for the latest release. Installing downloads the new exe, checks its SHA-256 against the release notes and
 //! lets it install itself. Only GitHub is contacted, with a generic user agent.
 
 use std::path::PathBuf;
@@ -13,6 +13,8 @@ use crate::win32::*;
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/TeaAge/windmill/releases/latest";
 const ASSET: &str = "Windmuehle.exe";
+/// Minimum time between two checks, so quick restarts or a crash loop do not hammer the API.
+const MIN_CHECK_INTERVAL_SECS: u64 = 10 * 60;
 
 #[derive(Clone, Debug)]
 pub struct UpdateInfo {
@@ -25,9 +27,14 @@ pub fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Whether a check is due (switched on, last one more than a day ago).
+/// Whether a check is due: switched on, and the last one at least [`MIN_CHECK_INTERVAL_SECS`] ago.
 pub fn due(settings: &Settings) -> bool {
-    settings.update_check && now_unix().saturating_sub(settings.update_checked) > 24 * 3600
+    due_at(settings.update_check, settings.update_checked, now_unix())
+}
+
+/// The decision behind [`due`], with the time passed in (unix seconds).
+fn due_at(enabled: bool, last: u64, now: u64) -> bool {
+    enabled && now.saturating_sub(last) >= MIN_CHECK_INTERVAL_SECS
 }
 
 /// Ask GitHub on a helper thread; a newer version lands in `slot` and `hwnd` gets
@@ -303,6 +310,36 @@ mod tests {
         let (host, path) = split_url(&info.url).unwrap();
         let data = http_get(&host, &path).expect("download");
         assert_eq!(Some(hex(&sha256(&data))), info.sha256);
+    }
+
+    #[test]
+    fn due_when_enabled_and_interval_passed() {
+        let now = 1_800_000_000;
+        // Switched off: never, whatever the last check was.
+        assert!(!due_at(false, 0, now));
+        assert!(!due_at(false, now - 10 * 3600, now));
+        // Switched on, but the last check was just now (quick restart): not due.
+        assert!(!due_at(true, now, now));
+        assert!(!due_at(true, now - 60, now));
+        assert!(!due_at(true, now - MIN_CHECK_INTERVAL_SECS + 1, now));
+        // Interval passed: due, also for a check from days ago or never.
+        assert!(due_at(true, now - MIN_CHECK_INTERVAL_SECS, now));
+        assert!(due_at(true, now - 3 * 24 * 3600, now));
+        assert!(due_at(true, 0, now));
+        // A last check in the future (clock set back) is not due yet and does not panic.
+        assert!(!due_at(true, now + 5, now));
+    }
+
+    #[test]
+    fn version_newer_same_older() {
+        assert!(newer("1.2.1", "1.2.0"));
+        assert!(!newer("1.2.0", "1.2.1"));
+        assert!(!newer("1.2.0", "1.2.0"));
+        assert!(newer("1.2.0", "1.2.0-preview.8"));
+        assert!(!newer("1.2.0-preview.8", "1.2.0"));
+        assert!(!newer("1.2.0-preview.8", "1.2.0-preview.8"));
+        assert!(newer("1.2.0-preview.8", "1.1.0"));
+        assert!(!newer("1.1.0", "1.2.0-preview.8"));
     }
 
     #[test]

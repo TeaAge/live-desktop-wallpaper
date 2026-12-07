@@ -227,9 +227,10 @@ What makes it efficient:
 
 ### Updates
 
-In the System tab, you can enable a daily check for a new version on GitHub. It only requests
-`api.github.com` with a generic user agent. If an update is available, the tray icon shows a
-notice. „Update installieren“ downloads the executable, checks its SHA-256 against the
+The check for a new version is on by default: every start of the program asks GitHub for the
+latest release. It only requests `api.github.com` with a generic user agent and sends no
+identifiers. You can switch it off in the System tab. If an update is available, the tray icon
+shows a notice. „Update installieren“ downloads the executable, checks its SHA-256 against the
 release notes, and replaces the installed version. Settings are preserved.
 
 ### Build it yourself

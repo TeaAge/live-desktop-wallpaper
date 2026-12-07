@@ -984,7 +984,7 @@ impl Launcher {
         self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
         let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
         self.c.design = self.row_combo(3, 8, tr("Design", "Appearance"), &designs, ID_DESIGN);
-        self.c.updates = self.row_check(3, 9, tr("Einmal am Tag auf GitHub nach Updates sehen", "Look for updates on GitHub once a day"), ID_OTHER);
+        self.c.updates = self.row_check(3, 9, tr("Bei jedem Start nach Updates sehen (nur api.github.com wird kontaktiert)", "Look for updates at every start (only api.github.com is contacted)"), ID_OTHER);
         self.c.autostart = self.row_check(3, 10, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
         self.c.cat = self.row_check(3, 11, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
 

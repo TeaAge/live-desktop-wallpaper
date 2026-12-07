@@ -105,7 +105,7 @@ pub struct Settings {
     pub language: u32,
     /// Appearance: 0 system, 1 light, 2 dark.
     pub design: u32,
-    /// Look for a new version once a day.
+    /// Look for a new version at every start (only api.github.com is contacted).
     pub update_check: bool,
     /// Unix seconds of the last check.
     pub update_checked: u64,
@@ -157,7 +157,7 @@ impl Default for Settings {
             hotkeys: true,
             language: 0,
             design: 0,
-            update_check: false,
+            update_check: true,
             update_checked: 0,
             mouse: true,
             latitude: None,
