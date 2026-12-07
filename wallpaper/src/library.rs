@@ -3,6 +3,7 @@
 //! library list), Lively Wallpaper, folders the user adds and files the user picks. Nothing
 //! is copied: the wallpapers are played where they are.
 
+use crate::settings::Category;
 use std::path::{Path, PathBuf};
 
 use crate::i18n::tr;
@@ -182,6 +183,30 @@ pub fn group_of(entry: &Entry, folders: &[String]) -> Group {
         }
         _ => fixed("dateien", tr("Einzelne Dateien", "Single files"), SINGLE_FILES_RANK),
     }
+}
+
+/// The automatic groups come after the user's categories: their ranks are shifted by this.
+const AUTOMATIC_RANK_OFFSET: usize = 1_000;
+
+/// The group of the category at `index` of `cats`.
+pub fn category_group(cats: &[Category], index: usize) -> Group {
+    Group { key: crate::settings::category_key(&cats[index].name), name: cats[index].name.clone(), subtitle: String::new(), rank: index.min(AUTOMATIC_RANK_OFFSET - 1) }
+}
+
+/// The group an entry is listed in with the user's categories: the first category that holds it
+/// (rank = its position), else its automatic group. An item belongs to one group of the list, so
+/// an entry in a category is NOT listed in its automatic group as well.
+pub fn group_with_categories(entry: &Entry, folders: &[String], cats: &[Category]) -> Group {
+    match crate::settings::category_of(cats, &entry.value) {
+        Some(i) => category_group(cats, i),
+        None => Group { rank: AUTOMATIC_RANK_OFFSET + group_of(entry, folders).rank, ..group_of(entry, folders) },
+    }
+}
+
+/// The values of a category that exist in the library (values of vanished entries are skipped),
+/// in the category's order.
+pub fn present_values(cat: &Category, entries: &[Entry]) -> Vec<String> {
+    cat.entries.iter().filter_map(|v| entries.iter().find(|e| e.value.eq_ignore_ascii_case(v)).map(|e| e.value.clone())).collect()
 }
 
 /// Drop every value that lies in `folder` (for a removed folder: its playlist and favourites).
@@ -563,6 +588,31 @@ fn steam_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Category;
+
+    #[test]
+    fn categories_come_first_and_take_their_entries() {
+        let folders = vec![r"D:\Wall".to_string()];
+        let cats = vec![
+            Category { name: "Ruhig".into(), entries: vec![r"d:\wall\a.mp4".into(), "leben".into()] },
+            Category { name: "Zwei".into(), entries: vec!["leben".into(), "weg".into()] },
+        ];
+        let in_cat = group_with_categories(&entry("Ordner", r"D:\Wall\a.mp4"), &folders, &cats);
+        assert_eq!((in_cat.key.as_str(), in_cat.name.as_str(), in_cat.rank), ("kategorie:ruhig", "Ruhig", 0));
+        // In two categories: listed in the first only.
+        assert_eq!(group_with_categories(&entry("eingebaut", "leben"), &folders, &cats).key, "kategorie:ruhig");
+        // Not in one: the automatic group, after every category.
+        let auto = group_with_categories(&entry("Ordner", r"D:\Wall\b.mp4"), &folders, &cats);
+        assert_eq!(auto.key, group_of(&entry("Ordner", r"D:\Wall\b.mp4"), &folders).key);
+        assert!(auto.rank > group_with_categories(&entry("Shader", "weg"), &folders, &cats).rank);
+        assert!(group_with_categories(&entry("eingebaut", "x"), &folders, &cats).rank > cats.len());
+        // Without categories only the offset is new.
+        assert_eq!(group_with_categories(&entry("Shader", "s"), &folders, &[]).key, "shader");
+        // What is gone is skipped when playing a category.
+        let entries = vec![entry("eingebaut", "leben"), entry("Ordner", r"D:\Wall\a.mp4")];
+        assert_eq!(present_values(&cats[0], &entries), vec![r"D:\Wall\a.mp4".to_string(), "leben".to_string()]);
+        assert_eq!(present_values(&cats[1], &entries), vec!["leben".to_string()]);
+    }
 
     #[test]
     fn values_under_a_removed_folder_are_found() {
