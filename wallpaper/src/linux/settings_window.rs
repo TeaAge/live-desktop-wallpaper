@@ -1,16 +1,17 @@
-//! The settings window and library (owned by the settings package of issue #9), the counterpart
-//! of the Windows `launcher.rs`. NOT WRITTEN YET.
+//! The settings window and library, the counterpart of the Windows `launcher.rs`: its own X11
+//! window with a software canvas. It runs as its own process (`--einstellungen`, or without
+//! arguments), writes `wallpaper.ini` and tells the running wallpaper over the control socket.
 //!
-//! It runs as its own process (`--einstellungen`), writes `wallpaper.ini` with
-//! [`crate::settings::Settings::save`] and then tells the running wallpaper:
-//! `control::send(&control::runtime_dir(), "reload")`, or starts one with
-//! [`super::install::start_wallpaper`]. Once it exists, `cli.rs` should open it when the
-//! program starts without arguments (autostart entries already pass `--hintergrund`).
+//! It sleeps until the X server, the preview picture thread or a dialog has something; while it
+//! is open it looks once a second whether the wallpaper still runs.
 
-pub fn run() -> Result<(), String> {
-    Err(format!(
-        "{} {}",
-        crate::i18n::tr("Das Einstellungsfenster gibt es unter Linux noch nicht. Einstellungen:", "The settings window is not available on Linux yet. Settings file:"),
-        crate::settings::path().display()
-    ))
-}
+mod canvas;
+mod grid;
+mod launcher;
+pub(super) mod preview;
+mod text;
+mod theme;
+mod ui;
+mod window;
+
+pub use window::run;

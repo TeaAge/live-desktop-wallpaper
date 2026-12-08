@@ -194,6 +194,11 @@ fn answer(stream: UnixStream, commands: &Sender) -> std::io::Result<()> {
     (&stream).write_all(reply)
 }
 
+/// Whether a wallpaper is running (it listens on its socket).
+pub fn running(dir: &Path) -> bool {
+    UnixStream::connect(dir.join(SOCKET)).is_ok()
+}
+
 /// Send a word to the running wallpaper. False when none is running or it refused.
 pub fn send(dir: &Path, word: &str) -> bool {
     let talk = || -> std::io::Result<bool> {
@@ -231,7 +236,9 @@ mod tests {
         let first = claim(&dir).unwrap().expect("free");
         assert!(claim(&dir).unwrap().is_none(), "taken");
         let (tx, inbox) = channel().unwrap();
+        assert!(!running(&dir));
         first.serve(tx).unwrap();
+        assert!(running(&dir));
         for word in ["reload", "next", "pause", "sound", "quit"] {
             assert!(send(&dir, word), "{word}");
         }
