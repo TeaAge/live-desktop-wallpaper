@@ -29,6 +29,7 @@ use windmill_cat::mood::{Sensitivity, Stage, TREATS_PER_DAY};
 use windmill_cat::raster::Image;
 use windmill_cat::sim::{Cat, Event, Input, Reply, Settings};
 use windmill_cat::toys::ToyKind;
+use windmill_cat::typing::Typing;
 
 /// The command-line switch that starts the cat.
 pub const ARG: &str = "--katze";
@@ -661,8 +662,8 @@ struct App {
     mono: Vec<f32>,
     stereo: Vec<f32>,
     input: Input,
-    last_input: u32,
-    last_key: u32,
+    /// Tells typing from mouse use (never which key).
+    typing: Typing,
     last_cursor: POINT,
     last_button: bool,
     pressing_cat: bool,
@@ -857,8 +858,7 @@ impl App {
             mono: Vec::new(),
             stereo: Vec::new(),
             input: Input::default(),
-            last_input: tick,
-            last_key: tick.wrapping_sub(3_600_000),
+            typing: Typing::new(tick),
             last_cursor: POINT::default(),
             last_button: false,
             pressing_cat: false,
@@ -1059,15 +1059,8 @@ impl App {
             let mut lii = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
             GetLastInputInfo(&mut lii);
             let tick = GetTickCount();
-            if lii.dwTime != self.last_input {
-                // Input that neither moved the pointer nor changed the button: a key (or the
-                // wheel). Which key is never known.
-                let mouse = p.x != self.last_cursor.x || p.y != self.last_cursor.y || button != self.last_button;
-                if !mouse {
-                    self.last_key = lii.dwTime;
-                }
-                self.last_input = lii.dwTime;
-            }
+            let mouse = p.x != self.last_cursor.x || p.y != self.last_cursor.y || button != self.last_button;
+            let keys = self.typing.sample(tick, lii.dwTime, mouse);
             self.last_cursor = p;
             self.last_button = button;
             let (hour, day) = local_time();
@@ -1078,7 +1071,7 @@ impl App {
                 cursor: v2(p.x as f32, p.y as f32),
                 button,
                 idle: tick.wrapping_sub(lii.dwTime) as f32 / 1000.0,
-                keys: tick.wrapping_sub(self.last_key) as f32 / 1000.0,
+                keys,
                 fullscreen: self.fullscreen,
                 away: self.away || self.display_off,
             };
