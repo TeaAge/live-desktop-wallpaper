@@ -74,6 +74,8 @@ pub enum Surface {
     Floor,
     /// The top edge of a window.
     Window(u64),
+    /// A ledge or level of a scene (a cat-themed wallpaper), by the scene's own id.
+    Scene(u32),
 }
 
 /// A horizontal stretch the cat can stand on.
@@ -135,6 +137,11 @@ pub struct World {
 impl World {
     /// Platforms from the desk. `headroom_cm`: free space needed above a surface.
     pub fn build(desk: &Desk, headroom_cm: f32) -> World {
+        World::build_with(desk, headroom_cm, None)
+    }
+
+    /// The same, plus the surfaces of a scene (they join the windows and the taskbar).
+    pub fn build_with(desk: &Desk, headroom_cm: f32, scene: Option<&crate::scene::SceneMap>) -> World {
         let mut platforms = Vec::new();
         let mut bounds = Rect::new(f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for m in &desk.monitors {
@@ -199,6 +206,9 @@ impl World {
                     platforms.push(Platform { y, x0, x1, surface: Surface::Window(w.id), monitor: mi, z: zi, still: w.still, busy: w.foreground });
                 }
             }
+        }
+        if let Some(scene) = scene {
+            platforms.extend(scene.platforms(desk, headroom_cm));
         }
         World { desk: desk.clone(), platforms, headroom_cm, bounds }
     }

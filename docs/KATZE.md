@@ -35,6 +35,15 @@ their numbered settings and memory files include `katze-2.ini` and
 `katze-2-gedaechtnis.txt`. Familiar cats may rest together or take turns chasing each other.
 Removing a companion keeps her saved settings and memory.
 
+Cats also notice each other on their own (`social.rs`, `group.rs`): she looks, walks over and
+touches noses, ignores the other, or hisses and backs off, depending on mood, character and how
+well they know each other (strangers are cautious; the bond is kept in each cat's memory as
+`bindung_<id>=…` lines and grows over the days). This sits beside the meetings the host
+arranges (`encounter.rs`: resting together, grooming, taking turns chasing, keeping apart).
+`scene.rs` is a map of a cat-themed wallpaper (houses, scratching post, tree levels, beds) that a
+host can give her with `Cat::set_scene`; the wallpaper does not feed one yet. The examples
+`meet` and `home` render these (`cargo run --release -p windmill-cat --example meet -- out`).
+
 A rare pixel-art dragon can also visit the desktop. Visits are on by default; set
 `drache=aus` to turn them off (tray: „Seltenen Drachenbesuch erlauben“, Allow rare dragon
 visits). `drachenhaeufigkeit` sets their frequency (0 is rare, the default, up to 2 for more

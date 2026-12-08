@@ -14,6 +14,8 @@ use crate::play::{Eat, Held, InBox, Petted, Play};
 use crate::raster::{Image, Raster};
 use crate::rig::{Anatomy, Pose, Skeleton};
 use crate::rng::Rng;
+use crate::scene::{Habits, SceneMap, Shelter};
+use crate::social::{AnimalId, Bonds, Gesture, Peer, NOTICE_RANGE};
 use crate::toys::{Toy, ToyKind};
 use crate::voice::{synth, Call, Purr};
 use crate::world::{Desk, World};
@@ -143,7 +145,17 @@ pub struct Cat {
     inviting: bool,
     time: f64,
     asleep: bool,
-    social_command: Option<(crate::social::SocialAction, V2)>,
+    social_command: Option<(crate::encounter::SocialAction, V2)>,
+    // Living with others (see `social`). Alone: id 0, no peers, nothing changes.
+    /// Who she is within a group.
+    pub id: AnimalId,
+    peers: Vec<Peer>,
+    bonds: Bonds,
+    gesture: Gesture,
+    // The scene of a cat-themed wallpaper (see `scene`), if one is shown.
+    scene: Option<SceneMap>,
+    habits: Habits,
+    shelter: Option<Shelter>,
 }
 
 impl Cat {
@@ -155,6 +167,8 @@ impl Cat {
             Some(t) => Mood::load(t),
             None => (Mood::default(), Needs::default()),
         };
+        let bonds = memory.map(Bonds::load).unwrap_or_default();
+        let habits = memory.map(Habits::load).unwrap_or_default();
         mood.arrive(now);
         let world = World::build(desk, headroom(&settings));
         let graph = Graph::build(&world, Default::default());
@@ -223,6 +237,13 @@ impl Cat {
             inviting: false,
             time: now,
             asleep: false,
+            id: 0,
+            peers: Vec::new(),
+            bonds,
+            gesture: Gesture::None,
+            scene: None,
+            habits,
+            shelter: None,
         }
     }
 
@@ -232,7 +253,95 @@ impl Cat {
         m.last_seen = self.time;
         let mut memory = m.save(&self.needs);
         memory.push_str(&self.house_memory.save());
+        memory.push_str(&self.bonds.save());
+        memory.push_str(&self.habits.save());
         memory
+    }
+
+    /// Ask her to do something now (she may do it a moment later, when she is not busy with a
+    /// fright or a game). For demos, tests and whatever wants to nudge her.
+    pub fn suggest(&mut self, kind: Kind) {
+        self.brain.want = Some(kind);
+    }
+
+    /// The scene she lives in now (a map of a cat-themed wallpaper), or none. Its ledges join
+    /// the windows and the taskbar as surfaces; a map that appears makes her happy; one that
+    /// goes away takes its surfaces with it.
+    pub fn set_scene(&mut self, scene: Option<SceneMap>) {
+        let scene = scene.filter(|s| !s.is_empty());
+        if scene == self.scene {
+            return;
+        }
+        let appeared = self.scene.is_none() && scene.is_some();
+        let new = World::build_with(&self.world.desk, headroom(&self.settings), scene.as_ref());
+        self.body.rehome(&self.world, &new);
+        self.graph = Graph::build(&new, Default::default());
+        self.world = new;
+        self.scene = scene;
+        if self.scene.is_none() {
+            self.shelter = None;
+        }
+        if appeared {
+            self.brain.want = Some(Kind::Happy);
+        }
+    }
+
+    pub fn scene(&self) -> Option<&SceneMap> {
+        self.scene.as_ref()
+    }
+
+    /// Her habits in the scene (which house she likes).
+    pub fn habits(&self) -> &Habits {
+        &self.habits
+    }
+
+    /// Inside a cat house of the scene (or on her way in or out): which one and how far in.
+    /// While she is in, the host draws only what shows in the door
+    /// ([`SceneMap::hide_inside`]).
+    pub fn shelter(&self) -> Option<Shelter> {
+        self.shelter
+    }
+
+    /// What she remembers about the other animals.
+    pub fn bonds(&self) -> &Bonds {
+        &self.bonds
+    }
+
+    /// What the others look like to her this frame (set before every `update`; leave empty
+    /// when she lives alone).
+    pub fn set_peers(&mut self, peers: Vec<Peer>) {
+        self.peers = peers;
+    }
+
+    /// The animals that live in the scene, as she sees them.
+    fn residents(&self) -> Vec<Peer> {
+        self.scene.as_ref().map(|s| s.residents.iter().map(|r| r.peer()).collect()).unwrap_or_default()
+    }
+
+    /// The others as she sees them (what [`Cat::set_peers`] last gave her).
+    pub fn peers(&self) -> &[Peer] {
+        &self.peers
+    }
+
+    /// What the others see of her.
+    pub fn peer(&self) -> Peer {
+        Peer {
+            id: self.id,
+            pos: self.body.pos,
+            dir: self.body.dir,
+            scale: self.body.scale.x,
+            kind: self.brain.act.kind(),
+            stage: self.stage(),
+            asleep: self.asleep,
+            playing: self.playing(),
+            moving: self.body.busy_moving(),
+            gesture: self.gesture,
+        }
+    }
+
+    /// Is she there to be seen (not hidden, not gone for a full-screen program)?
+    pub fn visible(&self) -> bool {
+        !self.hidden && self.fade > 0.3 && self.shelter.is_none_or(|s| s.depth < 0.8)
     }
 
     pub fn world(&self) -> &World {
@@ -260,7 +369,7 @@ impl Cat {
         if *desk == self.world.desk {
             return;
         }
-        let new = World::build(desk, headroom(&self.settings));
+        let new = World::build_with(desk, headroom(&self.settings), self.scene.as_ref());
         // A window that is new, or moved a lot: something to look at.
         for w in &desk.windows {
             match self.world.desk.windows.iter().find(|o| o.id == w.id) {
@@ -439,6 +548,7 @@ impl Cat {
         self.fade = approach(self.fade, if invisible { 0.0 } else { 1.0 }, dt * 2.5);
         if invisible && self.fade <= 0.0 {
             self.paused = true;
+            self.gesture = Gesture::None;
             self.needs.tick(dt, &self.me, true, 0.0, input.hour);
             self.purr_level = 0.0;
             if self.playing() {
@@ -545,6 +655,9 @@ impl Cat {
                     play_sounds: self.settings.play_sounds,
                     size: self.settings.size,
                     last_call: &mut last_call,
+                    bonds: &mut self.bonds,
+                    scene: self.scene.as_ref(),
+                    habits: &mut self.habits,
                 };
                 Petted::new(&mut c, asleep)
             };
@@ -562,6 +675,13 @@ impl Cat {
             }
         }
         let _ = kind;
+
+        // Others in sight become familiar over the days.
+        for p in self.peers.iter().chain(self.residents().iter()) {
+            if !p.asleep && (p.pos - self.body.pos).len() / s < NOTICE_RANGE {
+                self.bonds.see(p.id, dt, self.me.curious);
+            }
+        }
 
         // ---- think and move ---------------------------------------------------------------------
         let senses = self.senses(input, user);
@@ -592,6 +712,9 @@ impl Cat {
                 play_sounds: self.settings.play_sounds,
                 size: self.settings.size,
                 last_call: &mut last_call,
+                    bonds: &mut self.bonds,
+                    scene: self.scene.as_ref(),
+                    habits: &mut self.habits,
             };
             self.brain.update(&mut c);
             let mut d = c.d;
@@ -615,6 +738,8 @@ impl Cat {
             self.pose = self.anim.update(dt, &d);
         }
         self.last_call = last_call;
+        self.gesture = out.gesture;
+        self.shelter = out.shelter;
         if out.play_over {
             self.end_play();
         }
@@ -703,6 +828,8 @@ impl Cat {
         let r = view_rot(&self.pl);
         let cursor_cat = unproject(&self.pl, &r, input.cursor, 25.0);
         Senses {
+            id: self.id,
+            peers: self.peers.iter().cloned().chain(self.residents()).collect(),
             now: input.now,
             hour: input.hour,
             day: input.day,
@@ -935,17 +1062,17 @@ impl Cat {
     }
 
     /// Snapshot for the host's shared social group; stable IDs belong to the host.
-    pub fn social_view(&self, id: u64) -> crate::social::AnimalView {
+    pub fn social_view(&self, id: u64) -> crate::encounter::AnimalView {
         let busy = matches!(self.activity(), Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle | Kind::Recover);
-        crate::social::AnimalView {
+        crate::encounter::AnimalView {
             id, pos: self.body.pos, surface: self.body.surface, scale: self.body.scale.x,
             ready: !self.hidden && !self.paused && !self.dragging && self.body.on_ground() && !busy,
         }
     }
 
     /// Apply one group signal. Existing direct user interactions always take precedence.
-    pub fn apply_social(&mut self, signal: crate::social::SocialSignal, now: f64) {
-        use crate::social::SocialAction;
+    pub fn apply_social(&mut self, signal: crate::encounter::SocialSignal, now: f64) {
+        use crate::encounter::SocialAction;
         if !self.social_view(signal.id).ready { self.social_command = None; return; }
         let changed = self.social_command.map_or(true, |(action, target)| action != signal.action || (target - signal.target).len() > 25.0);
         if !changed { return; }
