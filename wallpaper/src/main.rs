@@ -16,6 +16,7 @@ mod katze;
 mod library;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesh;
+mod mixing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mp4;
 #[cfg_attr(not(windows), allow(dead_code))]

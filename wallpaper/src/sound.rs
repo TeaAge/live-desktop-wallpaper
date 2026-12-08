@@ -6,7 +6,7 @@
 //! silent wallpaper costs nothing.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -14,13 +14,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windmill_core::{render_note, Instrument};
+use windmill_core::Instrument;
 
 use crate::com::{check, dll_fn, guid, Com};
+use crate::mixing::{add_voice, master, mix_voices, Notes, Voice};
 use crate::vcall;
 use crate::win32::*;
 
-pub const RATE: u32 = 48_000;
+pub use crate::mixing::RATE;
 
 const CLSID_MM_DEVICE_ENUMERATOR: GUID = guid(0xbcde0395, 0xe52f, 0x467c, [0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e]);
 const IID_IMM_DEVICE_ENUMERATOR: GUID = guid(0xa95664d2, 0x9614, 0x4f35, [0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6]);
@@ -76,14 +77,6 @@ unsafe fn activate(dev: &Com, iid: &GUID) -> Result<Com, String> {
 
 // ---- mixer ------------------------------------------------------------------------------------
 
-struct Voice {
-    samples: Arc<Vec<f32>>,
-    pos: usize,
-    delay: usize,
-    gl: f32,
-    gr: f32,
-}
-
 /// Interleaved stereo PCM at [`RATE`] that a producer (a video's audio track) fills.
 pub struct Stream {
     buf: Mutex<VecDeque<f32>>,
@@ -133,22 +126,7 @@ impl Mixer {
     fn mix(&mut self, out: &mut [f32]) {
         out.fill(0.0);
         let frames = out.len() / 2;
-        for v in &mut self.voices {
-            let mut i = 0;
-            if v.delay > 0 {
-                let skip = v.delay.min(frames);
-                v.delay -= skip;
-                i = skip;
-            }
-            while i < frames && v.pos < v.samples.len() {
-                let s = v.samples[v.pos];
-                out[2 * i] += s * v.gl;
-                out[2 * i + 1] += s * v.gr;
-                v.pos += 1;
-                i += 1;
-            }
-        }
-        self.voices.retain(|v| v.pos < v.samples.len());
+        mix_voices(&mut self.voices, out);
         self.streams.retain(|s| !s.gone.load(Ordering::Relaxed));
         for s in &self.streams {
             if !s.playing.load(Ordering::Relaxed) {
@@ -179,7 +157,7 @@ unsafe impl Sync for Shared {}
 /// The wallpaper's sound output. Created when sound is switched on.
 pub struct SoundOut {
     shared: Arc<Shared>,
-    notes: RefCell<HashMap<(u32, u32), Arc<Vec<f32>>>>,
+    notes: RefCell<Notes>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -189,7 +167,7 @@ impl SoundOut {
         let shared = Arc::new(Shared { mixer: Mutex::new(Mixer::default()), volume: AtomicU32::new(volume.to_bits()), wake, quit: AtomicBool::new(false) });
         let s = shared.clone();
         let thread = std::thread::Builder::new().name("ton".into()).spawn(move || unsafe { render_thread(&s) }).ok();
-        SoundOut { shared, notes: RefCell::new(HashMap::new()), thread }
+        SoundOut { shared, notes: RefCell::default(), thread }
     }
 
     /// Master volume 0..1 (also used to fade out when conditions mute the sound).
@@ -206,22 +184,9 @@ impl SoundOut {
         if self.volume() <= 0.0 {
             return;
         }
-        let key = (instrument as u32, note);
-        let samples = self
-            .notes
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let mut v = Vec::new();
-                render_note(instrument, note, RATE as f64, &mut v);
-                Arc::new(v)
-            })
-            .clone();
-        let a = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+        let voice = self.notes.borrow_mut().voice(instrument, note, pan, delay, gain);
         if let Ok(mut m) = self.shared.mixer.lock() {
-            if m.voices.len() < 48 {
-                m.voices.push(Voice { samples, pos: 0, delay: (delay.max(0.0) * RATE as f32) as usize, gl: gain * a.cos(), gr: gain * a.sin() });
-            }
+            add_voice(&mut m.voices, voice);
         }
         unsafe { SetEvent(self.shared.wake) };
     }
@@ -298,13 +263,7 @@ impl Output {
             m.mix(scratch);
         }
         let target = f32::from_bits(shared.volume.load(Ordering::Relaxed));
-        let step = 1.0 / (RATE as f32 * 0.25); // full fade in 250 ms
-        for f in scratch.chunks_exact_mut(2) {
-            *gain += (target - *gain).clamp(-step, step);
-            let g = *gain * *gain; // perceptual curve
-            f[0] = soft_clip(f[0] * g);
-            f[1] = soft_clip(f[1] * g);
-        }
+        master(scratch, gain, target);
         std::ptr::copy_nonoverlapping(scratch.as_ptr(), data, scratch.len());
         vcall!(self.render, 4, fn(u32, u32) -> i32, n, 0);
         Ok(())
@@ -317,14 +276,6 @@ impl Drop for Output {
             vcall!(self.client, 11, fn() -> i32);
             CloseHandle(self.event);
         }
-    }
-}
-
-fn soft_clip(x: f32) -> f32 {
-    if x.abs() <= 0.8 {
-        x
-    } else {
-        x.signum() * (0.8 + 0.2 * ((x.abs() - 0.8) / 0.2).tanh())
     }
 }
 

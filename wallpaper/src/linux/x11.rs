@@ -217,6 +217,12 @@ impl X {
 
     // ---- the desktop -------------------------------------------------------------------------
 
+    /// Pixels per logical pixel from the desktop's font DPI (`Xft.dpi`).
+    pub fn scale(&self) -> f32 {
+        let dpi = x11rb::resource_manager::new_from_default(&self.conn).ok().and_then(|db| db.get_value::<f32>("Xft.dpi", "Xft.Dpi").ok().flatten());
+        (dpi.unwrap_or(96.0) / 96.0).clamp(1.0, 4.0)
+    }
+
     /// The monitors with their work areas (panels excluded where the window manager says so).
     fn monitors(&self, size: f32, primary_only: bool) -> Vec<Monitor> {
         let mut rects: Vec<(Rect, f32, bool)> = Vec::new();

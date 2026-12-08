@@ -112,6 +112,8 @@ struct Fade {
 struct Screen {
     place: Placement,
     backdrop: Backdrop,
+    /// Device pixels per logical pixel.
+    scale: f32,
     surface: Option<Surface>,
     scene: Option<Box<dyn Scene>>,
     /// The library value shown.
@@ -130,7 +132,7 @@ struct Screen {
 
 impl Screen {
     fn area(&self) -> Area {
-        Area { w: u32::from(self.backdrop.w), h: u32::from(self.backdrop.h), scale: 1.0 }
+        Area { w: u32::from(self.backdrop.w), h: u32::from(self.backdrop.h), scale: self.scale }
     }
 }
 
@@ -232,7 +234,8 @@ impl App {
         let places = rotation::layout(&app.settings, &app.x.monitor_rects());
         for place in places {
             let backdrop = app.x.backdrop(place.rect)?;
-            app.screens.push(Screen { place, backdrop, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, last_frame: now });
+            let scale = app.x.scale();
+            app.screens.push(Screen { place, backdrop, scale, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, last_frame: now });
         }
         let opened = app.open_gpu().and_then(|gpu| {
             let renderer = gpu.renderer();
@@ -282,7 +285,8 @@ impl App {
         for place in places {
             let backdrop = self.x.backdrop(place.rect)?;
             let previous = old.next();
-            let mut s = Screen { place, backdrop, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, last_frame: Instant::now() };
+            let scale = self.x.scale();
+            let mut s = Screen { place, backdrop, scale, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, last_frame: Instant::now() };
             if let Some(p) = previous {
                 (s.scene, s.value, s.title, s.error) = (p.scene, p.value, p.title, p.error);
                 let area = s.area();

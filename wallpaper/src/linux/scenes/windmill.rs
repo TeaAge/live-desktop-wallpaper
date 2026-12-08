@@ -1,10 +1,10 @@
 //! The windmill (IMO 2011, problem 2) on Linux: the simulation from `windmill-core`, drawn as
 //! meshes by the GPU or by the software rasterizer, with the progress display and the timed
-//! style and point changes of the Windows scene (`scenes/windmill.rs`). Notes are not played.
+//! style and point changes and the notes of the Windows scene (`scenes/windmill.rs`).
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
+use windmill_core::{Config, Instrument, Rotation, StartMode, Windmill, STYLES};
 
 use crate::linux::gl::{Blend, Texture};
 use crate::linux::raster::{fingerprint, Frame, Texture as SoftTexture};
@@ -16,6 +16,37 @@ use crate::settings::Settings;
 pub const MANUAL_FADE: f32 = 0.6;
 const AUTO_FADE: f32 = 2.5;
 const FLASH_SIZE: usize = 64;
+/// As on Windows.
+const NOTES_PER_SECOND: f64 = 8.0;
+const NOTE_GAIN: f32 = 0.22;
+
+#[path = "windmill_sound.rs"]
+mod sound;
+
+fn notes_per_second(on: bool) -> f64 {
+    if on {
+        NOTES_PER_SECOND
+    } else {
+        0.0
+    }
+}
+
+/// Seconds since the computer started, including the time it slept (as Windows' clocks do;
+/// `Instant` stands still during suspend).
+fn since_boot() -> f64 {
+    #[repr(C)]
+    struct Timespec {
+        sec: i64,
+        nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clock: i32, out: *mut Timespec) -> i32;
+    }
+    let mut t = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: a valid `struct timespec` of 64-bit Linux; 7 is CLOCK_BOOTTIME.
+    unsafe { clock_gettime(7, &mut t) };
+    t.sec as f64 + t.nsec as f64 * 1e-9
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Change {
@@ -31,13 +62,9 @@ fn sim_config(s: &Settings) -> Config {
         speed: s.speed.to_radians(),
         rotation: if s.clockwise { Rotation::Clockwise } else { Rotation::CounterClockwise },
         trail_seconds: s.trail,
-        max_sounds_per_sec: 0.0,
+        max_sounds_per_sec: notes_per_second(s.sound),
         ..Config::default()
     }
-}
-
-fn uptime() -> f64 {
-    std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap_or(0.0)
 }
 
 /// What the software rasterizer keeps between frames.
@@ -56,13 +83,18 @@ pub struct WindmillScene {
     settings: Settings,
     area: Area,
     clock: Instant,
+    /// [`since_boot`] when the scene was made.
+    born: f64,
+    /// 0 until the engine allows sound (never for previews and thumbnails).
+    volume: f32,
     /// Simulated seconds so far, on the same clock as [`WindmillScene::target_time`].
     sim_elapsed: f64,
     /// Seconds added to the wall clock: uptime at start, debug hours, pre-roll.
     time_offset: f64,
     extra_offset: f64,
-    paused_total: Duration,
-    pause_start: Option<Instant>,
+    paused_total: f64,
+    /// [`since_boot`] when the pause began.
+    pause_start: Option<f64>,
     since_reseed: f64,
     since_style: f64,
     pending: Option<(Change, f32)>,
@@ -91,10 +123,12 @@ impl WindmillScene {
             settings: settings.clone(),
             area,
             clock: now,
+            born: since_boot(),
+            volume: 0.0,
             sim_elapsed: 0.0,
             time_offset: 0.0,
             extra_offset: 0.0,
-            paused_total: Duration::ZERO,
+            paused_total: 0.0,
             pause_start: None,
             since_reseed: 0.0,
             since_style: 0.0,
@@ -120,30 +154,39 @@ impl WindmillScene {
     }
 
     fn base_offset(&self) -> f64 {
-        let boot = if self.settings.progress_from_boot { uptime() - self.clock.elapsed().as_secs_f64() } else { 0.0 };
-        boot.max(0.0) + self.extra_offset
+        let boot = if self.settings.progress_from_boot { self.born } else { 0.0 };
+        boot + self.extra_offset
     }
 
     fn target_time(&self) -> f64 {
-        let now = Instant::now();
-        let mut paused = self.paused_total;
-        if let Some(p) = self.pause_start {
-            paused += now - p;
-        }
-        (now - self.clock).saturating_sub(paused).as_secs_f64() + self.time_offset
+        let now = since_boot();
+        let paused = self.paused_total + self.pause_start.map_or(0.0, |p| now - p);
+        (now - self.born - paused).max(0.0) + self.time_offset
     }
 
     /// Advance exactly `dt` seconds, feeding every hit to the progress display.
     pub fn advance(&mut self, dt: f64) {
+        self.advance_noting(dt, None);
+    }
+
+    /// [`WindmillScene::advance`], collecting the audible hits (time in `dt`, note, pan).
+    fn advance_noting(&mut self, dt: f64, mut notes: Option<&mut Vec<(f64, u32, f64)>>) {
         let mut left = dt;
+        let mut t0 = 0.0;
         while left > 1e-9 {
             let step = left.min(0.25);
             let grow = progress::grow_hits(self.settings.speed);
             for e in self.sim.step(step) {
                 self.progress.hit(e.point, grow);
+                if let Some(n) = notes.as_deref_mut() {
+                    if e.audible {
+                        n.push((t0 + e.time, e.note, e.pan));
+                    }
+                }
             }
             self.sim_elapsed += step;
             left -= step;
+            t0 += step;
             self.auto_changes(step);
         }
     }
@@ -181,7 +224,14 @@ impl WindmillScene {
             behind
         };
         if step > 0.0 {
-            self.advance(step);
+            // No notes for a jump: they would all sound at once.
+            let audible = self.volume > 0.0 && step < 0.3;
+            let mut notes = Vec::new();
+            self.advance_noting(step, audible.then_some(&mut notes));
+            let instrument = Instrument::from_u32(self.settings.instrument);
+            for (t, note, pan) in notes {
+                sound::note(instrument, note, pan as f32, t as f32, NOTE_GAIN);
+            }
         } else {
             self.sim.step(0.0);
         }
@@ -234,19 +284,17 @@ impl WindmillScene {
     }
 
     pub fn set_paused(&mut self, paused: bool) {
-        let now = Instant::now();
         match (paused, self.pause_start) {
-            (true, None) => self.pause_start = Some(now),
+            (true, None) => self.pause_start = Some(since_boot()),
             (false, Some(p)) => {
-                self.paused_total += now - p;
+                self.paused_total += since_boot() - p;
                 self.pause_start = None;
             }
             _ => {}
         }
-        self.last_frame = now;
+        self.last_frame = Instant::now();
     }
 
-    #[allow(dead_code)] // tray menu
     pub fn reset_progress(&mut self) {
         self.progress = Progress::new(self.sim.points().len());
     }
@@ -338,6 +386,11 @@ impl Scene for WindmillScene {
         format!("{} · {}", STYLES[self.settings.style % STYLES.len()].name, self.progress_text())
     }
 
+    fn set_volume(&mut self, volume: f32) {
+        self.volume = volume;
+        sound::set_volume(volume);
+    }
+
     fn has_background(&self) -> bool {
         true
     }
@@ -394,6 +447,9 @@ impl Scene for WindmillScene {
         if new.trail != old.trail {
             self.sim.set_trail_seconds(new.trail);
         }
+        if new.sound != old.sound {
+            self.sim.set_max_sounds_per_sec(notes_per_second(new.sound));
+        }
         if new.reseed_minutes != old.reseed_minutes {
             self.since_reseed = 0.0;
         }
@@ -449,6 +505,7 @@ impl Scene for WindmillScene {
 mod tests {
     use super::*;
     use crate::linux::gl::test_surface;
+    use std::time::Duration;
 
     fn scene(w: u32, h: u32, style: usize) -> WindmillScene {
         WindmillScene::new(Area { w, h, scale: 1.0 }, &Settings { style, ..Settings::default() })
