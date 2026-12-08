@@ -462,6 +462,15 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Tap => tr("klopft ungeduldig mit der Pfote", "is tapping her paw impatiently"),
         Kind::Scoot => tr("rutscht auf dem Hinterteil", "is scooting along"),
         Kind::InBox => tr("sitzt im Karton", "is sitting in the box"),
+        Kind::Notice => tr("bemerkt ein anderes Tier", "has noticed another animal"),
+        Kind::Approach => tr("geht zu einem anderen Tier", "is walking over to another animal"),
+        Kind::Nose => tr("begrüßt ein anderes Tier mit der Nase", "is greeting another animal nose to nose"),
+        Kind::Ignore => tr("schaut absichtlich weg", "is looking the other way on purpose"),
+        Kind::Hiss => tr("faucht", "is hissing"),
+        Kind::House => tr("ist beim Katzenhaus", "is at the cat house"),
+        Kind::Scratch => tr("kratzt am Kratzbaum", "is scratching the post"),
+        Kind::Perch => tr("sitzt hoch oben", "is sitting up high"),
+        Kind::Happy => tr("freut sich", "is happy"),
     }
 }
 
@@ -681,7 +690,7 @@ struct App {
     visitor: Option<Visitor>,
     companion_class: Vec<u16>,
     companions: Vec<Companion>,
-    social: windmill_cat::social::SocialGroup,
+    social: windmill_cat::encounter::SocialGroup,
     social_path: PathBuf,
     dragon: Option<DragonHost>,
     slide: Option<SlideHost>,
@@ -825,7 +834,7 @@ impl App {
         };
         let house_link = if cfg.live_in_cat_house { HouseLink::open() } else { None };
         let social_path = dir.join("katze-beziehungen.txt");
-        let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::social::SocialGroup::default, |s| windmill_cat::social::SocialGroup::load(&s));
+        let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::encounter::SocialGroup::default, |s| windmill_cat::encounter::SocialGroup::load(&s));
         let mut app = App {
             ctrl,
             icon: make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) * 2, cfg.coat, false),
@@ -1176,6 +1185,16 @@ impl App {
     }
 
     fn step_companions(&mut self, dt: f32) {
+        // Every cat sees the others (what they do, how well she knows them); a slot is her id.
+        self.cat.id = 1;
+        for c in &mut self.companions {
+            c.cat.id = u32::from(c.slot);
+        }
+        let seen: Vec<_> = std::iter::once(&self.cat).chain(self.companions.iter().map(|c| &c.cat)).filter(|c| c.visible()).map(|c| c.peer()).collect();
+        for cat in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)) {
+            let me = cat.id;
+            cat.set_peers(seen.iter().filter(|p| p.id != me).cloned().collect());
+        }
         if self.companions.is_empty() {
             self.cat.clear_social();
             return;

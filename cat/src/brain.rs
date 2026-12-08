@@ -16,6 +16,8 @@ use crate::math::*;
 use crate::mood::{day_activity, Mood, Needs, Personality, Sensitivity, Stage};
 use crate::nav::Graph;
 use crate::rig::{Ear, Pose, FL, FR, HL, HR};
+use crate::scene::{Habits, SceneMap, Shelter};
+use crate::social::{AnimalId, Bonds, Gesture, Peer};
 use crate::rng::Rng;
 use crate::toys::Toy;
 use crate::voice::Call;
@@ -46,6 +48,10 @@ pub enum Part {
 /// What she perceives this frame (filled by the simulation).
 #[derive(Clone, Debug)]
 pub struct Senses {
+    /// Her own id in a group (0 when she lives alone).
+    pub id: AnimalId,
+    /// The other animals she can see (empty when she lives alone).
+    pub peers: Vec<Peer>,
     pub now: f64,
     pub hour: f32,
     pub day: i64,
@@ -84,6 +90,10 @@ pub struct Out {
     pub next: Option<Box<dyn Act>>,
     /// Arousal, for the frame rate.
     pub lively: f32,
+    /// What she is doing towards another animal this frame (others can see it).
+    pub gesture: Gesture,
+    /// She is in (or going in or out of) a cat house of the scene.
+    pub shelter: Option<Shelter>,
 }
 
 pub struct Ctx<'a> {
@@ -107,6 +117,11 @@ pub struct Ctx<'a> {
     pub play_sounds: bool,
     pub size: f32,
     pub last_call: &'a mut f64,
+    /// What she remembers about the other animals.
+    pub bonds: &'a mut Bonds,
+    /// The scene of a cat-themed wallpaper, if there is one, and what she has got used to in it.
+    pub scene: Option<&'a SceneMap>,
+    pub habits: &'a mut Habits,
 }
 
 impl Ctx<'_> {
@@ -216,9 +231,27 @@ pub enum Kind {
     Scoot,
     /// Hopping into a cardboard box and sitting in it.
     InBox,
+    /// Looks at another animal.
+    Notice,
+    /// Walks up to another animal.
+    Approach,
+    /// Touches noses with another animal.
+    Nose,
+    /// Looks the other way on purpose.
+    Ignore,
+    /// Hisses at another animal and backs off.
+    Hiss,
+    /// Goes into a cat house, rests, peeks out, comes out.
+    House,
+    /// Scratches the scratching post.
+    Scratch,
+    /// Climbs the levels of the tree and sits or sleeps up there.
+    Perch,
+    /// Joy when a cat scene appears.
+    Happy,
 }
 
-pub const KINDS: usize = 44;
+pub const KINDS: usize = 53;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -266,6 +299,15 @@ impl Kind {
         Kind::Tap,
         Kind::Scoot,
         Kind::InBox,
+        Kind::Notice,
+        Kind::Approach,
+        Kind::Nose,
+        Kind::Ignore,
+        Kind::Hiss,
+        Kind::House,
+        Kind::Scratch,
+        Kind::Perch,
+        Kind::Happy,
     ];
 
     pub const GESTURES: [Kind; 21] = [
@@ -339,6 +381,15 @@ impl Kind {
             Kind::Tap => "tap",
             Kind::Scoot => "scoot",
             Kind::InBox => "box",
+            Kind::Notice => "notice",
+            Kind::Approach => "approach",
+            Kind::Nose => "nose",
+            Kind::Ignore => "ignore",
+            Kind::Hiss => "hiss",
+            Kind::House => "house",
+            Kind::Scratch => "scratch",
+            Kind::Perch => "perch",
+            Kind::Happy => "happy",
         }
     }
 
@@ -1759,6 +1810,8 @@ impl Brain {
         if c.mood.welcome {
             v.push((Kind::Greet, 2.0));
         }
+        v.extend(crate::social::urges(c, now));
+        v.extend(crate::scene::urges(c, &|k| self.since(k, now)));
         if c.body.on_ground() && !c.body.busy_moving() {
             let platform = c.body.platform(c.w).map(|i| &c.w.platforms[i]);
             let narrow = platform.is_some_and(|p| p.width() < 65.0 * c.scale());
@@ -1898,6 +1951,16 @@ impl Brain {
                 Box::new(Poke::new(c.rng, c.body.dir))
             }
             Kind::Avoid => Box::new(Avoid::new()),
+            Kind::Notice | Kind::Approach | Kind::Nose | Kind::Ignore | Kind::Hiss => match crate::social::make(c, k) {
+                Some(a) => a,
+                // Nobody there any more: back to what she was doing.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
+            Kind::House | Kind::Scratch | Kind::Perch | Kind::Happy => match crate::scene::make(c, k) {
+                Some(a) => a,
+                // Nothing like that in the scene (any more), or no way there.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
             Kind::Startle => Box::new(Startle::new(c.rng)),
             Kind::Recover => Box::new(Recover::new(c.rng)),
             Kind::InBox if c.toys.iter().any(|t| t.kind == crate::toys::ToyKind::Cardbox && t.alive) => {
