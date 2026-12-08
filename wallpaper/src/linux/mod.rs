@@ -98,7 +98,7 @@ pub fn run() {
             Ok(())
         }
         Action::Settings => settings_window::run(),
-        Action::Uninstall => install::uninstall(),
+        Action::Uninstall => install::uninstall().map(|()| println!("{}", tr("Die Windmühle wurde entfernt.", "The wallpaper was removed."))),
         Action::Autostart { cat, on } => install::set_autostart(cat, on).map(|p| println!("{}: {}", if on { "autostart on" } else { "autostart off" }, p.display())),
         Action::SetFile(path) => set_wallpaper(&path),
         Action::Wallpaper => wallpaper(args.options),

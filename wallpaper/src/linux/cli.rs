@@ -95,6 +95,7 @@ pub fn help() -> String {
          \x20 --stunden H          so starten, als liefe sie schon H Stunden\n\
          \x20 --katze              die Desktop-Katze\n\
          \x20 --autostart [an|aus], --autostart-katze [an|aus]   mit der Sitzung starten\n\
+         \x20 --deinstallieren     alles entfernen, auch die Einstellungen\n\
          \x20 DATEI                diese Datei als Hintergrund",
         "windmill-wallpaper [options] [FILE]\n\
          Without options the settings open.\n\n\
@@ -107,6 +108,7 @@ pub fn help() -> String {
          \x20 --stunden H          start as if it had run for H hours\n\
          \x20 --katze              the desktop cat\n\
          \x20 --autostart [on|off], --autostart-katze [on|off]   start with the session\n\
+         \x20 --uninstall          remove everything, the settings too\n\
          \x20 FILE                 make this file the wallpaper",
     );
     format!("{text}\n\n{} {}", tr("Einstellungen:", "Settings:"), crate::settings::path().display())

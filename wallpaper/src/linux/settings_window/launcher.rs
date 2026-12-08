@@ -1309,8 +1309,8 @@ impl Launcher {
     fn apply(&mut self) {
         self.apply_at = None;
         let s = self.read();
-        let exe = match install::install() {
-            Ok(exe) => exe,
+        let install::Installed { exe, log_in_again } = match install::install() {
+            Ok(installed) => installed,
             Err(e) => {
                 self.error(&format!("{}\n{e}", tr("Die Windmühle konnte nicht eingerichtet werden:", "The wallpaper could not be set up:")));
                 return;
@@ -1355,6 +1355,9 @@ impl Launcher {
         self.running = control::running(&runtime);
         self.outdated = self.running && install::outdated();
         self.refresh_status();
+        if log_in_again && self.ui.modal.is_none() {
+            self.message(tr("Die GNOME-Erweiterung für das Hintergrundbild ist eingerichtet. Melde dich einmal ab und wieder an, damit sie wirkt.", "The GNOME extension for the wallpaper is set up. Log out and in once so that it takes effect."), TAG_NOTE);
+        }
     }
 
     fn refresh_status(&mut self) {
@@ -1533,7 +1536,7 @@ impl Launcher {
                 self.show(&d, true);
                 self.changed();
             }
-            (TAG_UNINSTALL, 0) => match install::remove() {
+            (TAG_UNINSTALL, 0) => match install::uninstall() {
                 Ok(()) => self.message(tr("Die Windmühle wurde entfernt.", "The wallpaper was removed."), TAG_REMOVED),
                 Err(e) => self.error(&e),
             },
