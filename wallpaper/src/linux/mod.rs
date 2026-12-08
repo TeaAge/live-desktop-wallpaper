@@ -4,6 +4,7 @@
 //! transparent window for her sprite, a map of the desktop's windows to walk on, pointer and idle
 //! time. Still missing on Linux: tray icon, sound, toys, Wayland. See the issue for the plan.
 
+mod gl;
 mod raster;
 mod wallpaper;
 mod x11;
@@ -23,7 +24,7 @@ const MEMORY_FILE: &str = "katze-gedaechtnis.txt";
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("windmill-wallpaper [--katze]\nWithout arguments: the windmill wallpaper (X11, software rendering).\n--katze: the desktop cat (X11).\n--autostart [an|aus], --autostart-katze [an|aus]: start with the desktop session.\nQuit with Ctrl+C or `pkill windmill-wallpaper`.\nSettings: {}", settings::dir().display());
+        println!("windmill-wallpaper [--katze]\nWithout arguments: the windmill wallpaper (X11, OpenGL).\n--katze: the desktop cat (X11).\n--autostart [an|aus], --autostart-katze [an|aus]: start with the desktop session.\nQuit with Ctrl+C or `pkill windmill-wallpaper`.\nSettings: {}", settings::dir().display());
         return;
     }
 
