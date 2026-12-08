@@ -6,6 +6,7 @@
 //! shows a black rectangle.
 
 use std::collections::HashMap;
+use std::os::fd::{AsRawFd, RawFd};
 
 use super::raster::Frame;
 use windmill_cat::raster::Image;
@@ -16,6 +17,7 @@ use x11rb::protocol::screensaver::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
@@ -73,6 +75,28 @@ pub struct Sensed {
     pub desk: Desk,
     /// A full-screen program is in front.
     pub fullscreen: bool,
+}
+
+/// What the wallpaper wants to hear from the server (see [`X::watch_desktop`]).
+#[derive(Default, Debug)]
+pub struct Events {
+    /// Windows of ours whose content has to be drawn again.
+    pub exposed: Vec<u32>,
+    pub monitors_changed: bool,
+    /// The stacking order or the active window changed (also by Wayland windows on GNOME).
+    pub desktop_changed: bool,
+}
+
+impl Events {
+    pub fn is_empty(&self) -> bool {
+        self.exposed.is_empty() && !self.monitors_changed && !self.desktop_changed
+    }
+
+    pub fn add(&mut self, other: Events) {
+        self.exposed.extend(other.exposed);
+        self.monitors_changed |= other.monitors_changed;
+        self.desktop_changed |= other.desktop_changed;
+    }
 }
 
 impl X {
@@ -265,6 +289,57 @@ impl X {
         Sensed { desk: Desk { monitors, windows }, fullscreen }
     }
 
+    // ---- the wallpaper's events -----------------------------------------------------------------
+
+    /// Report monitor changes and changes of the window stack in [`X::events`].
+    pub fn watch_desktop(&self) {
+        let _ = self.conn.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+        if self.has_randr {
+            let _ = randr::select_input(&self.conn, self.root, randr::NotifyMask::SCREEN_CHANGE);
+        }
+        self.flush();
+    }
+
+    /// The events that have arrived (without waiting).
+    pub fn events(&self) -> Events {
+        let mut found = Events::default();
+        while let Ok(Some(event)) = self.conn.poll_for_event() {
+            match event {
+                Event::Expose(e) if e.count == 0 => found.exposed.push(e.window),
+                Event::RandrScreenChangeNotify(_) => found.monitors_changed = true,
+                Event::PropertyNotify(e) if e.atom == self.atoms.client_list_stacking || e.atom == self.atoms.active_window => found.desktop_changed = true,
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// The connection, to sleep on.
+    pub fn fd(&self) -> RawFd {
+        self.conn.stream().as_raw_fd()
+    }
+
+    /// The monitors, the primary one first.
+    pub fn monitor_rects(&self) -> Vec<Rect> {
+        self.monitors(1.0, false).into_iter().map(|m| m.rect).collect()
+    }
+
+    /// Frames per second of the screen (60 when the server does not say).
+    pub fn refresh_rate(&self) -> u32 {
+        let rate = self.has_randr.then(|| randr::get_screen_info(&self.conn, self.root).ok()?.reply().ok().map(|r| u32::from(r.rate))).flatten();
+        rate.filter(|&r| r >= 20).unwrap_or(60)
+    }
+
+    /// Close a window of the wallpaper (its GPU surface must be gone already).
+    pub fn destroy_backdrop(&mut self, b: Backdrop) {
+        if let Some(sh) = &b.shm {
+            let _ = self.conn.shm_detach(sh.seg);
+        }
+        let _ = self.conn.free_gc(b.gc);
+        let _ = self.conn.destroy_window(b.win);
+        self.own.retain(|&w| w != b.win);
+    }
+
     /// A background window over `rect`: type DESKTOP, below everything, on every workspace,
     /// click-through. Window managers that honour the desktop type keep it under the icons.
     pub fn backdrop(&mut self, rect: Rect) -> Res<Backdrop> {
@@ -304,11 +379,16 @@ impl X {
     /// this asks the way a taskbar does. Does nothing on other desktops, whose own desktop
     /// window would then hide ours.
     pub fn keep_below(&self, b: &Backdrop) {
-        if gnome() {
+        if self.needs_lowering() {
             // Source 2 (pager), no sibling, stack mode "below".
             let ev = ClientMessageEvent::new(32, b.win, self.atoms.restack, [2, 0, u32::from(StackMode::BELOW), 0, 0]);
             let _ = self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev);
         }
+    }
+
+    /// Whether [`X::keep_below`] does anything on this desktop.
+    pub fn needs_lowering(&self) -> bool {
+        gnome()
     }
 
     /// A memory segment shared with the server, or None where that does not work.

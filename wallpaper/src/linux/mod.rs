@@ -1,14 +1,32 @@
-//! Windmill on Linux (issue #9), on X11.
+//! Windmill on Linux (issue #9), on X11 (under GNOME on Wayland through XWayland).
 //!
-//! `windmill-wallpaper` draws the windmill as the wallpaper; `--katze` starts the desktop cat: a
+//! `windmill-wallpaper` runs the wallpaper ([`app`]); `--katze` starts the desktop cat: a
 //! transparent window for her sprite, a map of the desktop's windows to walk on, pointer and idle
-//! time. Still missing on Linux: tray icon, sound, toys, Wayland. See the issue for the plan.
+//! time. The wallpaper's parts: [`scene`] and [`scenes`] (what a monitor shows, drawn with
+//! [`gl`] or [`raster`]), [`rotation`] (which one), [`rest`] (when to pause), [`tray`] and
+//! [`hotkeys`], [`control`] (single instance, commands), [`settings_window`], [`thumbs`] and
+//! [`install`]. See the issue for what is still missing.
 
+mod app;
+mod cli;
+mod control;
 mod gl;
+mod hotkeys;
+mod install;
 mod raster;
-mod wallpaper;
+mod rest;
+mod rotation;
+mod scene;
+mod scenes;
+mod settings_window;
+mod thumbs;
+mod tray;
+mod wake;
 mod x11;
 
+use std::io::Write as _;
+use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windmill_cat::math::v2;
@@ -16,39 +34,91 @@ use windmill_cat::mood::Sensitivity;
 use windmill_cat::sim::{Cat, Event, Input, Settings};
 use windmill_cat::coat::COATS;
 
+use crate::i18n::tr;
 use crate::katze::config::{self, Config};
 use crate::settings;
+use cli::Action;
+use wake::STOP;
 
 const MEMORY_FILE: &str = "katze-gedaechtnis.txt";
 
-pub fn run() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("windmill-wallpaper [--katze]\nWithout arguments: the windmill wallpaper (X11, OpenGL).\n--katze: the desktop cat (X11).\n--autostart [an|aus], --autostart-katze [an|aus]: start with the desktop session.\nQuit with Ctrl+C or `pkill windmill-wallpaper`.\nSettings: {}", settings::dir().display());
-        return;
-    }
+static LOG: OnceLock<(std::path::PathBuf, Instant)> = OnceLock::new();
 
-    // SAFETY: the handler only stores into an atomic.
-    unsafe {
-        signal(2, on_signal as *const () as usize);
-        signal(15, on_signal as *const () as usize);
+/// A line for the terminal (or the journal) and, once the wallpaper runs, for `wallpaper.log`.
+fn log(msg: &str) {
+    eprintln!("windmill: {msg}");
+    let Some((path, start)) = LOG.get() else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+        let _ = writeln!(f, "[{:>9.2}] {msg}", start.elapsed().as_secs_f64());
     }
-    if let Some(i) = args.iter().position(|a| a == "--autostart" || a == "--autostart-katze") {
-        let cat = args[i] == "--autostart-katze";
-        let on = args.get(i + 1).is_none_or(|v| v != "aus" && v != "off");
-        match set_autostart(cat, on) {
-            Ok(p) => println!("{}: {}", if on { "autostart on" } else { "autostart off" }, p.display()),
-            Err(e) => {
-                eprintln!("windmill: {e}");
-                std::process::exit(1);
-            }
+}
+
+fn init_log() {
+    let path = settings::dir().join("wallpaper.log");
+    if std::fs::create_dir_all(settings::dir()).and_then(|()| std::fs::write(&path, "")).is_ok() {
+        let _ = LOG.set((path, Instant::now()));
+    }
+}
+
+fn fail(e: &str) -> ! {
+    eprintln!("windmill: {e}");
+    std::process::exit(1);
+}
+
+pub fn run() {
+    crate::i18n::set_language(crate::settings::Settings::load(&settings::path()).language);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = match cli::parse(&args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("windmill: {e}\n\n{}", cli::help());
+            std::process::exit(2);
         }
-        return;
-    }
-    let result = if args.iter().any(|a| a == "--katze") { cat_main() } else { wallpaper::run(&STOP) };
+    };
+    wake::catch_signals();
+    let result = match args.action {
+        Action::Help => {
+            println!("{}", cli::help());
+            Ok(())
+        }
+        Action::Quit => {
+            if !control::stop(&control::runtime_dir()) {
+                println!("{}", tr("Es läuft kein Hintergrundbild.", "No wallpaper is running."));
+            }
+            Ok(())
+        }
+        Action::Cat => cat_main(),
+        Action::Settings => settings_window::run(),
+        Action::Uninstall => install::uninstall(),
+        Action::Autostart { cat, on } => install::set_autostart(cat, on).map(|p| println!("{}: {}", if on { "autostart on" } else { "autostart off" }, p.display())),
+        Action::SetFile(path) => set_wallpaper(&path),
+        Action::Wallpaper => wallpaper(args.options),
+    };
     if let Err(e) = result {
-        eprintln!("windmill: {e}");
-        std::process::exit(1);
+        fail(&e);
+    }
+}
+
+fn wallpaper(options: cli::Options) -> Result<(), String> {
+    let Some(instance) = control::claim(&control::runtime_dir())? else {
+        println!("{}", tr("Die Windmühle läuft schon. Beenden mit --beenden.", "The wallpaper is already running. End it with --quit."));
+        return Ok(());
+    };
+    init_log();
+    install::upgrade_autostart();
+    app::run(&instance, options)
+}
+
+/// A file given to the program: show it, in the running wallpaper or a new one.
+fn set_wallpaper(path: &std::path::Path) -> Result<(), String> {
+    let ini = settings::path();
+    let mut s = crate::settings::Settings::load(&ini);
+    s.wallpaper = if path.is_dir() { format!("{}{}", crate::library::FOLDER_PREFIX, path.display()) } else { path.display().to_string() };
+    s.save(&ini).map_err(|e| format!("{}: {e}", ini.display()))?;
+    if control::send(&control::runtime_dir(), "reload") {
+        Ok(())
+    } else {
+        install::start_wallpaper()
     }
 }
 
@@ -69,13 +139,6 @@ struct Tm {
 
 extern "C" {
     fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
-    fn signal(sig: i32, handler: usize) -> usize;
-}
-
-static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-extern "C" fn on_signal(_: i32) {
-    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn unix_now() -> f64 {
@@ -169,7 +232,7 @@ fn cat_main() -> Result<(), String> {
     let mut frames = 0u64;
     let debug = std::env::var_os("WINDMILL_DEBUG").is_some();
 
-    while !STOP.load(std::sync::atomic::Ordering::Relaxed) {
+    while !STOP.load(Ordering::Relaxed) {
         let dt = last.elapsed().as_secs_f32().min(0.25);
         last = Instant::now();
         let now = unix_now();
@@ -231,38 +294,4 @@ fn cat_main() -> Result<(), String> {
     }
     let _ = config::write_atomic(&mem_path, cat.memory().as_bytes());
     Ok(())
-}
-
-/// The text of an XDG autostart entry (`~/.config/autostart/*.desktop`).
-fn desktop_entry(exe: &str, cat: bool) -> String {
-    let (name, args) = if cat { ("Windmühle Katze", " --katze") } else { ("Windmühle", "") };
-    // Exec: quote the path; a literal quote, backslash, backtick or dollar needs a backslash.
-    let quoted: String = exe.chars().flat_map(|c| if matches!(c, '"' | '\\' | '`' | '$') { vec!['\\', c] } else { vec![c] }).collect();
-    format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\"{args}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
-}
-
-fn set_autostart(cat: bool, on: bool) -> Result<std::path::PathBuf, String> {
-    let base = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))).ok_or("no HOME")?;
-    let path = base.join("autostart").join(if cat { "windmill-katze.desktop" } else { "windmill-wallpaper.desktop" });
-    if on {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(&path, desktop_entry(&exe.to_string_lossy(), cat)).map_err(|e| e.to_string())?;
-    } else if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-    }
-    Ok(path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn autostart_entry_quotes_the_path_and_adds_the_cat_switch() {
-        let t = desktop_entry("/home/a b/$x/windmill", true);
-        assert!(t.contains("Exec=\"/home/a b/\\$x/windmill\" --katze\n"), "{t}");
-        assert!(desktop_entry("/bin/w", false).contains("Exec=\"/bin/w\"\n"));
-        assert!(t.starts_with("[Desktop Entry]\n") && t.contains("Type=Application"));
-    }
 }

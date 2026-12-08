@@ -1,4 +1,4 @@
-//! German or English, chosen by the setting or the Windows display language.
+//! German or English, chosen by the setting or the display language of the system.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -39,9 +39,22 @@ fn system_english() -> bool {
     system_setting() == 2
 }
 
-#[cfg(not(windows))]
+/// Linux: the locale of the session. Unit tests stay German whatever machine they run on.
+#[cfg(all(target_os = "linux", not(test)))]
+fn system_english() -> bool {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()));
+    locale.is_some_and(|l| !german_locale(&l))
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", not(test)))))]
 fn system_english() -> bool {
     false
+}
+
+/// Whether a POSIX locale name (`de_AT.UTF-8`, `C`) asks for German.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn german_locale(name: &str) -> bool {
+    name.split(['_', '.', '@']).next() == Some("de")
 }
 
 pub fn english() -> bool {
@@ -60,6 +73,12 @@ pub fn tr<'a>(de: &'a str, en: &'a str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_names() {
+        assert!(german_locale("de_DE.UTF-8") && german_locale("de") && german_locale("de@euro"));
+        assert!(!german_locale("en_US.UTF-8") && !german_locale("C") && !german_locale("den_X"));
+    }
 
     #[test]
     fn langid_picks_german_only_for_german() {
