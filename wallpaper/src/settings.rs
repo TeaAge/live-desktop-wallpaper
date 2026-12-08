@@ -379,9 +379,21 @@ pub fn scheduled(schedule: &[(u32, String)], minute: u32) -> Option<&str> {
     sorted.iter().rev().find(|e| e.0 <= minute).or(sorted.last()).map(|e| e.1.as_str())
 }
 
+#[cfg(windows)]
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("Windmill")
+}
+
+/// `$XDG_CONFIG_HOME/windmill`, else `~/.config/windmill`.
+#[cfg(not(windows))]
+pub fn dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("windmill")
 }
 
 pub fn path() -> PathBuf {
