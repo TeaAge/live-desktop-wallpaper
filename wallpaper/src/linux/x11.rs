@@ -723,7 +723,9 @@ mod tests {
         conn.change_property32(PropMode::REPLACE, root, atom("_NET_ACTIVE_WINDOW"), AtomEnum::WINDOW, &[top]).unwrap();
         conn.change_property32(PropMode::REPLACE, top, atom("_NET_FRAME_EXTENTS"), AtomEnum::CARDINAL, &[2, 2, 30, 2]).unwrap();
         conn.change_property32(PropMode::REPLACE, root, atom("_NET_WORKAREA"), AtomEnum::CARDINAL, &[0, 0, 1280, 760]).unwrap();
-        conn.flush().unwrap();
+        // A round trip, not just a flush: `x` reads over its own connection, which the server may
+        // serve before it has handled the requests above.
+        conn.get_input_focus().unwrap().reply().unwrap();
         // Our own window never counts, even when the window manager lists it.
         let mut sprite = Sprite::new(&mut x).expect("sprite");
 
