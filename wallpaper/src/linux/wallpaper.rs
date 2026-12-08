@@ -11,6 +11,7 @@ use crate::mesh::{flash_sprite, Composite, Painter};
 use crate::settings::{self, Settings};
 
 const FLASH_SIZE: usize = 64;
+const MAX_FPS: u32 = 24;
 
 fn sim_config(s: &Settings, seed: u64) -> Config {
     Config {
@@ -109,7 +110,9 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
     let frames_limit = std::env::var("WINDMILL_FRAMES").ok().and_then(|v| v.parse::<u64>().ok());
     let mut frames = 0u64;
     let debug = std::env::var_os("WINDMILL_DEBUG").is_some();
-    let fps = if s.fps == 0 { 30 } else { s.fps.clamp(5, 60) } as f32;
+    // Software rendering costs CPU: at most 24 frames a second however high `bildrate` is
+    // (the Windows default of 60 would keep a core busy); lower values are honoured.
+    let fps = if s.fps == 0 { MAX_FPS } else { s.fps.clamp(5, MAX_FPS) } as f32;
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
         let t0 = Instant::now();
         let dt = (t0 - last).as_secs_f64().min(1.0);
@@ -123,6 +126,8 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
             }
         }
         x.flush();
+        // The server reads the shared memory after this point: wait before the next frame.
+        x.sync();
         frames += 1;
         if debug && frames % 30 == 0 {
             eprintln!("windmill: frame {frames}: {:.1} ms to draw and show", drawn.elapsed().as_secs_f64() * 1000.0);

@@ -12,6 +12,7 @@ use windmill_cat::world::{Desk, Monitor, Rect, Window as DeskWindow};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr;
 use x11rb::protocol::screensaver::{self, ConnectionExt as _};
+use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
 use x11rb::wrapper::ConnectionExt as _;
@@ -51,6 +52,7 @@ pub struct X {
     has_shape: bool,
     has_randr: bool,
     has_saver: bool,
+    has_shm: bool,
     /// Windows we have seen: the last frame and when it last changed (unix seconds).
     seen: HashMap<u64, (Rect, f64)>,
     last_active: u32,
@@ -87,7 +89,7 @@ impl X {
             type_desktop: atom("_NET_WM_WINDOW_TYPE_DESKTOP")?,
         };
         let has = |name: &'static str| conn.extension_information(name).ok().flatten().is_some();
-        let (has_shape, has_randr, has_saver) = (has(shape::X11_EXTENSION_NAME), has(randr::X11_EXTENSION_NAME), has(screensaver::X11_EXTENSION_NAME));
+        let (has_shape, has_randr, has_saver, has_shm) = (has(shape::X11_EXTENSION_NAME), has(randr::X11_EXTENSION_NAME), has(screensaver::X11_EXTENSION_NAME), has(shm::X11_EXTENSION_NAME));
         // A 32-bit TrueColor visual: that is where the alpha channel lives.
         let mut depth32 = None;
         for d in &conn.setup().roots[num].allowed_depths {
@@ -101,7 +103,7 @@ impl X {
             }
         }
         conn.flush().map_err(err("flush"))?;
-        Ok(X { conn, root, atoms, depth32, has_shape, has_randr, has_saver, seen: HashMap::new(), last_active: 0, own: Vec::new(), keymap: [0; 32] })
+        Ok(X { conn, root, atoms, depth32, has_shape, has_randr, has_saver, has_shm, seen: HashMap::new(), last_active: 0, own: Vec::new(), keymap: [0; 32] })
     }
 
     pub fn has_argb(&self) -> bool {
@@ -272,11 +274,64 @@ impl X {
         let _ = self.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW));
         self.own(win);
         let depth = self.conn.setup().roots.iter().find(|r| r.root == self.root).map_or(24, |r| r.root_depth);
-        Ok(Backdrop { win, gc, w, h, depth })
+        let shm = self.shared(w as usize * h as usize * 4);
+        if shm.is_none() {
+            eprintln!("windmill: no MIT-SHM, sending pixels through the socket (slower)");
+        }
+        Ok(Backdrop { win, gc, w, h, depth, shm })
+    }
+
+    /// A memory segment shared with the server, or None where that does not work.
+    fn shared(&self, len: usize) -> Option<Shared> {
+        use std::os::fd::FromRawFd;
+        if !self.has_shm {
+            return None;
+        }
+        let version = self.conn.shm_query_version().ok()?.reply().ok()?;
+        if (version.major_version, version.minor_version) < (1, 2) {
+            return None;
+        }
+        // SAFETY: plain system calls; the descriptor is owned by `fd` below, the mapping by `Shared`.
+        unsafe {
+            let fd = memfd_create(c"windmill".as_ptr(), 1);
+            if fd < 0 {
+                return None;
+            }
+            let fd = std::os::fd::OwnedFd::from_raw_fd(fd);
+            use std::os::fd::AsRawFd;
+            if ftruncate(fd.as_raw_fd(), len as i64) != 0 {
+                return None;
+            }
+            // PROT_READ | PROT_WRITE, MAP_SHARED
+            let ptr = mmap(std::ptr::null_mut(), len, 3, 1, fd.as_raw_fd(), 0);
+            if ptr as isize == -1 {
+                return None;
+            }
+            let shared = Shared { seg: self.conn.generate_id().ok()?, ptr: ptr as *mut u8, len };
+            // The server gets its own copy of the descriptor; a refusal shows up in `check`.
+            let seg = shared.seg;
+            self.conn.shm_attach_fd(seg, fd, false).ok()?.check().ok()?;
+            Some(shared)
+        }
+    }
+
+    /// Wait until the server has handled everything sent so far (it reads our shared memory
+    /// asynchronously: the next frame may only overwrite it after that).
+    pub fn sync(&self) {
+        let _ = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok());
     }
 
     /// Show a finished frame (BGRA, `w` x `h` as the backdrop) in a backdrop window.
     pub fn present(&self, b: &Backdrop, px: &[u8]) {
+        if let Some(sh) = &b.shm {
+            if px.len() >= sh.len {
+                // SAFETY: the mapping is `sh.len` bytes long and ours; the server only reads it
+                // after the request below, and `sync` waits for that.
+                unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), sh.ptr, sh.len) };
+                let _ = self.conn.shm_put_image(b.win, b.gc, b.w, b.h, 0, 0, b.w, b.h, 0, 0, b.depth, ImageFormat::Z_PIXMAP.into(), false, sh.seg, 0);
+                return;
+            }
+        }
         let row = b.w as usize * 4;
         if px.len() < row * b.h as usize {
             return;
@@ -311,6 +366,28 @@ pub struct Backdrop {
     pub w: u16,
     pub h: u16,
     depth: u8,
+    /// Shared memory with the X server (MIT-SHM), when it works: no pixels go through the socket.
+    shm: Option<Shared>,
+}
+
+struct Shared {
+    seg: shm::Seg,
+    ptr: *mut u8,
+    len: usize,
+}
+
+extern "C" {
+    fn memfd_create(name: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
+    fn ftruncate(fd: std::ffi::c_int, len: i64) -> std::ffi::c_int;
+    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: std::ffi::c_int, flags: std::ffi::c_int, fd: std::ffi::c_int, off: i64) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` are exactly what mmap returned and nothing uses them any more.
+        unsafe { munmap(self.ptr as *mut std::ffi::c_void, self.len) };
+    }
 }
 
 /// The window that shows her: 32-bit ARGB, no border, not managed by the window manager, and

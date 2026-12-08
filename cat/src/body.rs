@@ -536,7 +536,9 @@ impl Body {
         }
         // Next step on the path, or the final walk.
         let target_x = if let Some(l) = self.path.first().copied() {
-            if (self.pos.x - l.x0).abs() < 2.0 && self.speed < 30.0 {
+            // A walk link is only a join between two stretches at the same height: take it at any
+            // speed (she does not slow down for it, so waiting for a low speed leaves her stuck).
+            if (self.pos.x - l.x0).abs() < 2.0 && (self.speed < 30.0 || l.kind == LinkKind::Walk) {
                 match l.kind {
                     LinkKind::Walk => {
                         self.pos.x = l.x1;
