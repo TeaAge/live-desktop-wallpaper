@@ -16,6 +16,7 @@ mod hotkeys;
 mod install;
 mod native;
 mod others;
+mod pointer;
 mod raster;
 mod rest;
 mod rotation;
@@ -175,6 +176,17 @@ fn local_time(now: f64) -> (f32, i64) {
         return (((now / 3600.0) % 24.0) as f32, (now / 86400.0) as i64);
     }
     (tm.hour as f32 + tm.min as f32 / 60.0 + tm.sec as f32 / 3600.0, days_from_civil(tm.year as i64 + 1900, tm.mon as i64 + 1, tm.mday as i64))
+}
+
+/// The local time now, as Shadertoy's `iDate`: year, month from 0, day, seconds of the day.
+fn local_date() -> [f32; 4] {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let t = since.as_secs() as i64;
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 1, mon: 0, year: 70, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    // SAFETY: as in `local_time`. On failure `tm` keeps the values above.
+    unsafe { localtime_r(&t, &mut tm) };
+    let seconds = (tm.hour * 3600 + tm.min * 60 + tm.sec) as f32 + since.subsec_millis() as f32 / 1000.0;
+    [(tm.year + 1900) as f32, tm.mon as f32, tm.mday as f32, seconds]
 }
 
 pub(super) fn new_seed() -> u64 {

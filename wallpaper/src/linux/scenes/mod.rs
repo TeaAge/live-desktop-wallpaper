@@ -2,5 +2,6 @@
 
 mod heif;
 pub mod picture;
+pub mod shader;
 pub mod video;
 pub mod windmill;

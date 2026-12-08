@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::gl::Gpu;
 use super::raster::Frame;
-use super::scenes::{picture, video, windmill::WindmillScene};
+use super::scenes::{picture, shader, video, windmill::WindmillScene};
 use super::wake::Waker;
 use crate::i18n::tr;
 use crate::library::{self, Kind};
@@ -34,12 +34,22 @@ pub struct Env<'a> {
     pub waker: &'a Waker,
 }
 
+/// The mouse in window pixels (only while it is over the desktop).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mouse {
+    pub x: f32,
+    pub y: f32,
+    pub down: bool,
+}
+
 /// Everything a scene needs to draw one frame. The window is bound already
 /// ([`Gpu::begin`]); its size is `area.w` x `area.h`.
 pub struct Ctx<'a> {
     pub gpu: &'a Rc<Gpu>,
     pub area: Area,
     pub now: Instant,
+    /// Given to scenes that ask for it ([`Scene::wants_mouse`]) while the setting is on.
+    pub mouse: Option<Mouse>,
     /// Draw even if nothing changed (fade, window uncovered): the old content is gone.
     pub force: bool,
 }
@@ -74,6 +84,10 @@ pub trait Scene {
         false
     }
     fn background(&mut self) {}
+    /// Reacts to the pointer: only then does the engine ask the X server for it.
+    fn wants_mouse(&self) -> bool {
+        false
+    }
     /// Volume of the scene's own sound, 0..1 (0 = silent for now).
     fn set_volume(&mut self, _volume: f32) {}
     /// Frames per second of a video (whose frames come by its own clock), else None.
@@ -119,7 +133,7 @@ pub fn create(value: &str, env: &Env) -> Result<Box<dyn Scene>, String> {
     match entry.kind {
         Kind::Video => video::create(&path, &entry.title, env),
         Kind::Image | Kind::Gif => picture::create(&path, &entry.title, env),
-        Kind::Shader => Err(tr("Shader gibt es unter Linux noch nicht", "Shaders are not available on Linux yet").to_string()),
+        Kind::Shader => shader::create(&path, &entry.title, env),
         Kind::Simulation | Kind::Folder => Err(unknown()),
     }
 }

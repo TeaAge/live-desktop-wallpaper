@@ -376,7 +376,8 @@ arguments it opens the settings. “Start” installs it for your user, without 
 program in `~/.local/bin`, an application entry, autostart and a GNOME Shell extension, which
 GNOME loads at the next login. `--deinstallieren` removes all of it, settings included.
 
-- **Wallpapers:** the windmill, pictures, GIFs, HEIC and videos, behind the desktop icons. Videos
+- **Wallpapers:** the windmill, pictures, GIFs, HEIC, videos and your own shaders, behind the desktop
+  icons. Videos
   play through GStreamer; on Ubuntu install the decoders with
   `sudo apt install gstreamer1.0-plugins-bad gstreamer1.0-libav intel-media-va-driver`.
 - **Also there:** pause rules, playlists and a schedule, a tray icon, the hotkeys Ctrl+Alt+P
@@ -387,8 +388,8 @@ GNOME loads at the next login. `--deinstallieren` removes all of it, settings in
 - **CPU use** on an Intel UHD 620, as a share of one core: the windmill at 60 fps about 5 %, a
   still picture 0 %, a 1080p30 video about 6 %.
 
-Not yet on Linux: the other built-in animations and the shaders (the windmill is shown instead),
-the cat’s toys, visitors, sounds, menu and AI, and automatic updates. File dialogs need `zenity`.
+Not yet on Linux: the other built-in animations (the windmill is shown instead), audio input for
+shaders, the cat’s toys, visitors, sounds, menu and AI, and automatic updates. File dialogs need `zenity`.
 See issue #9 for the plan.
 
 ## Tests
