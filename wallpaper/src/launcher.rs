@@ -1280,10 +1280,10 @@ impl Launcher {
         self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
         let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
         self.c.design = self.row_combo(3, 8, tr("Design", "Appearance"), &designs, ID_DESIGN);
-        self.c.updates = self.row_check(3, 9, tr("Bei jedem Start nach Updates sehen (nur api.github.com wird kontaktiert)", "Look for updates at every start (only api.github.com is contacted)"), ID_OTHER);
+        self.c.updates = self.row_check(3, 9, tr("Bei jedem Start nach Updates sehen (nur api.github.com)", "Look for updates at every start (only api.github.com)"), ID_OTHER);
         self.c.update_previews = self.row_check(3, 10, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER);
         self.c.autostart = self.row_check(3, 11, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
-        self.c.cat = self.row_check(3, 12,tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
+        self.c.cat = self.row_check(3, 12, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
         let y = PAGE_Y + 13 * ROW_H;
         self.update_button = self.control("BUTTON", tr("Jetzt nach Updates sehen", "Look for updates now"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y, 210, 28, ID_UPDATE_NOW);
         self.update_status = self.control("STATIC", "", SS_LEFT, PAGE_X + 218, y + 1, TAB_W - 28 - 218, 32, 0);
