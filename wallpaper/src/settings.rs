@@ -276,6 +276,26 @@ pub fn unassign(cats: &mut [Category], index: usize, value: &str) {
     }
 }
 
+/// Drag and drop: show `value` in category `target` (None: in no user category) and nowhere
+/// else among the user categories it is listed in. Dropping it where it is shown already changes
+/// nothing. True if something changed.
+pub fn move_to_category(cats: &mut [Category], value: &str, target: Option<usize>) -> bool {
+    if target.is_some_and(|t| t >= cats.len()) {
+        return false;
+    }
+    let shown = category_of(cats, value);
+    if shown == target {
+        return false;
+    }
+    if let Some(k) = shown {
+        unassign(cats, k, value);
+    }
+    if let Some(t) = target {
+        assign(cats, t, value);
+    }
+    true
+}
+
 /// Rename a category. False (nothing changed) if the new name is empty or another category has it;
 /// a change of case alone is fine.
 pub fn rename_category(cats: &mut [Category], index: usize, raw: &str) -> bool {
@@ -806,6 +826,30 @@ mod tests {
         assert_eq!(s.categories.len(), 2);
         assert_eq!(s.categories[0].entries, ["x", "y", "z"]);
         assert_eq!(s.categories[1], Category { name: "B".into(), entries: vec![] });
+    }
+
+    #[test]
+    fn moving_entries_between_categories() {
+        let mut c = vec![
+            Category { name: "A".into(), entries: vec!["x".into()] },
+            Category { name: "B".into(), entries: vec![] },
+        ];
+        assert!(!move_to_category(&mut c, "X", Some(0)));
+        assert!(move_to_category(&mut c, "X", Some(1)));
+        assert!(c[0].entries.is_empty());
+        assert_eq!(c[1].entries, ["X"]);
+        assert!(move_to_category(&mut c, "y", Some(0)));
+        assert_eq!(category_of(&c, "y"), Some(0));
+        assert!(move_to_category(&mut c, "y", None));
+        assert_eq!(category_of(&c, "y"), None);
+        assert!(!move_to_category(&mut c, "y", None));
+        assert!(!move_to_category(&mut c, "y", Some(5)));
+        // Listed in two: shown in the first; a drop on the second leaves it there only.
+        c[0].entries.push("z".into());
+        c[1].entries.push("z".into());
+        assert!(move_to_category(&mut c, "z", Some(1)));
+        assert_eq!(c[0].entries.len(), 0);
+        assert_eq!(category_of(&c, "z"), Some(1));
     }
 
     #[test]
