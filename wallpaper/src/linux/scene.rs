@@ -81,6 +81,16 @@ pub trait Scene {
     fn frame_rate(&self) -> Option<f64> {
         None
     }
+    /// Still reading its file: the window keeps what it shows and a crossfade waits. The scene
+    /// calls [`Waker::wake`] when this changes.
+    fn loading(&self) -> bool {
+        false
+    }
+    /// The file, if all the scene shows is this still picture (and it has been drawn): the
+    /// desktop can show it itself (`standbild_windows`).
+    fn still_image(&self) -> Option<&Path> {
+        None
+    }
     fn as_windmill(&mut self) -> Option<&mut WindmillScene> {
         None
     }

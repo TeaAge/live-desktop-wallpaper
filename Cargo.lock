@@ -332,6 +332,7 @@ name = "windmill-wallpaper"
 version = "1.3.0-preview.3"
 dependencies = [
  "cros-codecs",
+ "gif",
  "image",
  "windmill-cat",
  "windmill-core",

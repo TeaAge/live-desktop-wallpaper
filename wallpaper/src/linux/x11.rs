@@ -378,6 +378,17 @@ impl X {
     /// not tell anyone. Mutter ignores plain restack requests of programs without the focus, so
     /// this asks the way a taskbar does. Does nothing on other desktops, whose own desktop
     /// window would then hide ours.
+    /// Take a window off the screen (the desktop shows the picture) or put it back, below.
+    pub fn set_visible(&self, b: &Backdrop, on: bool) {
+        if on {
+            let _ = self.conn.map_window(b.win);
+            let _ = self.conn.configure_window(b.win, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW));
+            self.keep_below(b);
+        } else {
+            let _ = self.conn.unmap_window(b.win);
+        }
+    }
+
     pub fn keep_below(&self, b: &Backdrop) {
         if self.needs_lowering() {
             // Source 2 (pager), no sibling, stack mode "below".
