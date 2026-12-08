@@ -1,0 +1,139 @@
+//! The wallpaper on X11: the windmill simulation drawn by the software rasterizer into one
+//! desktop-type window per monitor. Other scenes (shaders, videos, pictures) are not ported yet.
+
+use std::time::{Duration, Instant};
+
+use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
+
+use super::raster::{Frame, Texture};
+use super::x11::{Backdrop, X};
+use crate::mesh::{flash_sprite, Composite, Painter};
+use crate::settings::{self, Settings};
+
+const FLASH_SIZE: usize = 64;
+
+fn sim_config(s: &Settings, seed: u64) -> Config {
+    Config {
+        num_points: s.points,
+        seed,
+        start_mode: StartMode::from_u32(s.start),
+        speed: s.speed.to_radians(),
+        rotation: if s.clockwise { Rotation::Clockwise } else { Rotation::CounterClockwise },
+        trail_seconds: s.trail,
+        max_sounds_per_sec: 0.0,
+        ..Config::default()
+    }
+}
+
+/// One monitor's windmill.
+pub struct Screen {
+    pub sim: Windmill,
+    pub painter: Painter,
+    pub frame: Frame,
+    pub backdrop: Option<Backdrop>,
+    glow: f32,
+}
+
+impl Screen {
+    pub fn new(w: usize, h: usize, s: &Settings, seed: u64) -> Screen {
+        let style = &STYLES[s.style % STYLES.len()];
+        let mut sim = Windmill::new(sim_config(s, seed), w as f64, h as f64);
+        sim.apply_style(style);
+        Screen { painter: Painter::new(w as f32, h as f32, 1.0, style), sim, frame: Frame::new(w, h), backdrop: None, glow: s.glow }
+    }
+
+    /// Advance the simulation by `dt` seconds and draw the frame.
+    pub fn step(&mut self, dt: f64, seconds: f64, flash: &Texture) {
+        let mut left = dt;
+        while left > 1e-9 {
+            let step = left.min(0.25);
+            self.sim.step(step);
+            left -= step;
+        }
+        self.painter.build(&self.sim, self.glow, seconds, None);
+        let p = &self.painter;
+        let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        self.frame.clear([0, 0, 0, 255]);
+        self.frame.draw(&p.background.verts, None, Composite::Normal, id, 1.0);
+        self.frame.draw(&p.stars.verts, None, Composite::Normal, id, 1.0);
+        for tr in &p.transforms {
+            self.frame.draw(&p.effects.verts, None, p.effect_blend, *tr, 1.0);
+            self.frame.draw(&p.flashes.verts, Some(flash), p.effect_blend, *tr, 1.0);
+            self.frame.draw(&p.points.verts, None, p.point_blend, *tr, 1.0);
+        }
+        self.frame.draw(&p.overlay.verts, None, Composite::Normal, id, 1.0);
+        // The frame must end up opaque: it is a background.
+        for px in self.frame.px.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+}
+
+pub fn flash_texture() -> Texture {
+    Texture::new(FLASH_SIZE, flash_sprite(FLASH_SIZE))
+}
+
+pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+    let s = Settings::load(&settings::path());
+    let mut x = X::connect()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let desk = x.sense(now, 1.0, false).desk;
+    let seed = if s.seed == 0 { super::new_seed() & 0xFFFF_FFFF } else { s.seed };
+    let mut screens = Vec::new();
+    for m in &desk.monitors {
+        let (w, h) = ((m.rect.r - m.rect.l) as usize, (m.rect.b - m.rect.t) as usize);
+        let mut sc = Screen::new(w, h, &s, seed);
+        sc.backdrop = Some(x.backdrop(m.rect)?);
+        screens.push(sc);
+    }
+    eprintln!("windmill: wallpaper on {} monitor(s), software rendering", screens.len());
+    let flash = flash_texture();
+    let started = Instant::now();
+    let mut last = started;
+    let frames_limit = std::env::var("WINDMILL_FRAMES").ok().and_then(|v| v.parse::<u64>().ok());
+    let mut frames = 0u64;
+    let fps = if s.fps == 0 { 30 } else { s.fps.clamp(5, 60) } as f32;
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let t0 = Instant::now();
+        let dt = (t0 - last).as_secs_f64().min(1.0);
+        last = t0;
+        x.drain();
+        for sc in &mut screens {
+            sc.step(dt, (t0 - started).as_secs_f64(), &flash);
+            if let Some(b) = &sc.backdrop {
+                x.present(b, &sc.frame.px);
+            }
+        }
+        x.flush();
+        frames += 1;
+        if frames_limit.is_some_and(|n| frames >= n) {
+            break;
+        }
+        let frame = Duration::from_secs_f32(1.0 / fps);
+        let spent = t0.elapsed();
+        if spent < frame {
+            std::thread::sleep(frame - spent);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_style_draws_something_visible_in_software() {
+        let s = Settings::default();
+        let flash = flash_texture();
+        for (i, style) in STYLES.iter().enumerate() {
+            let mut sc = Screen::new(320, 180, &Settings { style: i, ..s.clone() }, 1);
+            for _ in 0..30 {
+                sc.step(1.0 / 30.0, 1.0, &flash);
+            }
+            let lit = sc.frame.px.chunks_exact(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 30).count();
+            assert!(lit > 50, "{} draws nothing ({lit} lit pixels)", style.name);
+            assert!(sc.frame.px.chunks_exact(4).all(|p| p[3] == 255));
+        }
+    }
+}

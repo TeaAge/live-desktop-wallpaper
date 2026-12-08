@@ -250,6 +250,46 @@ impl X {
         Sensed { desk: Desk { monitors, windows }, fullscreen }
     }
 
+    /// A background window over `rect`: type DESKTOP, below everything, on every workspace,
+    /// click-through. Window managers that honour the desktop type keep it under the icons.
+    pub fn backdrop(&mut self, rect: Rect) -> Res<Backdrop> {
+        let win = self.conn.generate_id().map_err(err("generate_id"))?;
+        let (w, h) = ((rect.r - rect.l).max(1.0) as u16, (rect.b - rect.t).max(1.0) as u16);
+        let aux = CreateWindowAux::new().background_pixel(0).border_pixel(0).event_mask(EventMask::EXPOSURE);
+        self.conn.create_window(0, win, self.root, rect.l as i16, rect.t as i16, w, h, 0, WindowClass::INPUT_OUTPUT, 0, &aux).map_err(err("create_window"))?;
+        let gc = self.conn.generate_id().map_err(err("generate_id"))?;
+        self.conn.create_gc(gc, win, &CreateGCAux::new()).map_err(err("create_gc"))?;
+        let atom = |name: &str| self.conn.intern_atom(false, name.as_bytes()).ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.atom);
+        let _ = self.conn.change_property32(PropMode::REPLACE, win, self.atoms.window_type, AtomEnum::ATOM, &[self.atoms.type_desktop]);
+        let state = [atom("_NET_WM_STATE_BELOW"), atom("_NET_WM_STATE_STICKY"), atom("_NET_WM_STATE_SKIP_TASKBAR"), atom("_NET_WM_STATE_SKIP_PAGER")];
+        let _ = self.conn.change_property32(PropMode::REPLACE, win, self.atoms.wm_state, AtomEnum::ATOM, &state);
+        let _ = self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Windmuehle");
+        let _ = self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"windmill\0Windmill\0");
+        if self.has_shape {
+            let _ = self.conn.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, win, 0, 0, &[]);
+        }
+        self.conn.map_window(win).map_err(err("map_window"))?;
+        let _ = self.conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::BELOW));
+        self.own(win);
+        let depth = self.conn.setup().roots.iter().find(|r| r.root == self.root).map_or(24, |r| r.root_depth);
+        Ok(Backdrop { win, gc, w, h, depth })
+    }
+
+    /// Show a finished frame (BGRA, `w` x `h` as the backdrop) in a backdrop window.
+    pub fn present(&self, b: &Backdrop, px: &[u8]) {
+        let row = b.w as usize * 4;
+        if px.len() < row * b.h as usize {
+            return;
+        }
+        let strip = (120_000 / row).max(1);
+        let mut y = 0usize;
+        while y < b.h as usize {
+            let n = strip.min(b.h as usize - y);
+            let _ = self.conn.put_image(ImageFormat::Z_PIXMAP, b.win, b.gc, b.w, n as u16, 0, y as i16, 0, b.depth, &px[y * row..(y + n) * row]);
+            y += n;
+        }
+    }
+
     pub fn flush(&self) {
         let _ = self.conn.flush();
     }
@@ -262,6 +302,15 @@ impl X {
         }
         any
     }
+}
+
+/// A window of the wallpaper on one monitor.
+pub struct Backdrop {
+    win: Window,
+    gc: Gcontext,
+    pub w: u16,
+    pub h: u16,
+    depth: u8,
 }
 
 /// The window that shows her: 32-bit ARGB, no border, not managed by the window manager, and
