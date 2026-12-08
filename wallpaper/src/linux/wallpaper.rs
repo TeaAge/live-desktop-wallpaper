@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use windmill_core::{Config, Rotation, StartMode, Windmill, STYLES};
 
-use super::raster::{Frame, Texture};
+use super::raster::{fingerprint, Frame, Texture};
 use super::x11::{Backdrop, X};
 use crate::mesh::{flash_sprite, Composite, Painter};
 use crate::settings::{self, Settings};
@@ -32,6 +32,9 @@ pub struct Screen {
     pub frame: Frame,
     pub backdrop: Option<Backdrop>,
     glow: f32,
+    /// The static layers, drawn once: the background on black and the overlay on nothing.
+    back: Option<(u64, Frame)>,
+    over: Option<(u64, Frame)>,
 }
 
 impl Screen {
@@ -39,7 +42,7 @@ impl Screen {
         let style = &STYLES[s.style % STYLES.len()];
         let mut sim = Windmill::new(sim_config(s, seed), w as f64, h as f64);
         sim.apply_style(style);
-        Screen { painter: Painter::new(w as f32, h as f32, 1.0, style), sim, frame: Frame::new(w, h), backdrop: None, glow: s.glow }
+        Screen { painter: Painter::new(w as f32, h as f32, 1.0, style), sim, frame: Frame::new(w, h), backdrop: None, glow: s.glow, back: None, over: None }
     }
 
     /// Advance the simulation by `dt` seconds and draw the frame.
@@ -53,19 +56,32 @@ impl Screen {
         self.painter.build(&self.sim, self.glow, seconds, None);
         let p = &self.painter;
         let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        self.frame.clear([0, 0, 0, 255]);
-        self.frame.draw(&p.background.verts, None, Composite::Normal, id, 1.0);
+        let (w, h) = (self.frame.w, self.frame.h);
+        // The background and the overlay only change with the style or the size: draw them
+        // once and keep the result.
+        let key = fingerprint(&p.background.verts);
+        if self.back.as_ref().is_none_or(|(k, _)| *k != key) {
+            let mut f = Frame::new(w, h);
+            f.clear([0, 0, 0, 255]);
+            f.draw(&p.background.verts, None, Composite::Normal, id, 1.0);
+            self.back = Some((key, f));
+        }
+        let key = fingerprint(&p.overlay.verts);
+        if self.over.as_ref().is_none_or(|(k, _)| *k != key) {
+            let mut f = Frame::new(w, h);
+            f.draw(&p.overlay.verts, None, Composite::Normal, id, 1.0);
+            self.over = Some((key, f));
+        }
+        self.frame.copy_from(&self.back.as_ref().unwrap().1);
         self.frame.draw(&p.stars.verts, None, Composite::Normal, id, 1.0);
         for tr in &p.transforms {
             self.frame.draw(&p.effects.verts, None, p.effect_blend, *tr, 1.0);
             self.frame.draw(&p.flashes.verts, Some(flash), p.effect_blend, *tr, 1.0);
             self.frame.draw(&p.points.verts, None, p.point_blend, *tr, 1.0);
         }
-        self.frame.draw(&p.overlay.verts, None, Composite::Normal, id, 1.0);
-        // The frame must end up opaque: it is a background.
-        for px in self.frame.px.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
+        self.frame.over(&self.over.as_ref().unwrap().1);
+        // The alpha byte is not shown (the window has the root's depth of 24 bits), so there
+        // is nothing to fix up here.
     }
 }
 
@@ -92,12 +108,14 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
     let mut last = started;
     let frames_limit = std::env::var("WINDMILL_FRAMES").ok().and_then(|v| v.parse::<u64>().ok());
     let mut frames = 0u64;
+    let debug = std::env::var_os("WINDMILL_DEBUG").is_some();
     let fps = if s.fps == 0 { 30 } else { s.fps.clamp(5, 60) } as f32;
     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
         let t0 = Instant::now();
         let dt = (t0 - last).as_secs_f64().min(1.0);
         last = t0;
         x.drain();
+        let drawn = Instant::now();
         for sc in &mut screens {
             sc.step(dt, (t0 - started).as_secs_f64(), &flash);
             if let Some(b) = &sc.backdrop {
@@ -106,6 +124,9 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
         }
         x.flush();
         frames += 1;
+        if debug && frames % 30 == 0 {
+            eprintln!("windmill: frame {frames}: {:.1} ms to draw and show", drawn.elapsed().as_secs_f64() * 1000.0);
+        }
         if frames_limit.is_some_and(|n| frames >= n) {
             break;
         }
@@ -133,7 +154,6 @@ mod tests {
             }
             let lit = sc.frame.px.chunks_exact(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 30).count();
             assert!(lit > 50, "{} draws nothing ({lit} lit pixels)", style.name);
-            assert!(sc.frame.px.chunks_exact(4).all(|p| p[3] == 255));
         }
     }
 }
