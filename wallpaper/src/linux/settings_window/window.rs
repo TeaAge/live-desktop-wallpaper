@@ -15,6 +15,8 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::COPY_DEPTH_FROM_PARENT;
 
 use super::canvas::{Canvas, Rect};
+use super::clipboard::Clipboard;
+use super::dnd::Dnd;
 use super::launcher::{Env, Launcher, Pick, HEIGHT, WIDTH};
 use super::text::Text;
 use super::theme;
@@ -93,6 +95,16 @@ fn pick(what: Pick, parent: Window, tx: mpsc::Sender<(Pick, Result<Option<PathBu
     });
 }
 
+/// The pointer shown while a picture is dragged (glyphs of the X cursor font).
+fn cursor(conn: &RustConnection, glyph: u16) -> Result<u32, String> {
+    let font = conn.generate_id().map_err(failed)?;
+    conn.open_font(font, b"cursor").map_err(failed)?;
+    let cursor = conn.generate_id().map_err(failed)?;
+    conn.create_glyph_cursor(cursor, font, font, glyph, glyph + 1, 0, 0, 0, 0xffff, 0xffff, 0xffff).map_err(failed)?;
+    conn.close_font(font).map_err(failed)?;
+    Ok(cursor)
+}
+
 /// The character or key of a keysym.
 fn key(sym: u32, shift: bool) -> Option<Key> {
     Some(match sym {
@@ -110,6 +122,8 @@ fn key(sym: u32, shift: bool) -> Option<Key> {
         0xff57 => Key::End,
         0xff55 => Key::PageUp,
         0xff56 => Key::PageDown,
+        0xff67 => Key::Menu,
+        0xffc7 if shift => Key::Menu,
         // The number block.
         0xffaa..=0xffb9 => Key::Char(char::from((sym - 0xff80) as u8)),
         0x20..=0x7e | 0xa0..=0xff => Key::Char(char::from_u32(sym)?),
@@ -158,6 +172,11 @@ impl Keyboard {
             }
         };
         let command = state.contains(KeyButMask::CONTROL) || state.contains(KeyButMask::MOD1);
+        // Ctrl without Alt: AltGr combinations are not a paste.
+        let ctrl = state.contains(KeyButMask::CONTROL) && !state.contains(KeyButMask::MOD1);
+        if (ctrl && matches!(sym, 0x76 | 0x56)) || (shift && matches!(sym, 0xff63 | 0xff9e)) {
+            return Some(Key::Paste);
+        }
         key(sym, shift).filter(|k| !(command && matches!(k, Key::Char(_))))
     }
 }
@@ -251,6 +270,11 @@ pub fn run() -> Result<(), String> {
     let gc = conn.generate_id().map_err(failed)?;
     conn.create_gc(gc, win, &CreateGCAux::new()).map_err(failed)?;
     let keyboard = Keyboard::load(&conn)?;
+    let mut dnd = Dnd::new(&conn, win)?;
+    let clipboard = Clipboard::new(&conn, win)?;
+    // XC_left_ptr and XC_X_cursor.
+    let cursors = [cursor(&conn, 68)?, cursor(&conn, 0)?];
+    let mut dragging = None;
 
     let waker = Waker::new()?;
     wake::wake_on_signal(&waker);
@@ -289,6 +313,7 @@ pub fn run() -> Result<(), String> {
                             button_down = true;
                             out = launcher.ui.press(x, y, &screen.text, scale);
                         }
+                        3 => out = launcher.ui.context(x, y),
                         4 => launcher.ui.wheel(x, y, -1),
                         5 => launcher.ui.wheel(x, y, 1),
                         _ => {}
@@ -304,7 +329,11 @@ pub fn run() -> Result<(), String> {
                 }
                 XEvent::KeyPress(e) if !picking => {
                     if let Some(k) = keyboard.key(e.detail, e.state) {
-                        out = launcher.ui.key(k);
+                        if k == Key::Paste {
+                            clipboard.request(&screen.conn, e.time)?;
+                        } else {
+                            out = launcher.ui.key(k);
+                        }
                         redraw = true;
                     }
                 }
@@ -314,6 +343,17 @@ pub fn run() -> Result<(), String> {
                     redraw = true;
                 }
                 XEvent::ClientMessage(e) if e.type_ == protocols && e.data.as_data32()[0] == delete => launcher.close(),
+                XEvent::ClientMessage(e) => dnd.message(&screen.conn, &e, !picking && launcher.ui.modal.is_none())?,
+                XEvent::SelectionNotify(e) => {
+                    if let Some(text) = clipboard.selection(&screen.conn, &e)? {
+                        out = launcher.ui.paste(&text);
+                        redraw = true;
+                    }
+                    if let Some(files) = dnd.selection(&screen.conn, &e)? {
+                        launcher.dropped_files(&files);
+                        redraw = true;
+                    }
+                }
                 XEvent::DestroyNotify(_) => launcher.quit = true,
                 _ => {}
             }
@@ -359,6 +399,14 @@ pub fn run() -> Result<(), String> {
             }
             None => next_frame = None,
         }
+        // The "no" cursor where a drop would do nothing.
+        let drag = launcher.drag_over();
+        if drag != dragging {
+            dragging = drag;
+            let shown = drag.map_or(x11rb::NONE, |ok| cursors[usize::from(!ok)]);
+            screen.conn.change_window_attributes(screen.win, &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().cursor(shown)).map_err(failed)?;
+            redraw = true;
+        }
         if launcher.quit {
             break;
         }
@@ -377,4 +425,19 @@ pub fn run() -> Result<(), String> {
         redraw |= std::mem::replace(&mut shown, have) != have;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_v_and_shift_insert_paste() {
+        let keyboard = Keyboard { first: 8, per: 2, syms: vec![0x76, 0x56, 0xff63, 0] };
+        let ctrl = KeyButMask::CONTROL;
+        assert_eq!(keyboard.key(8, ctrl), Some(Key::Paste));
+        assert_eq!(keyboard.key(9, KeyButMask::SHIFT), Some(Key::Paste));
+        assert_eq!(keyboard.key(8, KeyButMask::default()), Some(Key::Char('v')));
+        assert_eq!(keyboard.key(8, ctrl | KeyButMask::MOD1), None);
+    }
 }

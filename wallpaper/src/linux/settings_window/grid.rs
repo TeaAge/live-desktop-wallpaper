@@ -25,6 +25,15 @@ pub struct Item {
     pub group: usize,
 }
 
+/// What lies under a point of the list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hit {
+    Item(usize),
+    /// The header of a group (index into `groups`).
+    Header(usize),
+    Empty,
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub groups: Vec<Group>,
@@ -34,6 +43,8 @@ pub struct Grid {
     /// Tick boxes (a playlist is being put together).
     pub boxes: bool,
     pub focus: Option<usize>,
+    /// The group header a dragged picture would be dropped on.
+    pub lit: Option<usize>,
     scroll: i32,
     /// Pointer offset in the scroll bar's thumb while it is dragged.
     grab: Option<i32>,
@@ -92,6 +103,22 @@ impl Grid {
         self.scroll = self.scroll.clamp(0, self.max_scroll(r));
     }
 
+    pub fn hit(&self, r: Rect, x: i32, y: i32) -> Hit {
+        let v = Self::view(r);
+        let (headers, cells, _) = self.layout(r.w - 2);
+        let (x, y) = (x - v.x, y - v.y + self.scroll);
+        if let Some(&(g, _)) = headers.iter().find(|(_, h)| h.contains(x, y)) {
+            return Hit::Header(g);
+        }
+        cells.iter().find(|(_, c)| c.contains(x, y)).map_or(Hit::Empty, |c| Hit::Item(c.0))
+    }
+
+    /// Where item `i` is in the window.
+    pub fn cell(&self, r: Rect, i: usize) -> Option<Rect> {
+        let v = Self::view(r);
+        self.layout(r.w - 2).1.into_iter().find(|c| c.0 == i).map(|c| c.1.offset(v.x, v.y - self.scroll))
+    }
+
     /// A click at `x`, `y`: folds a group, moves the scroll bar or names the picture hit.
     pub fn press(&mut self, r: Rect, x: i32, y: i32) -> Option<usize> {
         let v = Self::view(r);
@@ -106,16 +133,18 @@ impl Grid {
             }
             return None;
         }
-        let (headers, cells, _) = self.layout(r.w - 2);
-        let (x, y) = (x - v.x, y - v.y + self.scroll);
-        if let Some(&(g, _)) = headers.iter().find(|(_, h)| h.contains(x, y)) {
-            self.groups[g].folded = !self.groups[g].folded;
-            self.scroll = self.scroll.min(self.max_scroll(r));
-            return None;
+        match self.hit(r, x, y) {
+            Hit::Header(g) => {
+                self.groups[g].folded = !self.groups[g].folded;
+                self.scroll = self.scroll.min(self.max_scroll(r));
+                None
+            }
+            Hit::Item(i) => {
+                self.focus = Some(i);
+                Some(i)
+            }
+            Hit::Empty => None,
         }
-        let hit = cells.iter().find(|(_, c)| c.contains(x, y)).map(|c| c.0)?;
-        self.focus = Some(hit);
-        Some(hit)
     }
 
     pub fn drag(&mut self, r: Rect, y: i32) -> bool {
@@ -174,6 +203,9 @@ impl Grid {
                     continue;
                 }
                 let group = &self.groups[g];
+                if self.lit == Some(g) {
+                    p.frame(h.inset(1), pal.highlight, 2);
+                }
                 let count = self.items.iter().filter(|i| i.group == g).count();
                 let title = p.ellipsis(&format!("{} ({count})", group.name), h.w - 50, Font::Normal);
                 p.string(h.x + 8, h.y + 9, &title, pal.group_text, Font::Normal);

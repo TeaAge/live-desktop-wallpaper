@@ -6,6 +6,8 @@
 //! is open it looks once a second whether the wallpaper still runs.
 
 mod canvas;
+mod clipboard;
+mod dnd;
 mod grid;
 mod launcher;
 pub(super) mod preview;
