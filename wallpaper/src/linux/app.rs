@@ -776,6 +776,10 @@ impl App {
             events.add(self.x.events());
             let now = Instant::now();
             let seen = std::mem::take(&mut events);
+            if seen.lost {
+                eprintln!("windmill: the X server is gone, quitting");
+                break;
+            }
             for window in seen.exposed {
                 for s in self.screens.iter_mut().filter(|s| s.backdrop.id() == window) {
                     (s.redraw, s.shown) = (true, false);

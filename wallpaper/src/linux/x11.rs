@@ -85,17 +85,21 @@ pub struct Events {
     pub monitors_changed: bool,
     /// The stacking order or the active window changed (also by Wayland windows on GNOME).
     pub desktop_changed: bool,
+    /// The X server is gone (logout, crashed XWayland). Nothing more will ever arrive, while the
+    /// socket stays readable: the caller has to stop, or it would spin.
+    pub lost: bool,
 }
 
 impl Events {
     pub fn is_empty(&self) -> bool {
-        self.exposed.is_empty() && !self.monitors_changed && !self.desktop_changed
+        self.exposed.is_empty() && !self.monitors_changed && !self.desktop_changed && !self.lost
     }
 
     pub fn add(&mut self, other: Events) {
         self.exposed.extend(other.exposed);
         self.monitors_changed |= other.monitors_changed;
         self.desktop_changed |= other.desktop_changed;
+        self.lost |= other.lost;
     }
 }
 
@@ -303,7 +307,15 @@ impl X {
     /// The events that have arrived (without waiting).
     pub fn events(&self) -> Events {
         let mut found = Events::default();
-        while let Ok(Some(event)) = self.conn.poll_for_event() {
+        loop {
+            let event = match self.conn.poll_for_event() {
+                Ok(Some(event)) => event,
+                Ok(None) => break,
+                Err(_) => {
+                    found.lost = true;
+                    break;
+                }
+            };
             match event {
                 Event::Expose(e) if e.count == 0 => found.exposed.push(e.window),
                 Event::RandrScreenChangeNotify(_) => found.monitors_changed = true,
@@ -488,13 +500,9 @@ impl X {
         let _ = self.conn.flush();
     }
 
-    /// Drain pending events (we only need them out of the way).
+    /// Drain pending events (we only need them out of the way). False once the X server is gone.
     pub fn drain(&self) -> bool {
-        let mut any = false;
-        while let Ok(Some(_)) = self.conn.poll_for_event() {
-            any = true;
-        }
-        any
+        !self.events().lost
     }
 }
 
@@ -768,5 +776,9 @@ mod tests {
         assert!(x.idle_secs() >= 0.0);
         let (px, py, down) = x.pointer();
         assert!(px >= 0.0 && py >= 0.0 && !down);
+        // A server that goes away is reported, so no loop keeps waking on the dead socket.
+        assert!(!x.events().lost);
+        drop(server);
+        assert!(x.events().lost && !x.drain());
     }
 }

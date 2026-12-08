@@ -246,7 +246,9 @@ fn cat_main() -> Result<(), String> {
         let dt = last.elapsed().as_secs_f32().min(0.25);
         last = Instant::now();
         let now = unix_now();
-        x.drain();
+        if !x.drain() {
+            break;
+        }
         if last_sense.elapsed() >= Duration::from_millis(250) {
             last_sense = Instant::now();
             sensed = x.sense(now, cfg.size, cfg.primary_only);
