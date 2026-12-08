@@ -193,6 +193,9 @@ impl App {
         x.watch_desktop();
         let now = Instant::now();
         let refresh = x.refresh_rate();
+        if !settings.hotkeys {
+            Hotkeys::forget();
+        }
         let lowering = x.needs_lowering().then(|| Lowering::new(now));
         let mut app = App {
             options,
@@ -595,7 +598,8 @@ impl App {
                 ScreenState { title: s.title.clone(), value: s.value.clone(), error: s.error.clone(), covered: s.covered.clone(), status }
             })
             .collect();
-        let state = State { settings: self.settings.clone(), paused: self.user_paused, muted: self.muted, resting: self.resting.clone(), screens };
+        let monitors = self.screens.iter().map(|s| s.place.monitors.len()).sum();
+        let state = State { settings: self.settings.clone(), paused: self.user_paused, muted: self.muted, resting: self.resting.clone(), screens, monitors, refresh: self.refresh };
         if let Some(tray) = &mut self.tray {
             tray.update(state);
         }

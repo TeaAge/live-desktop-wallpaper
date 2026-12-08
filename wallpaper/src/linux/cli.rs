@@ -14,6 +14,8 @@ pub enum Action {
     Help,
     Quit,
     Cat,
+    /// Pass a word of the control socket to the running wallpaper (the GNOME keybindings).
+    Send(String),
     /// The settings window.
     Settings,
     Uninstall,
@@ -52,6 +54,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--help" | "-h" | "--hilfe" => a.action = Action::Help,
             "--beenden" | "--quit" => a.action = Action::Quit,
             "--katze" => a.action = Action::Cat,
+            "--befehl" | "--command" => a.action = Action::Send(value("--befehl")?),
             "--einstellungen" | "--settings" => a.action = Action::Settings,
             "--deinstallieren" | "--uninstall" => a.action = Action::Uninstall,
             "--autostart" | "--autostart-katze" => {
@@ -82,6 +85,7 @@ pub fn help() -> String {
          Ohne Optionen läuft das Hintergrundbild.\n\n\
          \x20 --hintergrund        als Hintergrundbild starten\n\
          \x20 --beenden            das laufende Hintergrundbild beenden\n\
+         \x20 --befehl WORT        pause, next, sound oder reload an das laufende schicken\n\
          \x20 --stil N             mit Stil N starten\n\
          \x20 --szene X            X zeigen: windmuehle oder eine Datei\n\
          \x20 --stunden H          so starten, als liefe sie schon H Stunden\n\
@@ -92,6 +96,7 @@ pub fn help() -> String {
          Without options the wallpaper runs.\n\n\
          \x20 --background         run as the wallpaper\n\
          \x20 --quit               end the running wallpaper\n\
+         \x20 --command WORD       send pause, next, sound or reload to the running one\n\
          \x20 --style N            start with style N\n\
          \x20 --scene X            show X: windmuehle or a file\n\
          \x20 --stunden H          start as if it had run for H hours\n\
@@ -118,6 +123,7 @@ mod tests {
             assert_eq!(run(&[quit]).unwrap().action, Action::Quit);
         }
         assert_eq!(run(&["--katze"]).unwrap().action, Action::Cat);
+        assert_eq!(run(&["--befehl", "pause"]).unwrap().action, Action::Send("pause".into()));
         assert_eq!(run(&["--autostart"]).unwrap().action, Action::Autostart { cat: false, on: true });
         assert_eq!(run(&["--autostart-katze", "aus"]).unwrap().action, Action::Autostart { cat: true, on: false });
         let a = run(&["--background", "--stil", "99", "--szene", "leben", "--stunden", "1,5"]).unwrap();
