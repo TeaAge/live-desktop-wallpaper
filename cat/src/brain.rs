@@ -210,11 +210,15 @@ pub enum Kind {
     Mote,
     TailFlick,
     Knead,
+    Wiggle,
+    Doze,
+    Tap,
+    Scoot,
     /// Hopping into a cardboard box and sitting in it.
     InBox,
 }
 
-pub const KINDS: usize = 40;
+pub const KINDS: usize = 44;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -257,10 +261,14 @@ impl Kind {
         Kind::Mote,
         Kind::TailFlick,
         Kind::Knead,
+        Kind::Wiggle,
+        Kind::Doze,
+        Kind::Tap,
+        Kind::Scoot,
         Kind::InBox,
     ];
 
-    pub const GESTURES: [Kind; 17] = [
+    pub const GESTURES: [Kind; 21] = [
         Kind::Rake,
         Kind::EarScratch,
         Kind::Shake,
@@ -278,6 +286,10 @@ impl Kind {
         Kind::Mote,
         Kind::TailFlick,
         Kind::Knead,
+        Kind::Wiggle,
+        Kind::Doze,
+        Kind::Tap,
+        Kind::Scoot,
     ];
 
     /// A short lowercase name (for settings, logs and the AI).
@@ -322,6 +334,10 @@ impl Kind {
             Kind::Mote => "mote",
             Kind::TailFlick => "tailflick",
             Kind::Knead => "knead",
+            Kind::Wiggle => "wiggle",
+            Kind::Doze => "doze",
+            Kind::Tap => "tap",
+            Kind::Scoot => "scoot",
             Kind::InBox => "box",
         }
     }
@@ -1772,6 +1788,14 @@ impl Brain {
                 // Making biscuits on a soft spot while content, now and then ending in a nap.
                 (Kind::InBox, if cardbox && !work && n.energy > 0.15 { 0.62 + me.curious * 0.4 + (1.0 - n.energy) * 0.2 } else { 0.0 }),
                 (Kind::Knead, if !work && c.mood.affection > 25.0 && n.energy > 0.2 && self.since(Kind::Knead, now) > 600.0 { 0.38 + me.cuddly * 0.4 + (1.0 - n.energy) * 0.25 } else { 0.0 }),
+                // Butt wiggle before a pounce at the pointer, when she is full of beans.
+                (Kind::Wiggle, if !work && n.play > 0.5 && n.energy > 0.5 && day > 0.4 && s.cursor_dist < 400.0 && self.since(Kind::Wiggle, now) > 1500.0 { 0.42 + n.play * 0.3 + me.playful * 0.3 } else { 0.0 }),
+                // Head nodding off while sitting up, then jerking awake: tired, and not yet lying down.
+                (Kind::Doze, if n.energy < 0.5 && self.since(Kind::Doze, now) > 900.0 { 0.62 + (0.5 - n.energy) * 1.2 + (1.0 - day) * 0.2 } else { 0.0 }),
+                // Impatient paw-tapping at a person who ignores her.
+                (Kind::Tap, if !work && n.attention > 0.6 && s.cursor_dist < 500.0 && self.since(Kind::Tap, now) > 1800.0 { 0.40 + n.attention * 0.35 + (1.0 - me.cuddly) * 0.15 } else { 0.0 }),
+                // Dragging her rear along the floor: only when she needs a wash, and rarely.
+                (Kind::Scoot, if !work && n.groom > 0.6 && self.since(Kind::Scoot, now) > 3600.0 { 0.36 + n.groom * 0.3 } else { 0.0 }),
             ];
             v.extend(scores.into_iter().filter(|(kind, score)| *score > 0.0 && self.since(*kind, now) > 110.0));
         }

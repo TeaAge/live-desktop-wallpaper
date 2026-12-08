@@ -268,6 +268,8 @@ impl Animator {
             // No yawn picture: the open-mouthed meow is the closest. The mote hunt is the idle head-turning.
             Kind::Yawn => Some((Clip::Meow, 4.0)),
             Kind::Mote => Some((Clip::Idle, 6.0)),
+            Kind::Wiggle | Kind::Tap => Some((Clip::Idle, 6.0)),
+            Kind::Scoot => Some((Clip::Itch, 6.0)),
             _ => None,
         } {
             let (clip, frame) = pick(clip, fps, self.t);
