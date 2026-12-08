@@ -15,6 +15,8 @@ use crate::win32::*;
 pub const CTRL_CLASS: &str = "WindmillWallpaperCtrl";
 /// Sent to the running wallpaper: read the settings file again and apply it.
 pub const WM_RELOAD_SETTINGS: u32 = WM_APP + 2;
+/// "The cat is wanted": the wallpaper takes her in.
+pub const WM_CAT_ON: u32 = WM_APP + 5;
 /// Command-line switch that starts the wallpaper (without arguments the launcher opens).
 pub const BACKGROUND_ARG: &str = "--hintergrund";
 pub const UNINSTALL_ARG: &str = "--deinstallieren";
@@ -118,6 +120,12 @@ pub fn start_wallpaper(exe: &Path) -> Result<(), String> {
 pub fn reload_settings() -> bool {
     let h = running();
     h != 0 && unsafe { PostMessageW(h, WM_RELOAD_SETTINGS, 0, 0) } != 0
+}
+
+/// Hand the cat to the running wallpaper. False if none is running.
+pub fn cat_to_wallpaper() -> bool {
+    let h = running();
+    h != 0 && unsafe { PostMessageW(h, WM_CAT_ON, 0, 0) } != 0
 }
 
 // ---- setup ----------------------------------------------------------------------------------
@@ -255,8 +263,9 @@ fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
 /// Remove everything [`install`], the wallpaper and the cat created: stops both, deletes the
 /// autostart, Start menu and "Apps & Features" entries, the settings and the program folder.
 pub fn uninstall() {
-    crate::katze::uninstall();
+    // The wallpaper first: it would bring a closed cat back.
     stop_wallpaper();
+    crate::katze::uninstall();
     set_autostart(None);
     if let Some(lnk) = shortcut_path() {
         let _ = std::fs::remove_file(lnk);

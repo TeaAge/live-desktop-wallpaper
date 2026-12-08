@@ -265,9 +265,12 @@ user agent and sends no identifiers. On a metered connection (a mobile hotspot o
 Windows reports it) the automatic check waits for a free connection. You can switch it off in
 the System tab; then nothing is contacted unless you ask.
 
-When a new version exists, the tray icon says so once and its menu offers „Update installieren“
-(Install update). The System tab has „Jetzt nach Updates sehen“ (Look for updates now) with a
-status line; once a version is found, the same button installs it. Installing downloads the
+A new version that the running, installed wallpaper finds is installed by itself, with a short
+tray notice; while a game with exclusive fullscreen or a presentation is in front it waits.
+Each version is tried only once. With „Neue Versionen von selbst installieren“ (Install new
+versions by itself) switched off in the System tab, the tray icon says so once and its menu
+offers „Update installieren“ (Install update). The System tab has „Jetzt nach Updates sehen“
+(Look for updates now) with a status line; once a version is found, the same button installs it. Installing downloads the
 executable in the background, checks its SHA-256 against the release notes, stops the wallpaper
 and the cat, replaces the installed version and starts the wallpaper again. Settings are
 preserved, and nothing is installed when the checksum does not match.

@@ -88,23 +88,27 @@ She greets nearby cats, scratches at the post, and carries what she learned back
 
 ## Living in the cat house
 
-When the cat house is active and **„Im Katzenhaus wohnen“** (Live in the cat house) is enabled, the desktop cat can join the room as one of its cats. Her desktop window is hidden while she is represented in the scene; her mood, memory, menu, treats, and AI continue to run in the cat process. The setting is stored as `katzenhaus=an` or `katzenhaus=aus` in `katze.ini` and is on by default.
+When the cat house is active and **„Im Katzenhaus wohnen“** (Live in the cat house) is enabled, the desktop cat can join the room as one of its cats. Her desktop window is hidden while she is represented in the scene; her mood, memory, menu, treats, and AI keep running as usual. The setting is stored as `katzenhaus=an` or `katzenhaus=aus` in `katze.ini` and is on by default.
 
 The **„In Bildschirmaufnahmen verstecken“** (Hide from screenshots and sharing) setting only applies to the desktop cat window. While she is drawn as part of the cat house wallpaper, that setting cannot exclude her from screenshots or screen sharing.
 
 ## Starting and quitting
 
-The cat runs as a separate process of the same `Windmuehle.exe`, independently of the
-wallpaper, including when it is not running:
+The cat is on by default: she comes with the wallpaper and is part of the same program, with
+no icon of her own. Switching her off is remembered (`aktiv=nein` in `katze.ini`), also across
+updates.
 
 - **Windmühle settings window**, **System** tab: „Katze auf dem Desktop“ (Cat on the desktop).
-- **Windmühle tray menu**: „Katze auf dem Desktop“ (Cat on the desktop).
-- **Command line**: `Windmuehle.exe --katze` starts her (if already running, she comes to the
-  pointer); `Windmuehle.exe --katze --beenden` dismisses her.
+- **Windmühle tray menu**: „Katze auf dem Desktop“ (Cat on the desktop) switches her on and
+  off, „Katzenmenü …“ (Cat menu …) opens her menu. Right-clicking the cat opens it too.
+- **Her menu**: „Katze ausschalten“ (Turn the cat off). When she goes, she saves what she has
+  remembered.
+- **Command line**: `Windmuehle.exe --katze` switches her on (if she is there already, she
+  comes to the pointer); `Windmuehle.exe --katze --beenden` switches her off.
 
-She has her own notification area icon, a cat's head in her coat color. Click it (or right-
-click the cat) to open her menu. It also contains „Mit Windows starten“ (Start with Windows) and „Beenden“ (Quit). When
-she quits, she saves what she has remembered.
+Without a running wallpaper (`--katze` on its own) she runs by herself and has her own
+notification area icon, a cat's head in her coat color, with „Mit Windows starten“ (Start with
+Windows) in its menu. A wallpaper that starts later takes her in.
 
 On first launch, she gets a name and a distinct personality: temperament, curiosity,
 playfulness, affection, boldness, talkativeness, how quickly she forgives, and her favorite

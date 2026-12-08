@@ -322,8 +322,14 @@ pub fn finish_update() {
         Ok(exe) => {
             let _ = install::start_wallpaper(&exe);
         }
-        Err(e) => crate::app::message_box(&format!("{}
-{e}", tr("Das Update ging nicht:", "The update failed:")), true),
+        Err(e) => {
+            crate::app::message_box(&format!("{}
+{e}", tr("Das Update ging nicht:", "The update failed:")), true);
+            // The version installed before keeps running.
+            if install::installed_exe().exists() {
+                let _ = install::start_wallpaper(&install::installed_exe());
+            }
+        }
     }
 }
 

@@ -82,7 +82,7 @@ const LVGGR_HEADER: i32 = 1;
 
 // Layout in 96-dpi pixels (scaled to the system DPI).
 const WIDTH: i32 = 920;
-const HEIGHT: i32 = 640;
+const HEIGHT: i32 = 670;
 const LIST_X: i32 = 20;
 const LIST_Y: i32 = 210;
 const LIST_W: i32 = 470;
@@ -90,7 +90,7 @@ const LIST_H: i32 = 332;
 const TAB_X: i32 = 508;
 const TAB_Y: i32 = 84;
 const TAB_W: i32 = WIDTH - 20 - TAB_X;
-const TAB_H: i32 = 462;
+const TAB_H: i32 = 492;
 const PAGE_X: i32 = TAB_X + 14;
 const PAGE_Y: i32 = TAB_Y + 38;
 const ROW_H: i32 = 30;
@@ -612,6 +612,7 @@ struct Controls {
     language: HWND,
     design: HWND,
     updates: HWND,
+    update_auto: HWND,
     update_previews: HWND,
     autostart: HWND,
     /// The desktop cat (her own process): on and off at once, not with "Apply".
@@ -1281,10 +1282,11 @@ impl Launcher {
         let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
         self.c.design = self.row_combo(3, 8, tr("Design", "Appearance"), &designs, ID_DESIGN);
         self.c.updates = self.row_check(3, 9, tr("Bei jedem Start nach Updates sehen (nur api.github.com)", "Look for updates at every start (only api.github.com)"), ID_OTHER);
-        self.c.update_previews = self.row_check(3, 10, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER);
-        self.c.autostart = self.row_check(3, 11, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
-        self.c.cat = self.row_check(3, 12, tr("Katze auf dem Desktop (eigenes Symbol im Infobereich)", "Cat on the desktop (her own icon in the tray)"), ID_CAT);
-        let y = PAGE_Y + 13 * ROW_H;
+        self.c.update_auto = self.row_check(3, 10, tr("Neue Versionen von selbst installieren", "Install new versions by itself"), ID_OTHER);
+        self.c.update_previews = self.row_check(3, 11, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER);
+        self.c.autostart = self.row_check(3, 12, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
+        self.c.cat = self.row_check(3, 13, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT);
+        let y = PAGE_Y + 14 * ROW_H;
         self.update_button = self.control("BUTTON", tr("Jetzt nach Updates sehen", "Look for updates now"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y, 210, 28, ID_UPDATE_NOW);
         self.update_status = self.control("STATIC", "", SS_LEFT, PAGE_X + 218, y + 1, TAB_W - 28 - 218, 32, 0);
         gray(self.update_status);
@@ -2176,6 +2178,7 @@ impl Launcher {
         set_sel(self.c.language, s.language as usize);
         set_sel(self.c.design, s.design as usize);
         check(self.c.updates, s.update_check);
+        check(self.c.update_auto, s.update_auto);
         check(self.c.update_previews, s.update_previews);
         check(self.c.autostart, autostart);
         self.update_mode();
@@ -2239,6 +2242,7 @@ impl Launcher {
         s.language = sel(self.c.language) as u32;
         s.design = sel(self.c.design) as u32;
         s.update_check = self.checked(self.c.updates);
+        s.update_auto = self.checked(self.c.update_auto);
         s.update_previews = self.checked(self.c.update_previews);
         s.clamp();
         s
@@ -2291,6 +2295,7 @@ impl Launcher {
                 select(self.c.language, d.language as usize);
                 select(self.c.design, d.design as usize);
                 check(self.c.updates, d.update_check);
+                check(self.c.update_auto, d.update_auto);
                 check(self.c.update_previews, d.update_previews);
                 crate::theme::refresh(d.design);
                 self.apply_theme();
@@ -2475,7 +2480,7 @@ impl Launcher {
             tr("„Starten“ richtet alles für dein Benutzerkonto ein (ohne Adminrechte).", "\"Start\" sets everything up for your user account (no admin rights).")
         };
         SetWindowTextW(self.hint, wide(hint).as_ptr());
-        let cat = crate::katze::running() != 0;
+        let cat = crate::katze::wanted();
         if self.c.cat_seen != Some(cat) {
             self.c.cat_seen = Some(cat);
             SendMessageW(self.c.cat, BM_SETCHECK, cat as usize, 0);
@@ -2631,6 +2636,7 @@ impl Launcher {
                         message_box(self.hwnd, &e, MB_OK | MB_ICONWARNING);
                     }
                 } else {
+                    crate::katze::set_wanted(false);
                     crate::katze::stop();
                 }
             }

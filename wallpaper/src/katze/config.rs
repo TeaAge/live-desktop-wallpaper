@@ -39,6 +39,8 @@ pub struct Config {
     /// Also over borderless fullscreen apps and video players (never over exclusive fullscreen).
     pub slide_fullscreen: bool,
     pub live_in_cat_house: bool,
+    /// She is wanted on the desktop (stored as "aktiv"); turning her off is remembered.
+    pub enabled: bool,
     pub primary_only: bool,
     pub hide_from_capture: bool,
     pub hotkey: bool,
@@ -81,6 +83,7 @@ impl Default for Config {
             slide_frequency: 1,
             slide_fullscreen: false,
             live_in_cat_house: true,
+            enabled: true,
             primary_only: false,
             hide_from_capture: false,
             hotkey: true,
@@ -135,6 +138,7 @@ impl Config {
             // Only finite numbers: "NaN" and "inf" parse as f32 but would poison clamp and scaling.
             let num = |v: &str| v.replace(',', ".").parse::<f32>().ok().filter(|x| x.is_finite());
             match k {
+                "aktiv" => c.enabled = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
                 "name" => c.name = v.chars().take(24).collect(),
                 "groesse" => c.size = num(v).unwrap_or(1.0).clamp(0.5, 2.5),
                 "fell" => c.coat = v.parse().unwrap_or(0),
@@ -188,6 +192,7 @@ impl Config {
             t.push('\n');
         };
         kv("name", &self.name);
+        kv("aktiv", if self.enabled { "ja" } else { "nein" });
         kv("groesse", &format!("{}", self.size));
         kv("fell", &self.coat.to_string());
         kv("samen", &self.seed.to_string());
@@ -256,6 +261,15 @@ mod tests {
         c.other.push(("zukunft".into(), "42".into()));
         let back = Config::parse(&c.to_text());
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn the_cat_is_on_until_switched_off() {
+        assert!(Config::default().enabled);
+        assert!(Config::parse("name=Minka").enabled);
+        let off = Config::parse("aktiv=nein");
+        assert!(!off.enabled);
+        assert!(!Config::parse(&off.to_text()).enabled);
     }
 
     #[test]
