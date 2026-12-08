@@ -8,7 +8,7 @@
 //!
 //! Video frames (YUV planes, DMABuf import) are in [`video`].
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
@@ -91,6 +91,7 @@ library!(Gles,
     glUseProgram(u32);
     glGetUniformLocation(u32, *const c_char) -> i32;
     glUniform1i(i32, i32);
+    glUniform1f(i32, f32);
     glUniform2f(i32, f32, f32);
     glUniform3f(i32, f32, f32, f32);
     glGenBuffers(i32, *mut u32);
@@ -211,13 +212,10 @@ pub enum Format {
     /// 3 bytes per pixel (snapshots of a window).
     Rgb,
     /// 1 byte per pixel: a Y, U or V plane.
-    #[allow(dead_code)] // video frames
     Luma,
     /// 2 bytes per pixel: the interleaved UV plane of NV12.
-    #[allow(dead_code)] // video frames
     LumaAlpha,
     /// An imported DMABuf (`GL_TEXTURE_EXTERNAL_OES`): sampled only, never written.
-    #[allow(dead_code)] // video frames
     External,
 }
 
@@ -251,7 +249,7 @@ pub struct Texture {
     /// Row 0 is the bottom (copied from a window).
     flipped: bool,
     /// Dropped with the texture: what an imported one needs to live (see [`video`]).
-    #[allow(dead_code)] // video frames
+    #[allow(dead_code)] // only held until the texture is dropped
     keep: Option<Box<dyn std::any::Any>>,
 }
 
@@ -266,7 +264,6 @@ impl Texture {
 
     /// Replace all pixels. `stride` is the number of bytes from one row of `data` to the next.
     /// False when `data` is too short for that (nothing is uploaded then).
-    #[allow(dead_code)] // video and GIF frames
     pub fn update(&self, data: &[u8], stride: usize) -> bool {
         let (w, h, bpp) = (self.w as usize, self.h as usize, self.format.bytes());
         if self.format == Format::External || stride < w * bpp || data.len() < stride * (h - 1) + w * bpp {
@@ -319,8 +316,8 @@ pub struct Gpu {
     config: Ptr,
     context: Ptr,
     mesh: Cell<Program>,
-    /// The YUV programs (NV12, I420), made when the first video frame is drawn.
-    yuv: OnceCell<Option<[(u32, i32, i32, i32); 2]>>,
+    /// What video frames need, made when the first one is drawn.
+    video: video::State,
     white: Cell<u32>,
     flash: Cell<u32>,
     /// The size of the window being drawn into.
@@ -399,7 +396,7 @@ impl Gpu {
             config,
             context,
             mesh: Cell::new(none),
-            yuv: OnceCell::new(),
+            video: video::State::default(),
             white: Cell::new(0),
             flash: Cell::new(0),
             size: Cell::new((1, 1)),

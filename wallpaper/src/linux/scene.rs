@@ -31,7 +31,6 @@ pub struct Env<'a> {
     pub settings: &'a Settings,
     /// Wakes the engine from another thread (a decoder that has a new frame): the engine then
     /// asks every scene for its [`Scene::pace`] again.
-    #[allow(dead_code)] // video decoders
     pub waker: &'a Waker,
 }
 
