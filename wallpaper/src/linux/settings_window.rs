@@ -8,7 +8,7 @@
 mod canvas;
 mod grid;
 mod launcher;
-mod preview;
+pub(super) mod preview;
 mod text;
 mod theme;
 mod ui;
