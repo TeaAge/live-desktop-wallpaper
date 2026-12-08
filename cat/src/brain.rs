@@ -210,9 +210,11 @@ pub enum Kind {
     Mote,
     TailFlick,
     Knead,
+    /// Hopping into a cardboard box and sitting in it.
+    InBox,
 }
 
-pub const KINDS: usize = 39;
+pub const KINDS: usize = 40;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -255,6 +257,7 @@ impl Kind {
         Kind::Mote,
         Kind::TailFlick,
         Kind::Knead,
+        Kind::InBox,
     ];
 
     pub const GESTURES: [Kind; 17] = [
@@ -319,6 +322,7 @@ impl Kind {
             Kind::Mote => "mote",
             Kind::TailFlick => "tailflick",
             Kind::Knead => "knead",
+            Kind::InBox => "box",
         }
     }
 
@@ -1743,6 +1747,7 @@ impl Brain {
             let platform = c.body.platform(c.w).map(|i| &c.w.platforms[i]);
             let narrow = platform.is_some_and(|p| p.width() < 65.0 * c.scale());
             let ball = c.toys.iter().any(|t| t.kind == crate::toys::ToyKind::Ball && (t.pos - c.body.pos).len() < c.scale() * 28.0);
+            let cardbox = c.toys.iter().any(|t| t.kind == crate::toys::ToyKind::Cardbox && t.alive && t.resting && !t.grabbed);
             let scores = [
                 (Kind::Rake, 0.35 + n.groom * 0.46),
                 (Kind::EarScratch, 0.40 + n.groom * 0.50),
@@ -1765,6 +1770,7 @@ impl Brain {
                 // An aloof cat flicks her tail at a window that moved; a curious one peeks instead.
                 (Kind::TailFlick, if s.news.is_some() && self.since(Kind::TailFlick, now) > 200.0 { 0.62 + (1.0 - me.curious) * 0.4 } else { 0.0 }),
                 // Making biscuits on a soft spot while content, now and then ending in a nap.
+                (Kind::InBox, if cardbox && !work && n.energy > 0.15 { 0.62 + me.curious * 0.4 + (1.0 - n.energy) * 0.2 } else { 0.0 }),
                 (Kind::Knead, if !work && c.mood.affection > 25.0 && n.energy > 0.2 && self.since(Kind::Knead, now) > 600.0 { 0.38 + me.cuddly * 0.4 + (1.0 - n.energy) * 0.25 } else { 0.0 }),
             ];
             v.extend(scores.into_iter().filter(|(kind, score)| *score > 0.0 && self.since(*kind, now) > 110.0));
@@ -1870,6 +1876,10 @@ impl Brain {
             Kind::Avoid => Box::new(Avoid::new()),
             Kind::Startle => Box::new(Startle::new(c.rng)),
             Kind::Recover => Box::new(Recover::new(c.rng)),
+            Kind::InBox if c.toys.iter().any(|t| t.kind == crate::toys::ToyKind::Cardbox && t.alive) => {
+                let id = c.toys.iter().find(|t| t.kind == crate::toys::ToyKind::Cardbox && t.alive).map(|t| t.id).unwrap_or(0);
+                Box::new(crate::play::InBox::new(id))
+            }
             k if Kind::GESTURES.contains(&k) => Box::new(crate::gesture::Gesture::new(k, c.rng)),
             _ => {
                 let kind = RestAct::pick(c.rng, c.needs);

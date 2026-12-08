@@ -7,7 +7,7 @@ use crate::brain::{posture, var, Act, Avoid, Bout, Ctx, Groom, Kind, Part, Recov
 use crate::math::*;
 use crate::mood::Stage;
 use crate::rig::{Pose, FL, FR, HL, HR};
-use crate::toys::ToyKind;
+use crate::toys::{ToyKind, BOX_HALF_H};
 use crate::voice::Call;
 
 fn current_rest(p: &Pose) -> Rest {
@@ -405,6 +405,163 @@ impl Act for Eat {
     }
 }
 
+// ---- the cardboard box ----------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum BoxStage {
+    Go,
+    Crouch,
+    Hop,
+    Sit,
+    Out,
+}
+
+/// Walk to the box, hop in, sit in it with only the head showing for a while, hop out.
+pub struct InBox {
+    toy: u32,
+    stage: BoxStage,
+    t: f32,
+    total: f32,
+    retry: f32,
+    stay: f32,
+    v: Var,
+    side: f32,
+    jumped: bool,
+}
+
+impl InBox {
+    pub fn new(toy: u32) -> InBox {
+        InBox { toy, stage: BoxStage::Go, t: 0.0, total: 0.0, retry: 0.0, stay: 0.0, v: [0.0; 8], side: 1.0, jumped: false }
+    }
+
+    fn set(&mut self, st: BoxStage) {
+        self.stage = st;
+        self.t = 0.0;
+    }
+}
+
+impl Act for InBox {
+    fn kind(&self) -> Kind {
+        Kind::InBox
+    }
+    fn calm(&self) -> bool {
+        false
+    }
+    fn update(&mut self, c: &mut Ctx) -> bool {
+        self.t += c.dt;
+        self.total += c.dt;
+        let Some(ti) = c.toys.iter().position(|t| t.id == self.toy && t.alive) else { return false };
+        let s = c.scale();
+        let tp = c.toys[ti].pos;
+        let resting = c.toys[ti].resting;
+        let plat = c.w.platform_below(v2(tp.x, tp.y), 6.0 * s);
+        c.d.arousal = 0.5;
+        match self.stage {
+            BoxStage::Go => {
+                c.look_screen(tp, 0.9);
+                c.d.ears = EarMode::Forward;
+                c.d.tail = TailMode::Up;
+                if self.total > 50.0 || c.toys[ti].grabbed {
+                    return false;
+                }
+                self.retry -= c.dt;
+                if resting && self.retry <= 0.0 {
+                    self.retry = 1.0;
+                    if let Some(i) = plat {
+                        let p = &c.w.platforms[i];
+                        let side = if c.body.pos.x < tp.x { -1.0 } else { 1.0 };
+                        let gx = p.clamp(tp.x + side * 25.0 * s);
+                        if (c.body.pos.x - gx).abs() < 4.0 && c.body.platform(c.w) == Some(i) && !c.body.busy_moving() {
+                            self.side = -side;
+                            c.body.stop();
+                            c.body.turn(-side, true);
+                            self.set(BoxStage::Crouch);
+                        } else if !c.body.busy_moving() || c.body.goal.is_some_and(|g| (g.at.x - gx).abs() > 6.0) {
+                            c.body.go(c.w, c.g, Goal { surface: p.surface, at: v2(gx, p.y) }, Gait::Trot);
+                        }
+                    }
+                }
+                if c.body.busy_moving() {
+                    c.walking();
+                    c.d.tail = TailMode::Up;
+                }
+                c.body.arrived = false;
+            }
+            BoxStage::Crouch => {
+                // Wiggle, then up and over the rim.
+                let mut p = Pose::crouch();
+                let wig = smooth01((self.t - 0.1) / 0.25);
+                p.hip.x += (self.t * TAU * 3.4).sin() * 0.9 * wig;
+                c.d.pose = p;
+                c.d.tail = TailMode::Twitch;
+                c.d.ears = EarMode::Forward;
+                c.look_screen(tp, 1.0);
+                if c.toys[ti].grabbed || !resting {
+                    return false;
+                }
+                if self.t > 0.6 && c.body.pounce(c.w, v2(tp.x, tp.y - BOX_HALF_H * s - 6.0 * s)) {
+                    self.set(BoxStage::Hop);
+                }
+                if self.t > 5.0 {
+                    return false;
+                }
+            }
+            BoxStage::Hop => {
+                c.d.ears = EarMode::Forward;
+                if c.body.on_ground() && self.t > 0.2 {
+                    self.v = var(c.rng);
+                    self.stay = c.rng.range(18.0, 45.0);
+                    c.body.face_viewer(1.0, 0.25 * self.side);
+                    self.set(BoxStage::Sit);
+                }
+            }
+            BoxStage::Sit => {
+                c.toys[ti].occupied = true;
+                c.toys[ti].idle = 0.0;
+                c.body.face_viewer(1.0, 0.25 * self.side);
+                let mut p = posture(Rest::Sit, &self.v);
+                p.head_pitch += 0.1;
+                c.d.pose = p;
+                c.d.ears = if (self.t * 0.37).sin() > 0.4 { EarMode::Swivel } else { EarMode::Forward };
+                c.d.tail = TailMode::Posture;
+                c.look_screen(c.s.cursor, 0.6);
+                c.d.arousal = 0.3;
+                // Content: she blinks slowly and half closes her eyes towards the end.
+                c.d.lids = 0.55 * smooth01((self.t - self.stay * 0.5) / (self.stay * 0.5));
+                c.mood.affection = (c.mood.affection + c.dt * 0.01).min(100.0);
+                c.needs.play = (c.needs.play - c.dt / 600.0).max(0.0);
+                if self.t > self.stay || c.toys[ti].grabbed || !resting {
+                    self.set(BoxStage::Out);
+                }
+            }
+            BoxStage::Out => {
+                if !self.jumped {
+                    c.toys[ti].occupied = true;
+                    if let Some(i) = plat {
+                        let p = &c.w.platforms[i];
+                        let mut side = if c.rng.chance(0.5) { 1.0 } else { -1.0 };
+                        if p.clamp(tp.x + side * 28.0 * s) == p.clamp(tp.x) {
+                            side = -side;
+                        }
+                        let at = v2(p.clamp(tp.x + side * 28.0 * s), p.y);
+                        c.body.turn(side, true);
+                        if c.body.pounce(c.w, at) {
+                            self.jumped = true;
+                            self.t = 0.0;
+                        }
+                    } else if self.t > 2.0 {
+                        return false;
+                    }
+                } else if c.body.on_ground() && self.t > 0.25 {
+                    c.out.next = Some(Box::new(Groom::only(Bout::Face, c.rng.range(3.0, 6.0), c.rng.sign())));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 // ---- playing ---------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -627,12 +784,15 @@ impl Act for Play {
                     let lucky = match self.kind {
                         ToyKind::Laser => near < 14.0 && c.rng.chance(0.55),
                         ToyKind::Feather => near < 16.0,
+                        ToyKind::Mouse => near < 14.0,
                         _ => near < 12.0,
                     };
                     if lucky {
                         self.catches += 1;
                         match self.kind {
                             ToyKind::Feather | ToyKind::Ball => c.toys[ti].pinned = c.rng.range(1.0, 2.2),
+                            // The mouse freezes for a while before it dares to run again.
+                            ToyKind::Mouse => c.toys[ti].stun = c.rng.range(3.0, 5.5),
                             _ => {}
                         }
                         self.set(Mode::Caught);

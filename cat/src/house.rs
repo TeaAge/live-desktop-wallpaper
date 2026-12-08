@@ -131,7 +131,7 @@ mod tests {
         assert!(ready_to_move_in(Kind::Rest, false));
         assert!(ready_to_move_in(Kind::Sulk, false));
         assert!(!ready_to_move_in(Kind::Rest, true), "a sleeping cat is not carried off");
-        for busy in [Kind::Nap, Kind::Eat, Kind::Play, Kind::Held, Kind::Petted, Kind::Greet, Kind::Hunt, Kind::Zoomies] {
+        for busy in [Kind::Nap, Kind::Eat, Kind::Play, Kind::Held, Kind::Petted, Kind::Greet, Kind::Hunt, Kind::Zoomies, Kind::InBox] {
             assert!(!ready_to_move_in(busy, false), "{busy:?}");
         }
         assert_eq!(move_in_delay_ms(false, 0.7), 30_000);
