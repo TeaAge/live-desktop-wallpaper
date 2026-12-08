@@ -111,6 +111,8 @@ personality, time of day, and what is happening on screen:
 - doze and sleep, preferably on the taskbar, at the edge, or on a window that has been still
   for a while; she gets sleepier in the evening,
 - groom, stretch, yawn, and look around,
+- small touches: nod off while sitting and jerk awake, wiggle her haunches before a pounce at the
+  pointer, tap a paw impatiently when ignored, and scoot along the floor when she needs a wash,
 - explore the screen, jump onto new windows, and change monitors,
 - watch you type from a safe distance,
 - chase and race around when she has excess energy,

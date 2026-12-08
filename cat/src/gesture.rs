@@ -27,6 +27,10 @@ impl Gesture {
             Kind::Mote => rng.range(5.0, 9.0),
             Kind::TailFlick => rng.range(2.5, 5.0),
             Kind::Knead => rng.range(6.0, 14.0),
+            Kind::Wiggle => rng.range(2.6, 4.2),
+            Kind::Doze => rng.range(5.0, 11.0),
+            Kind::Tap => rng.range(3.5, 7.0),
+            Kind::Scoot => rng.range(2.5, 4.5),
             Kind::Sneeze | Kind::Shake | Kind::NoseLick => rng.range(0.65, 1.6),
             _ => rng.range(2.0, 4.0),
         };
@@ -118,6 +122,25 @@ impl Gesture {
                 p
             }
             Kind::Knead => Pose::loaf().lerp(&Pose::kneading(t * TAU * 1.1), k),
+            Kind::Wiggle => {
+                // Low and tense, haunches swinging, then a short lunge forward.
+                let progress = self.t / self.duration;
+                let wiggle = smooth01((progress * 5.0).clamp(0.0, 1.0)) * (1.0 - smooth01(((progress - 0.78) * 12.0).clamp(0.0, 1.0)));
+                let lunge = smooth01(((progress - 0.8) * 10.0).clamp(0.0, 1.0)) * (1.0 - smooth01(((progress - 0.94) * 16.0).clamp(0.0, 1.0)));
+                Pose::stand().lerp(&Pose::wiggle_crouch((t * TAU * 2.4).sin() * wiggle, lunge), k)
+            }
+            Kind::Doze => {
+                // The head sinks slowly, snaps up with a start, and sinks again.
+                let cycle = (self.t / 3.4).fract();
+                let sink = smooth01((cycle / 0.85).min(1.0));
+                let mut p = Pose::sit();
+                p.head_pitch = (0.15 + 0.75 * sink) * k;
+                p.neck.y -= 1.6 * sink * k;
+                p.head_roll = 0.2 * sink * k * self.side;
+                p
+            }
+            Kind::Tap => Pose::sit().lerp(&Pose::paw_tap((t * TAU * 1.8).sin(), self.side), k),
+            Kind::Scoot => Pose::sit().lerp(&Pose::scoot((t * TAU * 1.3).sin()), k),
             _ => Pose::stand(),
         }
     }
@@ -256,6 +279,39 @@ impl Act for Gesture {
                     c.out.next = Some(Box::new(crate::brain::Nap::new(c.rng, c.needs, c.me, c.mood)));
                 }
             }
+            Kind::Wiggle => {
+                c.look_screen(c.s.cursor, 0.9);
+                c.d.ears = EarMode::Forward;
+                c.d.tail = TailMode::Twitch;
+                c.d.lids = 1.0;
+            }
+            Kind::Doze => {
+                let cycle = (self.t / 3.4).fract();
+                // Eyes close as the head sinks; at the start of each cycle she jerks awake.
+                c.d.lids = if cycle < 0.05 { 1.0 } else { 0.25 - 0.2 * cycle };
+                c.d.ears = EarMode::Side;
+                c.d.breath = 19.0;
+                let beat = (self.t / 3.4) as u32;
+                if beat != self.beat {
+                    self.beat = beat;
+                    c.anim.slow_blink();
+                }
+            }
+            Kind::Tap => {
+                c.look_screen(c.s.cursor, 0.7);
+                c.d.ears = EarMode::Back;
+                c.d.tail = TailMode::Lash;
+                c.d.lids = 0.6;
+                if self.t >= self.duration {
+                    c.needs.attention = (c.needs.attention - 0.1).max(0.0);
+                }
+            }
+            Kind::Scoot => {
+                c.needs.groom = (c.needs.groom - c.dt * 0.05).max(0.0);
+                c.d.lids = 0.55;
+                c.d.ears = EarMode::Side;
+                c.d.tail = TailMode::Low;
+            }
             _ => {}
         }
         self.t < self.duration
@@ -287,6 +343,55 @@ impl Pose {
         p.feet[paw].y = 1.6 + 7.0 * swat;
         p.foot_angle[paw] = 0.6 * swat;
         p.paw_curl[paw] = swat * 0.8;
+        p
+    }
+
+    /// Crouched with the haunches swinging (`swing` -1..1) and, at the end, a lunge forward.
+    pub fn wiggle_crouch(swing: f32, lunge: f32) -> Self {
+        let mut p = Self::crouch();
+        p.hip.y += 3.0 - 1.5 * lunge;
+        p.hip.x += swing * 1.3 + 2.5 * lunge;
+        p.bend = swing * 0.3;
+        p.shoulder.y -= 1.0 + 1.0 * lunge;
+        p.shoulder.x += 2.5 * lunge;
+        for leg in [FL, FR] {
+            p.feet[leg].x += 1.0 + 6.0 * lunge;
+        }
+        p.tail_lift = 0.35;
+        p.tail_wrap = swing * 0.3;
+        p
+    }
+
+    /// Sitting, one front paw lifting and tapping the floor (`phase` -1..1).
+    pub fn paw_tap(phase: f32, side: f32) -> Self {
+        let mut p = Self::sit();
+        let paw = if side < 0.0 { FL } else { FR };
+        let lift = phase.max(0.0);
+        p.feet[paw].x += 3.0;
+        p.feet[paw].y = 1.8 + lift * 3.5;
+        p.foot_angle[paw] = 0.3 + lift * 0.4;
+        p.head_roll = 0.12 * side;
+        p.tail_tip = 0.6;
+        p
+    }
+
+    /// Sitting back on the hindquarters with the legs pushed forward, pulling along (`phase` -1..1).
+    pub fn scoot(phase: f32) -> Self {
+        let mut p = Self::sit();
+        p.hip.y = 3.0;
+        p.hip.x += phase * 1.6;
+        p.shoulder.x -= 1.0 - phase * 0.8;
+        p.arch = 0.7;
+        for leg in [HL, HR] {
+            p.feet[leg].x = 9.0 + phase * 1.5;
+            p.feet[leg].y = 1.8 + (phase * 0.5 + 0.5) * 0.6;
+            p.foot_angle[leg] = 0.2;
+        }
+        for leg in [FL, FR] {
+            p.feet[leg].x += 1.5 - phase;
+            p.paw_curl[leg] = 0.4;
+        }
+        p.head_pitch = 0.1;
         p
     }
 

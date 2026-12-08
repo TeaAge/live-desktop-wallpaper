@@ -1224,7 +1224,7 @@ mod tests {
 
     #[test]
     fn new_gestures_can_be_asked_for_and_end() {
-        for kind in [Kind::Yawn, Kind::SlowBlink, Kind::Mote, Kind::TailFlick, Kind::Knead] {
+        for kind in [Kind::Yawn, Kind::SlowBlink, Kind::Mote, Kind::TailFlick, Kind::Knead, Kind::Wiggle, Kind::Doze, Kind::Tap, Kind::Scoot] {
             let (mut cat, mut input) = calm_cat(0.9);
             let _ = watch(&mut cat, &mut input, 3.0, |_, _| {});
             cat.brain.want = Some(kind);
@@ -1305,6 +1305,50 @@ mod tests {
     }
 
     #[test]
+    fn wiggles_when_playful_dozes_when_tired_taps_when_ignored() {
+        let (mut cat, mut input) = calm_cat(0.9);
+        input.cursor = cat.pos() + v2(150.0, -40.0);
+        let kinds = watch(&mut cat, &mut input, 4.0 * 3600.0, |c, i| {
+            c.needs.energy = 0.9;
+            c.needs.play = 0.8;
+            i.cursor = c.pos() + v2(150.0, -40.0);
+        });
+        assert!(kinds.contains(&Kind::Wiggle), "{kinds:?}");
+        assert!(!kinds.contains(&Kind::Doze), "{kinds:?}");
+
+        let (mut cat, mut input) = calm_cat(0.42);
+        input.hour = 23.0;
+        let kinds = watch(&mut cat, &mut input, 3.0 * 3600.0, |c, _| c.needs.energy = c.needs.energy.clamp(0.38, 0.46));
+        assert!(kinds.contains(&Kind::Doze), "{kinds:?}");
+        assert!(!kinds.contains(&Kind::Wiggle), "{kinds:?}");
+
+        let (mut cat, mut input) = calm_cat(0.8);
+        input.cursor = cat.pos() + v2(200.0, -40.0);
+        let kinds = watch(&mut cat, &mut input, 4.0 * 3600.0, |c, i| {
+            c.needs.energy = 0.8;
+            c.needs.attention = 0.9;
+            i.cursor = c.pos() + v2(200.0, -40.0);
+        });
+        assert!(kinds.contains(&Kind::Tap), "{kinds:?}");
+    }
+
+    #[test]
+    fn scoots_only_when_she_needs_a_wash() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        let kinds = watch(&mut cat, &mut input, 6.0 * 3600.0, |c, _| {
+            c.needs.energy = 0.8;
+            c.needs.groom = c.needs.groom.max(0.8);
+        });
+        assert!(kinds.contains(&Kind::Scoot), "{kinds:?}");
+        let (mut cat, mut input) = calm_cat(0.8);
+        let kinds = watch(&mut cat, &mut input, 3600.0, |c, _| {
+            c.needs.energy = 0.8;
+            c.needs.groom = 0.0;
+        });
+        assert!(!kinds.contains(&Kind::Scoot), "{kinds:?}");
+    }
+
+    #[test]
     fn nothing_new_while_the_user_is_working() {
         let (mut cat, mut input) = calm_cat(0.8);
         input.keys = 0.1;
@@ -1313,7 +1357,7 @@ mod tests {
             i.keys = 0.1;
             i.idle = 0.0;
         });
-        for k in [Kind::Knead, Kind::Mote, Kind::SlowBlink] {
+        for k in [Kind::Knead, Kind::Mote, Kind::SlowBlink, Kind::Wiggle, Kind::Tap, Kind::Scoot] {
             assert!(!kinds.contains(&k), "{k:?}");
         }
     }
