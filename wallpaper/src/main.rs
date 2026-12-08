@@ -22,6 +22,7 @@ mod mp4;
 mod pacing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod progress;
+mod rotate;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 
