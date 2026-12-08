@@ -1,0 +1,7 @@
+{
+  "uuid": "windmill@teaage.github.io",
+  "name": "Windmill wallpaper",
+  "description": "Keeps the Windmill wallpaper behind the desktop icons.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "url": "https://github.com/TeaAge/windmill"
+}

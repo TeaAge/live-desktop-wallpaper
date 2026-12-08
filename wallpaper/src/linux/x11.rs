@@ -43,6 +43,12 @@ struct Atoms {
     type_utility: Atom,
     type_dock: Atom,
     type_desktop: Atom,
+    restack: Atom,
+}
+
+/// Whether the desktop is GNOME.
+fn gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("gnome")))
 }
 
 pub struct X {
@@ -88,6 +94,7 @@ impl X {
             type_utility: atom("_NET_WM_WINDOW_TYPE_UTILITY")?,
             type_dock: atom("_NET_WM_WINDOW_TYPE_DOCK")?,
             type_desktop: atom("_NET_WM_WINDOW_TYPE_DESKTOP")?,
+            restack: atom("_NET_RESTACK_WINDOW")?,
         };
         let has = |name: &'static str| conn.extension_information(name).ok().flatten().is_some();
         let (has_shape, has_randr, has_saver, has_shm) = (has(shape::X11_EXTENSION_NAME), has(randr::X11_EXTENSION_NAME), has(screensaver::X11_EXTENSION_NAME), has(shm::X11_EXTENSION_NAME));
@@ -269,7 +276,11 @@ impl X {
         self.conn.create_gc(gc, win, &CreateGCAux::new()).map_err(err("create_gc"))?;
         let atom = |name: &str| self.conn.intern_atom(false, name.as_bytes()).ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.atom);
         let _ = self.conn.change_property32(PropMode::REPLACE, win, self.atoms.window_type, AtomEnum::ATOM, &[self.atoms.type_desktop]);
-        let state = [atom("_NET_WM_STATE_BELOW"), atom("_NET_WM_STATE_STICKY"), atom("_NET_WM_STATE_SKIP_TASKBAR"), atom("_NET_WM_STATE_SKIP_PAGER")];
+        let mut state = vec![atom("_NET_WM_STATE_STICKY"), atom("_NET_WM_STATE_SKIP_TASKBAR"), atom("_NET_WM_STATE_SKIP_PAGER")];
+        // On GNOME "below" lifts a desktop window one layer up, over the desktop icons.
+        if !gnome() {
+            state.push(atom("_NET_WM_STATE_BELOW"));
+        }
         let _ = self.conn.change_property32(PropMode::REPLACE, win, self.atoms.wm_state, AtomEnum::ATOM, &state);
         let _ = self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Windmuehle");
         let _ = self.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"windmill\0Windmill\0");
@@ -285,6 +296,19 @@ impl X {
             eprintln!("windmill: no MIT-SHM, sending pixels through the socket (slower)");
         }
         Ok(Backdrop { win, gc, w, h, depth, shm })
+    }
+
+    /// Keep the backdrop under GNOME's desktop icons: their extension moves its window to the
+    /// very bottom, below ours, whenever a window opens or the desktop is clicked, and it does
+    /// not tell anyone. Mutter ignores plain restack requests of programs without the focus, so
+    /// this asks the way a taskbar does. Does nothing on other desktops, whose own desktop
+    /// window would then hide ours.
+    pub fn keep_below(&self, b: &Backdrop) {
+        if gnome() {
+            // Source 2 (pager), no sibling, stack mode "below".
+            let ev = ClientMessageEvent::new(32, b.win, self.atoms.restack, [2, 0, u32::from(StackMode::BELOW), 0, 0]);
+            let _ = self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev);
+        }
     }
 
     /// A memory segment shared with the server, or None where that does not work.

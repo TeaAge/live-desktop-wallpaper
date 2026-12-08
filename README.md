@@ -372,9 +372,10 @@ On Linux (X11) there is a first, limited version. Build it with `cargo build --r
 and run `windmill-wallpaper`:
 
 - **Wallpaper:** `windmill-wallpaper` draws the windmill on every monitor, in a window of the
-  desktop type below all others, with a software renderer (no GPU needed). Settings are read from
-  `~/.config/windmill/wallpaper.ini`. Desktops that draw their own background window over it
-  (GNOME) hide it; KDE, Xfce, i3 and similar work.
+  desktop type below all others, on the GPU (OpenGL ES; in software where there is none).
+  Settings are read from `~/.config/windmill/wallpaper.ini`. On GNOME it stays behind the desktop
+  icons; the extension in `packaging/linux/gnome-extension/` does that without any delay (copy
+  the folder to `~/.local/share/gnome-shell/extensions/`, log in again and enable it).
 - **Cat:** `windmill-wallpaper --katze` starts the desktop cat. She walks on windows and the
   panel, clicks go through her picture except where she is, and she needs a compositing window
   manager for her transparency. Her settings and memory are in `~/.config/windmill/katze.ini`.

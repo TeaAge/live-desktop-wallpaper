@@ -139,6 +139,7 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
     let mut last = started;
     let frames_limit = std::env::var("WINDMILL_FRAMES").ok().and_then(|v| v.parse::<u64>().ok());
     let mut frames = 0u64;
+    let mut lowered = started;
     let debug = std::env::var_os("WINDMILL_DEBUG").is_some();
     // Capped however high `bildrate` is, to spare the CPU; lower values are honoured.
     let max = if gpu.is_some() { MAX_FPS_GPU } else { MAX_FPS_SOFTWARE };
@@ -148,6 +149,10 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
         let dt = (t0 - last).as_secs_f64().min(1.0);
         last = t0;
         x.drain();
+        if lowered.elapsed() >= Duration::from_millis(200) {
+            lowered = Instant::now();
+            screens.iter().filter_map(|s| s.backdrop.as_ref()).for_each(|b| x.keep_below(b));
+        }
         let drawn = Instant::now();
         let seconds = (t0 - started).as_secs_f64();
         for (i, sc) in screens.iter_mut().enumerate() {
