@@ -107,6 +107,11 @@ impl X {
         Ok(X { conn, root, atoms, depth32, has_shape, has_randr, has_saver, has_shm, seen: HashMap::new(), last_active: 0, own: Vec::new(), keymap: [0; 32] })
     }
 
+    /// The visual of the screen, which the backdrop windows use.
+    pub fn visual(&self) -> u32 {
+        self.conn.setup().roots.iter().find(|r| r.root == self.root).map_or(0, |r| r.root_visual)
+    }
+
     pub fn has_argb(&self) -> bool {
         self.depth32.is_some()
     }
@@ -387,6 +392,13 @@ pub struct Backdrop {
     depth: u8,
     /// Shared memory with the X server (MIT-SHM), when it works: no pixels go through the socket.
     shm: Option<Shared>,
+}
+
+impl Backdrop {
+    /// The X window, for the GPU to draw into.
+    pub fn id(&self) -> u32 {
+        self.win
+    }
 }
 
 struct Shared {
