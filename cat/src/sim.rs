@@ -1203,6 +1203,38 @@ mod tests {
         assert!(cat.body.on_ground() || !cat.body.busy_moving());
     }
 
+    /// A focused window that stands on the floor splits the floor into two stretches joined by
+    /// walk links. She used to stop at the join and stay there "exploring" (she never slowed
+    /// below the speed at which a link is taken). Seen on a real desktop on Linux.
+    #[test]
+    fn walking_past_a_window_that_stands_on_the_floor() {
+        let d = Desk {
+            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1080.0), scale: 3.58 }],
+            windows: vec![Window { id: 1, rect: Rect::new(900.0, 743.0, 1600.0, 1080.0), foreground: true, caption: 31.0, still: 5.0 }],
+        };
+        let dt = 1.0 / 20.0;
+        for seed in 1..=10u64 {
+            let mut cat = Cat::new(Settings { seed, ..Settings::default() }, &d, None, 1_700_000_000.0);
+            let mut input = Input { now: 1_700_000_000.0, hour: 15.0, day: 1, cursor: v2(100.0, 100.0), keys: 1e4, idle: 5.0, ..Default::default() };
+            let (mut last_x, mut still_for, mut longest) = (f32::MAX, 0.0f32, 0.0f32);
+            for _ in 0..(20 * 190) {
+                input.now += dt as f64;
+                cat.update(dt, &input);
+                // Standing still is fine while she rests; being stuck is not: count the time she
+                // wants to go somewhere (exploring or travelling) but does not move.
+                let going = matches!(cat.activity(), Kind::Explore | Kind::Travel);
+                if going && (cat.pos().x - last_x).abs() < 0.5 {
+                    still_for += dt;
+                    longest = longest.max(still_for);
+                } else {
+                    still_for = 0.0;
+                }
+                last_x = cat.pos().x;
+            }
+            assert!(longest < 20.0, "seed {seed}: stuck while going somewhere for {longest} s");
+        }
+    }
+
     #[test]
     fn knows_where_she_is_touched() {
         let d = desk();

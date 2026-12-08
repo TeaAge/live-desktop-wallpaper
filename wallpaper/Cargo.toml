@@ -18,7 +18,7 @@ windmill-cat = { path = "../cat" }
 # Linux only (issue #9, decided by the owner: Windows keeps hand-written FFI and no new crates;
 # Linux may use crates). x11rb is pure Rust and talks the X11 protocol itself (no libX11).
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", default-features = false, features = ["randr", "shape", "screensaver"] }
+x11rb = { version = "0.13", default-features = false, features = ["randr", "shape", "screensaver", "shm"] }
 
 # Video parsing is only used by the Windows player.
 [target.'cfg(windows)'.dependencies]
