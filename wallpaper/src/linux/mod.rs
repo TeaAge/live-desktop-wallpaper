@@ -15,6 +15,7 @@ mod gl;
 mod hotkeys;
 mod install;
 mod native;
+mod others;
 mod raster;
 mod rest;
 mod rotation;
