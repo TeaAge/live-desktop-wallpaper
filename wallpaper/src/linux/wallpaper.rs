@@ -80,7 +80,6 @@ impl Screen {
             self.frame.draw(&p.flashes.verts, Some(flash), p.effect_blend, *tr, 1.0);
             self.frame.draw(&p.points.verts, None, p.point_blend, *tr, 1.0);
         }
-        self.frame.over(&self.over.as_ref().unwrap().1);
         // The alpha byte is not shown (the window has the root's depth of 24 bits), so there
         // is nothing to fix up here.
     }
@@ -121,8 +120,8 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
         let drawn = Instant::now();
         for sc in &mut screens {
             sc.step(dt, (t0 - started).as_secs_f64(), &flash);
-            if let Some(b) = &sc.backdrop {
-                x.present(b, &sc.frame.px);
+            if let (Some(b), Some((_, overlay))) = (&sc.backdrop, &sc.over) {
+                x.present_over(b, &sc.frame, overlay);
             }
         }
         x.flush();

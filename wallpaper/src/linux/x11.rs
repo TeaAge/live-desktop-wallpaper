@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use super::raster::Frame;
 use windmill_cat::raster::Image;
 use windmill_cat::world::{Desk, Monitor, Rect, Window as DeskWindow};
 use x11rb::connection::{Connection, RequestConnection};
@@ -322,6 +323,24 @@ impl X {
     }
 
     /// Show a finished frame (BGRA, `w` x `h` as the backdrop) in a backdrop window.
+    /// Show `frame` with `layer` (the vignette) over it. With shared memory the layer is merged
+    /// straight into the segment, so the frame is not copied a second time.
+    pub fn present_over(&self, b: &Backdrop, frame: &Frame, layer: &Frame) {
+        if let Some(sh) = &b.shm {
+            if frame.px.len() >= sh.len && layer.px.len() >= sh.len {
+                // SAFETY: the mapping is `sh.len` bytes long and ours alone; the server reads it
+                // only after the request below, and `sync` waits for that.
+                let out = unsafe { std::slice::from_raw_parts_mut(sh.ptr, sh.len) };
+                frame.over_into(layer, out);
+                let _ = self.conn.shm_put_image(b.win, b.gc, b.w, b.h, 0, 0, b.w, b.h, 0, 0, b.depth, ImageFormat::Z_PIXMAP.into(), false, sh.seg, 0);
+                return;
+            }
+        }
+        let mut merged = Frame { w: frame.w, h: frame.h, px: frame.px.clone() };
+        merged.over(layer);
+        self.present(b, &merged.px);
+    }
+
     pub fn present(&self, b: &Backdrop, px: &[u8]) {
         if let Some(sh) = &b.shm {
             if px.len() >= sh.len {

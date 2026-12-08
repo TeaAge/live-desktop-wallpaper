@@ -61,18 +61,19 @@ impl Frame {
     /// Put a premultiplied frame (a drawn layer on a transparent background) over this one.
     pub fn over(&mut self, layer: &Frame) {
         let len = self.px.len().min(layer.px.len());
-        let n = len & !15;
-        #[cfg(target_arch = "x86_64")]
-        // SAFETY: SSE2 is part of every x86_64 CPU; both slices hold at least `n` bytes and
-        // `n` is a multiple of 16, so all loads and stores stay inside them.
-        unsafe {
-            over_sse2(&mut self.px[..n], &layer.px[..n]);
+        // SAFETY: both ranges are `len` bytes inside their vectors; in place is allowed.
+        unsafe { over_raw(self.px.as_mut_ptr(), self.px.as_ptr(), layer.px.as_ptr(), len) }
+    }
+
+    /// `self` with `layer` over it, written to `out` (which may be longer; only `self.px.len()`
+    /// bytes are written, and nothing when `out` is too short).
+    pub fn over_into(&self, layer: &Frame, out: &mut [u8]) {
+        let len = self.px.len().min(layer.px.len());
+        if out.len() < len {
+            return;
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        over_scalar(&mut self.px[..n], &layer.px[..n]);
-        // The rest (less than four pixels).
-        let (d, s) = (&mut self.px[n..len], &layer.px[n..len]);
-        over_scalar(d, s);
+        // SAFETY: all three ranges are at least `len` bytes; `out` is a different allocation.
+        unsafe { over_raw(out.as_mut_ptr(), self.px.as_ptr(), layer.px.as_ptr(), len) }
     }
 
     /// Draw a triangle list. `m` is the affine transform `[a, b, c, d, e, f]` (canvas order:
@@ -206,30 +207,48 @@ impl Frame {
     }
 }
 
+/// `out = layer over base` for `len` bytes (whole pixels), `out` may equal `base`.
+///
+/// # Safety
+/// All three pointers must be valid for `len` bytes; `out` may alias `base` exactly but not
+/// partly.
+unsafe fn over_raw(out: *mut u8, base: *const u8, layer: *const u8, len: usize) {
+    let n = len & !15;
+    #[cfg(target_arch = "x86_64")]
+    over_sse2(out, base, layer, n);
+    #[cfg(not(target_arch = "x86_64"))]
+    over_scalar(out, base, layer, n);
+    // The rest (less than four pixels).
+    over_scalar(out.add(n), base.add(n), layer.add(n), len - n);
+}
+
 /// 16-bit integer maths per pixel (255·255 + 128 still fits).
-fn over_scalar(d: &mut [u8], s: &[u8]) {
-    for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-        let k = 255 - s[3] as u16;
-        for i in 0..4 {
-            let t = d[i] as u16 * k + 128;
-            d[i] = (((t + (t >> 8)) >> 8) as u8).saturating_add(s[i]);
+unsafe fn over_scalar(out: *mut u8, base: *const u8, layer: *const u8, len: usize) {
+    let mut i = 0;
+    while i + 4 <= len {
+        let k = 255 - *layer.add(i + 3) as u16;
+        for c in 0..4 {
+            let t = *base.add(i + c) as u16 * k + 128;
+            *out.add(i + c) = (((t + (t >> 8)) >> 8) as u8).saturating_add(*layer.add(i + c));
         }
+        i += 4;
     }
 }
 
 /// The same four pixels at a time with SSE2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
-unsafe fn over_sse2(d: &mut [u8], s: &[u8]) {
+unsafe fn over_sse2(out: *mut u8, base: *const u8, layer: *const u8, len: usize) {
     use std::arch::x86_64::*;
     let zero = _mm_setzero_si128();
     let c255 = _mm_set1_epi16(255);
     let c128 = _mm_set1_epi16(128);
-    for (d, s) in d.chunks_exact_mut(16).zip(s.chunks_exact(16)) {
-        let dv = _mm_loadu_si128(d.as_ptr() as *const __m128i);
-        let sv = _mm_loadu_si128(s.as_ptr() as *const __m128i);
-        let mut out = [zero; 2];
-        for (h, o) in out.iter_mut().enumerate() {
+    let mut i = 0;
+    while i + 16 <= len {
+        let dv = _mm_loadu_si128(base.add(i) as *const __m128i);
+        let sv = _mm_loadu_si128(layer.add(i) as *const __m128i);
+        let mut res = [zero; 2];
+        for (h, o) in res.iter_mut().enumerate() {
             let (d16, s16) = if h == 0 { (_mm_unpacklo_epi8(dv, zero), _mm_unpacklo_epi8(sv, zero)) } else { (_mm_unpackhi_epi8(dv, zero), _mm_unpackhi_epi8(sv, zero)) };
             // The alpha lane (3 and 7) of each pixel, spread over its four channels.
             let a = _mm_shufflehi_epi16(_mm_shufflelo_epi16(s16, 0xFF), 0xFF);
@@ -238,7 +257,8 @@ unsafe fn over_sse2(d: &mut [u8], s: &[u8]) {
             let t = _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
             *o = _mm_add_epi16(t, s16);
         }
-        _mm_storeu_si128(d.as_mut_ptr() as *mut __m128i, _mm_packus_epi16(out[0], out[1]));
+        _mm_storeu_si128(out.add(i) as *mut __m128i, _mm_packus_epi16(res[0], res[1]));
+        i += 16;
     }
 }
 
@@ -327,10 +347,18 @@ mod tests {
             }
             p[3] = al;
         }
-        let mut b = Frame { w: 1003, h: 1, px: a.px.clone() };
+        let original = a.px.clone();
+        let mut expected = original.clone();
+        // SAFETY: equal lengths; in place.
+        unsafe { over_scalar(expected.as_mut_ptr(), expected.as_ptr(), l.px.as_ptr(), expected.len()) };
+        // Written to a separate buffer (what the shared-memory path does).
+        let mut out = vec![0u8; original.len()];
+        a.over_into(&l, &mut out);
+        assert_eq!(out, expected);
+        assert_eq!(a.px, original, "the base frame is not touched");
+        // In place, with SSE2 where there is one.
         a.over(&l);
-        over_scalar(&mut b.px, &l.px);
-        assert_eq!(a.px, b.px);
+        assert_eq!(a.px, expected);
     }
 
     #[test]
