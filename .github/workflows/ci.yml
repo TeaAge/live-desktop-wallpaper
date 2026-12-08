@@ -17,6 +17,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
+      - name: X server for the X11 tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
       - name: Tests
         run: cargo test --workspace --locked
       - name: Type-check the Windows code

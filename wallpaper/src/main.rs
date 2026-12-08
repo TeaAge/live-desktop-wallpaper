@@ -21,6 +21,9 @@ mod settings;
 
 #[cfg(windows)]
 mod theme;
+#[cfg(target_os = "linux")]
+mod linux;
+
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
@@ -76,8 +79,13 @@ fn main() {
     app::run();
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn main() {
-    eprintln!("windmill-wallpaper läuft nur unter Windows.");
+    linux::run();
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() {
+    eprintln!("windmill-wallpaper läuft nur unter Windows und Linux.");
     std::process::exit(1);
 }
