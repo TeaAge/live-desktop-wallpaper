@@ -322,7 +322,6 @@ impl X {
         let _ = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok());
     }
 
-    /// Show a finished frame (BGRA, `w` x `h` as the backdrop) in a backdrop window.
     /// Show `frame` with `layer` (the vignette) over it. With shared memory the layer is merged
     /// straight into the segment, so the frame is not copied a second time.
     pub fn present_over(&self, b: &Backdrop, frame: &Frame, layer: &Frame) {
@@ -341,6 +340,7 @@ impl X {
         self.present(b, &merged.px);
     }
 
+    /// Show a finished frame (BGRA, `w` x `h` as the backdrop) in a backdrop window.
     pub fn present(&self, b: &Backdrop, px: &[u8]) {
         if let Some(sh) = &b.shm {
             if px.len() >= sh.len {
@@ -418,7 +418,38 @@ pub struct Sprite {
     h: u16,
     pos: (i32, i32),
     mapped: bool,
-    clickable: Option<bool>,
+    clickable: bool,
+    /// Her silhouette in the picture shown last: where clicks can reach her.
+    solid: Vec<Rectangle>,
+    /// The input shape the server has now.
+    applied: Option<Vec<Rectangle>>,
+}
+
+/// The pixels of a BGRA picture that are solid enough to be clicked (the same limit as
+/// `Cat::hit`), as rectangles: runs per row, equal neighbouring rows merged.
+fn solid_rects(px: &[u8], w: usize, h: usize) -> Vec<Rectangle> {
+    let mut out: Vec<Rectangle> = Vec::new();
+    let (mut previous, mut band) = (Vec::new(), 0);
+    for (y, row) in px.chunks_exact(w.max(1) * 4).take(h).enumerate() {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (x, p) in row.chunks_exact(4).enumerate() {
+            if p[3] <= 150 {
+                continue;
+            }
+            match runs.last_mut() {
+                Some(run) if run.1 == x => run.1 = x + 1,
+                _ => runs.push((x, x + 1)),
+            }
+        }
+        if runs == previous {
+            out[band..].iter_mut().for_each(|r| r.height += 1);
+        } else {
+            band = out.len();
+            out.extend(runs.iter().map(|&(a, b)| Rectangle { x: a as i16, y: y as i16, width: (b - a) as u16, height: 1 }));
+            previous = runs;
+        }
+    }
+    out
 }
 
 impl Sprite {
@@ -432,7 +463,7 @@ impl Sprite {
         let name = b"Windmuehle Katze";
         let _ = x.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, name);
         x.own(win);
-        let mut s = Sprite { win, gc, w: 1, h: 1, pos: (0, 0), mapped: false, clickable: None };
+        let mut s = Sprite { win, gc, w: 1, h: 1, pos: (0, 0), mapped: false, clickable: false, solid: Vec::new(), applied: None };
         s.set_clickable(x, false);
         Ok(s)
     }
@@ -441,14 +472,21 @@ impl Sprite {
         self.mapped
     }
 
-    /// Clicks go to her (inside her picture) or through to what is below.
+    /// Clicks go to her (on her silhouette) or through to what is below. The rest of her
+    /// rectangle is always click-through.
     pub fn set_clickable(&mut self, x: &X, on: bool) {
-        if !x.has_shape || self.clickable == Some(on) {
+        self.clickable = on;
+        self.apply_shape(x);
+    }
+
+    fn apply_shape(&mut self, x: &X) {
+        let want: &[Rectangle] = if self.clickable { &self.solid } else { &[] };
+        let key = |r: &Rectangle| (r.x, r.y, r.width, r.height);
+        if !x.has_shape || self.applied.as_ref().is_some_and(|a| a.iter().map(key).eq(want.iter().map(key))) {
             return;
         }
-        let rects = if on { vec![Rectangle { x: 0, y: 0, width: self.w, height: self.h }] } else { Vec::new() };
-        let _ = x.conn.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.win, 0, 0, &rects);
-        self.clickable = Some(on);
+        let _ = x.conn.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.win, 0, 0, want);
+        self.applied = Some(want.to_vec());
     }
 
     /// Show `img` (premultiplied BGRA, as the renderer makes it) with its top-left corner at `at`.
@@ -466,10 +504,10 @@ impl Sprite {
         if size_changed {
             self.w = w;
             self.h = h;
-            // The click region follows her size.
-            let on = self.clickable.take();
-            self.set_clickable(x, on.unwrap_or(false));
         }
+        // The click region follows her picture.
+        self.solid = solid_rects(&img.px, w as usize, h as usize);
+        self.apply_shape(x);
         if !self.mapped {
             let _ = x.conn.map_window(self.win);
             self.mapped = true;
@@ -528,6 +566,16 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    fn the_click_region_is_her_silhouette() {
+        // 4 x 4: a bar over two equal rows, a gap, then two separate pixels; faint ones do not count.
+        let alpha: [u8; 16] = [0, 255, 255, 0, 150, 200, 200, 100, 0, 0, 0, 0, 255, 0, 0, 255];
+        let px: Vec<u8> = alpha.iter().flat_map(|&a| [0, 0, 0, a]).collect();
+        let got: Vec<_> = solid_rects(&px, 4, 4).iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
+        assert_eq!(got, [(1, 0, 2, 2), (0, 3, 1, 1), (3, 3, 1, 1)]);
+        assert!(solid_rects(&[0; 64], 4, 4).is_empty());
     }
 
     #[test]

@@ -153,6 +153,12 @@ impl Frame {
             }
             let mut uv = (pu.0 * fx0 + pu.1 * fy + pu.2, pv.0 * fx0 + pv.1 * fy + pv.2);
             let row = &mut self.px[(y * self.w + xs as usize) * 4..(y * self.w + xe as usize + 1) * 4];
+            #[cfg(target_arch = "x86_64")]
+            if tex.is_none() && !matches!(blend, Composite::Multiply) {
+                let step = if flat { [0.0; 4] } else { std::array::from_fn(|k| col[k].0) };
+                span_sse2(row, c, step, matches!(blend, Composite::Additive));
+                continue;
+            }
             for px in row.chunks_exact_mut(4) {
                 let mut s = c;
                 if let Some(t) = tex {
@@ -207,18 +213,54 @@ impl Frame {
     }
 }
 
+/// A run of untextured pixels (normal or additive blending), the four channels of a pixel in one
+/// SSE2 operation. `c` is the colour of the first pixel and `step` its change per pixel, both in
+/// r, g, b, a order.
+#[cfg(target_arch = "x86_64")]
+fn span_sse2(row: &mut [u8], c: [f32; 4], step: [f32; 4], additive: bool) {
+    use std::arch::x86_64::*;
+    // SAFETY: SSE2 is part of x86_64, and only registers are touched.
+    unsafe {
+        let zero = _mm_setzero_si128();
+        // Lanes in framebuffer order: b, g, r, a.
+        let mut s = _mm_set_ps(c[3], c[0], c[1], c[2]);
+        let step = _mm_set_ps(step[3], step[0], step[1], step[2]);
+        for px in row.chunks_exact_mut(4) {
+            let under = _mm_cvtsi32_si128(i32::from_le_bytes([px[0], px[1], px[2], px[3]]));
+            let d = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(under, zero), zero));
+            let sa = _mm_cvtss_f32(_mm_shuffle_ps(s, s, 0xFF));
+            let (v, opaque) = if additive {
+                (_mm_add_ps(s, d), 0)
+            } else if sa >= 254.5 {
+                (s, 0xFF00_0000)
+            } else {
+                (_mm_add_ps(s, _mm_mul_ps(d, _mm_set1_ps(1.0 - sa * (1.0 / 255.0)))), 0)
+            };
+            let i = _mm_cvttps_epi32(v);
+            // Packing saturates to 0..=255, like `as u8` on the scalar path.
+            let bytes = _mm_cvtsi128_si32(_mm_packus_epi16(_mm_packs_epi32(i, i), zero)) as u32;
+            px.copy_from_slice(&(bytes | opaque).to_le_bytes());
+            s = _mm_add_ps(s, step);
+        }
+    }
+}
+
 /// `out = layer over base` for `len` bytes (whole pixels), `out` may equal `base`.
 ///
 /// # Safety
 /// All three pointers must be valid for `len` bytes; `out` may alias `base` exactly but not
 /// partly.
 unsafe fn over_raw(out: *mut u8, base: *const u8, layer: *const u8, len: usize) {
-    let n = len & !15;
+    let n = len & !31;
     #[cfg(target_arch = "x86_64")]
-    over_sse2(out, base, layer, n);
+    if std::arch::is_x86_feature_detected!("avx2") {
+        over_avx2(out, base, layer, n);
+    } else {
+        over_sse2(out, base, layer, n);
+    }
     #[cfg(not(target_arch = "x86_64"))]
     over_scalar(out, base, layer, n);
-    // The rest (less than four pixels).
+    // The rest (less than eight pixels).
     over_scalar(out.add(n), base.add(n), layer.add(n), len - n);
 }
 
@@ -259,6 +301,32 @@ unsafe fn over_sse2(out: *mut u8, base: *const u8, layer: *const u8, len: usize)
         }
         _mm_storeu_si128(out.add(i) as *mut __m128i, _mm_packus_epi16(res[0], res[1]));
         i += 16;
+    }
+}
+
+/// And eight at a time with AVX2 (the same steps; they work within each half of the register).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn over_avx2(out: *mut u8, base: *const u8, layer: *const u8, len: usize) {
+    use std::arch::x86_64::*;
+    let zero = _mm256_setzero_si256();
+    let c255 = _mm256_set1_epi16(255);
+    let c128 = _mm256_set1_epi16(128);
+    let mut i = 0;
+    while i + 32 <= len {
+        let dv = _mm256_loadu_si256(base.add(i) as *const __m256i);
+        let sv = _mm256_loadu_si256(layer.add(i) as *const __m256i);
+        let mut res = [zero; 2];
+        for (h, o) in res.iter_mut().enumerate() {
+            let (d16, s16) = if h == 0 { (_mm256_unpacklo_epi8(dv, zero), _mm256_unpacklo_epi8(sv, zero)) } else { (_mm256_unpackhi_epi8(dv, zero), _mm256_unpackhi_epi8(sv, zero)) };
+            let a = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(s16, 0xFF), 0xFF);
+            let k = _mm256_sub_epi16(c255, a);
+            let t = _mm256_add_epi16(_mm256_mullo_epi16(d16, k), c128);
+            let t = _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
+            *o = _mm256_add_epi16(t, s16);
+        }
+        _mm256_storeu_si256(out.add(i) as *mut __m256i, _mm256_packus_epi16(res[0], res[1]));
+        i += 32;
     }
 }
 
@@ -356,9 +424,51 @@ mod tests {
         a.over_into(&l, &mut out);
         assert_eq!(out, expected);
         assert_eq!(a.px, original, "the base frame is not touched");
-        // In place, with SSE2 where there is one.
+        // The SSE2 path by itself (machines with AVX2 do not take it above).
+        #[cfg(target_arch = "x86_64")]
+        {
+            let n = original.len() & !15;
+            let mut sse = vec![0u8; original.len()];
+            // SAFETY: all three hold at least `n` bytes.
+            unsafe { over_sse2(sse.as_mut_ptr(), original.as_ptr(), l.px.as_ptr(), n) };
+            assert_eq!(sse[..n], expected[..n]);
+        }
+        // In place, with SIMD where there is one.
         a.over(&l);
         assert_eq!(a.px, expected);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn simd_spans_blend_like_the_plain_formulas() {
+        let mut state = 99u32;
+        let mut rnd = |max: f32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / (1 << 24) as f32 * max
+        };
+        for round in 0..200 {
+            let additive = round % 2 == 1;
+            let mut c: [f32; 4] = std::array::from_fn(|_| rnd(255.0));
+            if round % 5 == 0 {
+                c[3] = 255.0;
+            }
+            let step: [f32; 4] = std::array::from_fn(|_| rnd(6.0) - 3.0);
+            let mut row: Vec<u8> = (0..9 * 4).map(|_| rnd(256.0) as u8).collect();
+            let mut want = row.clone();
+            let mut s = c;
+            for px in want.chunks_exact_mut(4) {
+                let (sa, opaque) = (s[3], !additive && s[3] >= 254.5);
+                let k = if additive { 1.0 } else if opaque { 0.0 } else { 1.0 - sa * (1.0 / 255.0) };
+                for (i, ch) in [2, 1, 0, 3].into_iter().enumerate() {
+                    px[i] = if opaque && i == 3 { 255 } else if opaque { s[ch] as u8 } else { (s[ch] + px[i] as f32 * k) as u8 };
+                }
+                for i in 0..4 {
+                    s[i] += step[i];
+                }
+            }
+            span_sse2(&mut row, c, step, additive);
+            assert_eq!(row, want, "round {round}");
+        }
     }
 
     #[test]
