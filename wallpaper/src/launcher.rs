@@ -261,11 +261,11 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// The list is being filled or selected by code: its change notifications are not clicks.
     static FILLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The list shows tick boxes: a playlist is being put together.
     /// A picture is being dragged (the main window holds the mouse capture).
     static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The drop would do something here (else the "no" cursor is shown).
     static DRAG_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The list shows tick boxes: a playlist is being put together.
     static PLAYLIST_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
