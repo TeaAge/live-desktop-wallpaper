@@ -54,6 +54,23 @@ const ROLL_V: f32 = 135.0;
 const HANG_T: f32 = 0.12;
 const CLIMB_T: f32 = 0.36;
 const LOOK: f32 = 90.0;
+/// Her cruising speed drifts between these multiples of `RUN_V` from section to section (easier
+/// and quicker stretches), changing by at most `CRUISE_RATE` units/s per second.
+const CRUISE_MIN: f32 = 0.88;
+const CRUISE_MAX: f32 = 1.14;
+const CRUISE_RATE: f32 = 5.0;
+const SECTION: f32 = 420.0;
+/// Wall run: the wall faces she runs up are this high (feet to ledge), and the time spent
+/// getting over the edge afterwards.
+const WALLRUN_MIN: f32 = 12.0;
+const WALLRUN_OVER: f32 = 0.28;
+/// How far from the wall face her body is while her feet are on it.
+const WALLRUN_OFF: f32 = 7.0;
+/// A long jump gets a front flip when it stays in the air at least this long (seconds).
+const FLIP_MIN_AIR: f32 = 0.85;
+/// The flip starts after this and ends this long before she lands.
+const FLIP_LEAD: f32 = 0.1;
+const FLIP_TAIL: f32 = 0.15;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Style {
@@ -358,6 +375,8 @@ enum Act {
     Slide,
     Hang,
     Climb,
+    /// Up a wall face on her feet, then over the edge.
+    WallRun,
 }
 
 /// Moves, for counting.
@@ -374,9 +393,11 @@ pub enum Move {
     Drop,
     Double,
     Kick,
+    WallRun,
+    Flip,
 }
 
-pub const MOVES: usize = 11;
+pub const MOVES: usize = 13;
 
 #[derive(Clone, Copy)]
 struct Body {
@@ -559,6 +580,31 @@ pub struct Runner {
     acc: f32,
     /// Where she was before the last physics step: drawing goes between that and now.
     prev: [f32; 2],
+    /// Cruising speed now (drifts slowly, see `CRUISE_MIN`).
+    cruise: f32,
+    /// Which look of a vault or jump this one has (0, 1, 2).
+    alt: u8,
+    /// Planned time in the air of the current jump, and the length of its flip (0 = none).
+    flight: f32,
+    flip: f32,
+    /// How much she gathers herself for a take-off (0..1), and where that is heading.
+    ant: f32,
+    ant_to: f32,
+    wall: WallRun,
+    /// Drawing offset in height: stepping up onto an edge moves her body at once, the drawing
+    /// eases up to it instead (this starts below and decays to 0).
+    snap: f32,
+}
+
+/// The plan of a wall run: standing start, up the face, over the edge.
+#[derive(Clone, Copy, Default)]
+struct WallRun {
+    /// Seconds: braking onto the wall, going up, getting over.
+    t0: f32,
+    t1: f32,
+    /// Body x while the feet are on the wall, and her speed when she started.
+    xt: f32,
+    v0: f32,
 }
 
 fn approach(v: f32, to: f32, by: f32) -> f32 {
@@ -606,6 +652,14 @@ impl Runner {
             burst: None,
             acc: 0.0,
             prev: [0.0, 60.0],
+            cruise: RUN_V,
+            alt: 0,
+            flight: 0.0,
+            flip: 0.0,
+            ant: 0.0,
+            ant_to: 0.0,
+            wall: WallRun::default(),
+            snap: 0.0,
         }
     }
 
@@ -632,28 +686,36 @@ impl Runner {
     /// every frame (a frame holds one or two steps, which looked like stutter).
     pub fn shown(&self) -> [f32; 2] {
         let k = (self.acc / SUBSTEP).clamp(0.0, 1.0);
-        [lerp(self.prev[0], self.x, k), lerp(self.prev[1], self.y, k)]
+        [lerp(self.prev[0], self.x, k), lerp(self.prev[1], self.y, k) + self.snap]
     }
 
     fn substep(&mut self, w: &World, h: f32) {
         self.t += h;
+        self.snap *= 1.0 - (14.0 * h).min(1.0);
+        if self.snap.abs() < 0.01 {
+            self.snap = 0.0;
+        }
+        // Cruising speed: each stretch of the course has its own, eased into.
+        let section = unit(hash((self.x / SECTION).floor() as i32, 0x91, self.salt));
+        self.cruise = approach(self.cruise, RUN_V * lerp(CRUISE_MIN, CRUISE_MAX, section), CRUISE_RATE * h);
         match self.act {
             Act::Run => {
-                self.vx = approach(self.vx, RUN_V, 140.0 * h);
+                self.vx = approach(self.vx, self.cruise, 140.0 * h);
+                self.ant = approach(self.ant, self.ant_to, 5.0 * h);
                 if self.plan(w) {
                     return;
                 }
                 self.advance_ground(w, h);
             }
             Act::Land => {
-                self.vx = approach(self.vx, RUN_V, 100.0 * h);
+                self.vx = approach(self.vx, self.cruise, 100.0 * h);
                 self.advance_ground(w, h);
-                if self.t >= 0.12 {
+                if self.t >= 0.12 + 0.04 * self.squash() {
                     self.set(Act::Run);
                 }
             }
             Act::Roll => {
-                self.vx = approach(self.vx, RUN_V, 60.0 * h);
+                self.vx = approach(self.vx, self.cruise, 60.0 * h);
                 self.advance_ground(w, h);
                 if self.t >= 0.34 {
                     self.set(Act::Run);
@@ -661,7 +723,7 @@ impl Runner {
             }
             Act::Slide => {
                 let k = (self.t / 0.6).min(1.0);
-                self.vx = RUN_V * (1.12 - 0.3 * k);
+                self.vx = approach(self.vx, self.cruise * (1.12 - 0.3 * k), 260.0 * h);
                 self.advance_ground(w, h);
                 if self.t >= 0.4 && self.x >= self.slide_end {
                     self.set(Act::Run);
@@ -696,9 +758,53 @@ impl Runner {
                 self.y = self.from.1 + (self.ledge - self.from.1) * ease(up);
                 self.x = self.from.0 + (self.face + 6.0 - self.from.0) * ease(over);
                 if u >= 1.0 {
-                    self.vx = RUN_V * 0.8;
+                    self.vx = self.cruise * 0.8;
                     self.set(Act::Run);
                 }
+            }
+            Act::WallRun => self.wall_run(),
+        }
+    }
+
+    /// Her body went up by `d` at once: keep the drawing where it was (it catches up, see `snap`).
+    fn lift(&mut self, d: f32) {
+        self.snap -= d;
+        // The drawing goes between `prev` and now, so `prev` is moved up with her.
+        self.prev[1] += d;
+    }
+
+    /// How hard the last landing was, 0..1.
+    fn squash(&self) -> f32 {
+        ((self.impact - 70.0) / 70.0).clamp(0.0, 1.0)
+    }
+
+    /// One step of a wall run. She brakes onto the wall (the speed she came with becomes the
+    /// speed up, easing off), goes up the face on her feet to just below the ledge and then
+    /// over the edge, leaving at a run.
+    fn wall_run(&mut self) {
+        let WallRun { t0, t1, xt, v0 } = self.wall;
+        let (x0, y0) = self.from;
+        let top = self.ledge - 3.0;
+        let t = self.t;
+        if t < t0 {
+            // Constant braking: covers exactly `xt - x0` and ends standing at the wall.
+            self.x = x0 + v0 * t - v0 * t * t / (2.0 * t0);
+            self.y = y0;
+        } else if t < t0 + t1 {
+            let u = (t - t0) / t1;
+            self.x = xt;
+            self.y = y0 + (top - y0) * (1.6 * u - 0.6 * u * u);
+        } else {
+            let v = ((t - t0 - t1) / WALLRUN_OVER).min(1.0);
+            let x1 = self.face + 6.0;
+            self.x = xt + (x1 - xt) * (0.4 * v + 0.6 * v * v);
+            self.y = top + 3.0 * smooth(v);
+            if v >= 1.0 {
+                // The speed the last step had.
+                self.vx = (x1 - xt) * 1.6 / WALLRUN_OVER;
+                self.y = self.ledge;
+                self.ant = 0.0;
+                self.set(Act::Run);
             }
         }
     }
@@ -723,10 +829,15 @@ impl Runner {
         }
         self.x = nx;
         let g = w.ground(self.x);
+        if g > self.y {
+            self.lift(g - self.y);
+        }
         if g < self.y - STEP {
             self.vy = 0.0;
             self.style = Style::Fall;
             self.aer = Aerial::new(Style::Fall, self.y);
+            self.flip = 0.0;
+            self.flight = 0.0;
             self.count(Move::Drop);
             self.set(Act::Air);
         } else {
@@ -736,7 +847,13 @@ impl Runner {
 
     fn fly(&mut self, w: &World, h: f32) {
         let mut b = Body { x: self.x, y: self.y, vx: self.vx, vy: self.vy };
+        let free = self.y + (self.vy - GRAV * h) * h;
         let ev = aerial_step(w, &mut b, h, BODY_H, &mut self.aer);
+        let step = if matches!(ev, Flight::Landed(_)) { 1.5 } else { 0.4 };
+        if matches!(ev, Flight::Flying | Flight::Landed(_)) && b.y > free + step && !self.aer.fired {
+            // Stepped up onto an edge in one go: keep the drawing where it was and let it catch up.
+            self.lift(b.y - free);
+        }
         if self.aer.fired {
             self.aer.fired = false;
             self.ev = 0.0;
@@ -752,7 +869,10 @@ impl Runner {
             Flight::Landed(v) => {
                 self.landed = Some(v);
                 self.impact = v;
-                if v >= ROLL_V {
+                // A hard landing rolls out; after a flip she rolls out a bit sooner.
+                let roll = v >= ROLL_V || (self.flip > 0.0 && v >= ROLL_V * 0.7);
+                self.flip = 0.0;
+                if roll {
                     self.count(Move::Roll);
                     self.set(Act::Roll);
                 } else {
@@ -896,7 +1016,10 @@ impl Runner {
 
     /// The look-ahead: take off (or slide) at the last moment the move still works.
     fn plan(&mut self, w: &World) -> bool {
+        self.ant_to = 0.0;
         let Some(hz) = self.scan(w) else { return false };
+        // Gathering herself for what is ahead: the closer, the more.
+        self.ant_to = (1.0 - (hz.edge - self.x) / 18.0).clamp(0.0, 1.0);
         if hz.kind == HKind::Slide {
             if hz.edge - self.x <= 10.0 {
                 self.slide_end = hz.end + 4.0;
@@ -908,6 +1031,10 @@ impl Runner {
         }
         if hz.edge - self.x > if hz.kind == HKind::Gap { 36.0 } else { 52.0 } {
             return false;
+        }
+        // Some walls she runs up instead of jumping (decided once per wall).
+        if hz.kind == HKind::Rise && hz.wall && (WALLRUN_MIN..=GEN_WALL + 0.5).contains(&hz.rise) && hz.edge - WALLRUN_OFF - self.x >= -0.5 && unit(hash(hz.key, 0x77, self.salt)) < 0.3 {
+            return self.start_wall_run(&hz);
         }
         // Now and then (decided once per obstacle) she picks a showier move where one fits.
         let roll = unit(hash(hz.key, 0x44, self.salt));
@@ -961,10 +1088,58 @@ impl Runner {
             }
             self.aer = Aerial::new(mj.style, self.y);
             self.ev = 9.0;
+            // How it looks: the variant of the vault or jump, and a front flip on a long one
+            // that stays up long enough to finish it.
+            self.alt = (hash(hz.key, 0x55, self.salt) % 3) as u8;
+            self.flight = Self::flight_time(w, now, mj.style);
+            self.flip = 0.0;
+            if mj.style == Style::Long && want == CLEAN && self.flight >= FLIP_MIN_AIR && unit(hash(hz.key, 0x66, self.salt)) < 0.5 {
+                self.flip = self.flight;
+                self.count(Move::Flip);
+            }
+            self.ant = 0.0;
+            self.ant_to = 0.0;
             self.set(Act::Air);
             return true;
         }
         false
+    }
+
+    /// How long the planned flight from `b` takes (0 if it does not end on a surface).
+    fn flight_time(w: &World, mut b: Body, style: Style) -> f32 {
+        let mut aer = Aerial::new(style, b.y);
+        for i in 1..=500 {
+            match aerial_step(w, &mut b, SUBSTEP, BODY_H, &mut aer) {
+                Flight::Flying => {}
+                Flight::Landed(_) | Flight::Grab(..) => return i as f32 * SUBSTEP,
+                _ => return 0.0,
+            }
+        }
+        0.0
+    }
+
+    /// Start running up the wall in front of her: first brake onto its face, then up.
+    fn start_wall_run(&mut self, hz: &Hazard) -> bool {
+        let face = hz.edge;
+        let xt = face - WALLRUN_OFF;
+        let d = xt - self.x;
+        // Begin once the braking distance (at the current speed) is what is left.
+        if d > 0.5 * self.vx * 0.1 || self.vx < 8.0 {
+            return false;
+        }
+        let d = d.max(0.2);
+        let ledge = hz.top;
+        let t0 = 2.0 * d / self.vx;
+        let rise = (ledge - 3.0 - self.y).max(6.0);
+        self.wall = WallRun { t0, t1: rise / 40.0, xt: self.x + d, v0: self.vx };
+        self.from = (self.x, self.y);
+        self.face = face;
+        self.ledge = ledge;
+        self.count(Move::WallRun);
+        self.ant = 0.0;
+        self.ant_to = 0.0;
+        self.set(Act::WallRun);
+        true
     }
 
     /// Does some move land clean if she runs on a little before taking off?
@@ -1016,7 +1191,24 @@ fn smooth(t: f32) -> f32 {
 
 impl Pose {
     fn mix(a: &Pose, b: &Pose, t: f32) -> Pose {
-        let m = |p: [f32; 2], q: [f32; 2]| [lerp(p[0], q[0], t), lerp(p[1], q[1], t)];
+        // A limb target goes round the joint (angle and length blended) instead of straight
+        // across: a straight line can pass right by the shoulder or hip, where the elbow or
+        // knee would flip to the other side in a single frame.
+        let m = |p: [f32; 2], q: [f32; 2]| {
+            let (rp, rq) = (p[0].hypot(p[1]), q[0].hypot(q[1]));
+            if rp < 0.5 || rq < 0.5 {
+                return [lerp(p[0], q[0], t), lerp(p[1], q[1], t)];
+            }
+            let (ap, aq) = (p[1].atan2(p[0]), q[1].atan2(q[0]));
+            let mut d = aq - ap;
+            if d > std::f32::consts::PI {
+                d -= 2.0 * std::f32::consts::PI;
+            } else if d < -std::f32::consts::PI {
+                d += 2.0 * std::f32::consts::PI;
+            }
+            let (r, a) = (lerp(rp, rq, t), ap + d * t);
+            [r * a.cos(), r * a.sin()]
+        };
         Pose {
             hip_h: lerp(a.hip_h, b.hip_h, t),
             lean: lerp(a.lean, b.lean, t),
@@ -1040,7 +1232,29 @@ const TUCK: Pose = Pose { hip_h: 4.6, lean: 1.0, head: -0.5, spin: 0.0, feet: [[
 const HANGING: Pose = Pose { hip_h: 9.0, lean: 0.0, head: -0.2, spin: 0.0, feet: [[-0.5, -9.2], [-2.5, -9.0]], hands: [[3.2, 8.4], [2.2, 8.6]] };
 const MANTLE: Pose = Pose { hip_h: 6.0, lean: 0.5, head: -0.2, spin: 0.0, feet: [[4.5, -4.5], [-2.5, -8.0]], hands: [[3.5, -4.5], [2.5, -5.0]] };
 const KICKING: Pose = Pose { hip_h: 8.2, lean: -0.2, head: 0.1, spin: 0.0, feet: [[5.8, -3.0], [3.6, -6.4]], hands: [[3.5, 3.5], [1.0, 5.0]] };
+/// Vault variants: a speed vault (one hand down, legs swung over to the side), a dive over it
+/// (both hands forward, knees tucked).
+const SPEED_VAULT: Pose = Pose { hip_h: 8.4, lean: 0.45, head: -0.15, spin: 0.0, feet: [[4.0, -3.0], [-6.5, -5.0]], hands: [[4.2, -7.0], [-2.5, -2.5]] };
+const DIVE_VAULT: Pose = Pose { hip_h: 7.6, lean: 1.2, head: -0.4, spin: 0.0, feet: [[-1.0, -3.8], [-3.0, -3.4]], hands: [[5.0, -5.5], [3.8, -6.5]] };
+/// A jump with the knees pulled up.
+const RISE_TUCK: Pose = Pose { hip_h: 8.4, lean: 0.15, head: 0.0, spin: 0.0, feet: [[3.5, -3.5], [1.0, -3.8]], hands: [[3.0, 3.0], [-2.0, 4.0]] };
+/// Taking the impact of a hard landing.
+const SQUASH: Pose = Pose { hip_h: 5.2, lean: 0.75, head: -0.3, spin: 0.0, feet: [[3.5, -5.2], [-2.5, -5.2]], hands: [[4.0, -1.5], [0.5, -3.5]] };
+/// Feet on a wall face, reaching up; the feet step by `wall_pose`.
+const WALLING: Pose = Pose { hip_h: 8.6, lean: 0.15, head: -0.1, spin: 0.0, feet: [[5.2, -6.8], [4.2, -6.8]], hands: [[3.0, 5.0], [2.0, 6.5]] };
 const FLIP: Pose = Pose { hip_h: 9.0, lean: 0.9, head: -0.4, spin: 0.0, feet: [[3.0, -3.2], [1.5, -3.8]], hands: [[3.5, -3.0], [2.0, -4.0]] };
+
+/// `base` with a somersault: `u` is how far the turn is (0..1); she tucks in during the middle
+/// and is open again at both ends, so the pose does not jump when it starts or ends.
+fn tumble(base: Pose, tuck: &Pose, u: f32) -> Pose {
+    if u <= 0.0 || u >= 1.0 {
+        return base;
+    }
+    let w = smooth(u / 0.15) * (1.0 - smooth((u - 0.85) / 0.15));
+    let mut p = Pose::mix(&base, tuck, w);
+    p.spin = -2.0 * std::f32::consts::PI * smooth(u);
+    p
+}
 
 /// The running cycle at `phase`: the foot on the ground slides back exactly as fast as she runs.
 fn run_pose(phase: f32) -> Pose {
@@ -1071,31 +1285,71 @@ impl Runner {
                 if self.vx < 8.0 {
                     STAND
                 } else {
-                    run_pose(self.phase)
+                    // Gathering for a take-off: a little lower and leaning in, feet still on the roof.
+                    let mut p = run_pose(self.phase);
+                    let a = smooth(self.ant);
+                    p.hip_h -= 1.6 * a;
+                    p.lean += 0.3 * a;
+                    for f in &mut p.feet {
+                        f[1] += 1.6 * a;
+                    }
+                    p
                 }
             }
             Act::Air => {
                 if self.aer.mode == Mode::KickRise {
                     return KICKING;
                 }
-                if self.aer.mode == Mode::DoubleDone && self.ev < 0.5 {
-                    let mut p = FLIP;
-                    p.spin = -2.0 * std::f32::consts::PI * smooth(self.ev / 0.5);
-                    return p;
-                }
-                let rise = match self.style {
-                    Style::Hop => &RISE_HOP,
-                    Style::Long => &RISE_LONG,
-                    Style::Vault => &VAULTING,
+                let rise = match (self.style, self.alt) {
+                    (Style::Hop, _) => &RISE_HOP,
+                    (Style::Long, _) => &RISE_LONG,
+                    (Style::Vault, 1) => &SPEED_VAULT,
+                    (Style::Vault, 2) => &DIVE_VAULT,
+                    (Style::Vault, _) => &VAULTING,
+                    (Style::Jump, 1) => &RISE_TUCK,
                     _ => &RISE_JUMP,
                 };
-                match self.style {
+                let base = match self.style {
                     Style::Fall => Pose::mix(&RISE_HOP, &DESCEND, smooth((-self.vy) / 60.0)),
                     Style::Vault => Pose::mix(rise, &DESCEND, smooth((-self.vy - 20.0) / 70.0)),
                     _ => Pose::mix(rise, &DESCEND, smooth((-self.vy + 30.0) / 90.0)),
+                };
+                // The somersault of a double jump (after the push at the apex) or of a flip
+                // (a long jump with time to spare); it ends before she lands.
+                if self.aer.mode == Mode::DoubleDone {
+                    let room = self.flight - (self.t - self.ev) - FLIP_TAIL;
+                    let dur = room.min(0.5);
+                    if dur >= 0.2 {
+                        return tumble(base, &FLIP, self.ev / dur);
+                    }
+                } else if self.flip > 0.0 {
+                    let len = self.flip - FLIP_LEAD - FLIP_TAIL;
+                    return tumble(base, &FLIP, (self.t - FLIP_LEAD) / len);
+                }
+                base
+            }
+            Act::Land => {
+                let k = self.squash();
+                Pose::mix(&Pose::mix(&CROUCH, &SQUASH, k), &run_pose(self.phase), smooth(self.t / (0.14 + 0.04 * k)))
+            }
+            Act::WallRun => {
+                let WallRun { t0, t1, .. } = self.wall;
+                let mut p = WALLING;
+                // Feet step up the face.
+                let s = (self.t * 17.0).sin();
+                p.feet[0][1] += 2.0 * s;
+                p.feet[1][1] -= 2.0 * s;
+                let v = (self.t - t0 - t1) / WALLRUN_OVER;
+                if self.t < t0 {
+                    Pose::mix(&run_pose(self.phase), &p, smooth(self.t / t0))
+                } else if v < 0.0 {
+                    p
+                } else if v < 0.6 {
+                    Pose::mix(&p, &MANTLE, smooth(v / 0.6))
+                } else {
+                    Pose::mix(&MANTLE, &STAND, smooth((v - 0.6) / 0.4))
                 }
             }
-            Act::Land => Pose::mix(&CROUCH, &run_pose(self.phase), smooth(self.t / 0.14)),
             Act::Roll => {
                 let u = (self.t / 0.34).min(1.0);
                 let mut p = TUCK;
@@ -1149,8 +1403,13 @@ struct Skel {
 fn ik(a: [f32; 2], target: [f32; 2], l1: f32, l2: f32, bend: f32) -> ([f32; 2], [f32; 2]) {
     let (dx, dy) = (target[0] - a[0], target[1] - a[1]);
     let d = (dx * dx + dy * dy).sqrt().clamp((l1 - l2).abs() + 0.05, l1 + l2 - 0.02);
-    let len = (dx * dx + dy * dy).sqrt().max(1e-4);
-    let (ux, uy) = (dx / len, dy / len);
+    let len = (dx * dx + dy * dy).sqrt();
+    // A target close to `a` has no steady direction (the joint would swing round as it passes
+    // by): lean it down, more the closer it is, so the joint moves smoothly.
+    let e = (1.0 - len / 2.5).clamp(0.0, 1.0);
+    let (vx, vy) = (dx, dy - 2.0 * e);
+    let vl = (vx * vx + vy * vy).sqrt().max(1e-4);
+    let (ux, uy) = (vx / vl, vy / vl);
     let along = (l1 * l1 - l2 * l2 + d * d) / (2.0 * d);
     let up = (l1 * l1 - along * along).max(0.0).sqrt();
     let mid = [a[0] + ux * along - uy * up * bend, a[1] + uy * along + ux * up * bend];
@@ -1824,6 +2083,12 @@ impl Parkour {
             a.key = key;
         }
         a.blend = (a.blend + dt / 0.14).min(1.0);
+        let mut target = target;
+        if a.blend < 1.0 && a.from.spin < -0.05 {
+            // Cut short in the middle of a somersault: turn on to the full circle (the same
+            // upright pose) instead of winding back.
+            target.spin = -2.0 * std::f32::consts::PI;
+        }
         a.shown = if a.blend < 1.0 { Pose::mix(&a.from, &target, smooth(a.blend)) } else { target };
         // Scarf: a chain that trails behind the neck.
         let r = &self.runner;
@@ -2573,7 +2838,7 @@ mod tests {
         let Ok(dir) = std::env::var("WM_PARKOUR_PNG") else { return };
         let poses: Vec<Pose> = vec![
             run_pose(0.0), run_pose(0.15), run_pose(0.3), run_pose(0.42), run_pose(0.6), run_pose(0.8),
-            STAND, RISE_HOP, RISE_JUMP, RISE_LONG, DESCEND, VAULTING, SLIDING, CROUCH, TUCK, HANGING, MANTLE,
+            STAND, RISE_HOP, RISE_JUMP, RISE_LONG, DESCEND, VAULTING, SPEED_VAULT, DIVE_VAULT, RISE_TUCK, SQUASH, WALLING, SLIDING, CROUCH, TUCK, HANGING, MANTLE,
         ];
         let (w, h) = (poses.len() * 28 + 8, 48);
         let mut cv = Canvas::new(w, h);
@@ -2646,6 +2911,143 @@ mod tests {
             }
         }
         eprintln!("moments: {got:?}");
+    }
+
+    /// World positions of every joint of the pose she is drawn in.
+    fn joints(s: &Parkour) -> Vec<[f32; 2]> {
+        let sk = skeleton(&s.anim.shown);
+        let [rx, ry] = s.runner.shown();
+        let mut v = vec![sk.hip, sk.neck, sk.head];
+        v.extend_from_slice(&sk.knee);
+        v.extend_from_slice(&sk.foot);
+        v.extend_from_slice(&sk.elbow);
+        v.extend_from_slice(&sk.hand);
+        v.iter().map(|p| [rx + p[0] * FIG, ry + p[1] * FIG]).collect()
+    }
+
+    /// Joints relative to where she is drawn.
+    fn rel_joints(s: &Parkour) -> Vec<[f32; 2]> {
+        let [rx, ry] = s.runner.shown();
+        joints(s).iter().map(|p| [p[0] - rx, p[1] - ry]).collect()
+    }
+
+    #[test]
+    fn she_never_teleports_and_the_pose_never_snaps() {
+        let (mut frames, mut over, mut worst, mut step) = (0u32, 0u32, 0.0f32, 0.0f32);
+        for seed in 0..10u64 {
+            let mut s = Parkour::with_seed(480, 270, seed);
+            let (mut prev, mut at) = (rel_joints(&s), s.runner.shown());
+            for _ in 0..20_000 {
+                s.update(1.0 / 60.0);
+                let (j, p) = (rel_joints(&s), s.runner.shown());
+                let w = prev.iter().zip(&j).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f32::max);
+                frames += 1;
+                over += (w > 8.0) as u32;
+                worst = worst.max(w);
+                step = step.max((p[0] - at[0]).hypot(p[1] - at[1]));
+                (prev, at) = (j, p);
+            }
+        }
+        // The fastest she goes is a long jump (about 170 units/s, 2.4 per frame, a bit more while the
+        // drawing catches up with a step up); that step used to be a jump of up to 8.
+        assert!(step < 4.0, "she moved {step} in one frame");
+        // Limbs are fast in a somersault or a roll, but nothing jumps: no frame over 16 units, and
+        // the quick ones are rare (before the pose fixes this was one frame in 70).
+        assert!(worst < 16.0, "a joint moved {worst} in one frame");
+        assert!(over * 2000 < frames, "{over} of {frames} frames with a joint over 8 units");
+    }
+
+    /// Every substep of the runner: where she is drawn moves smoothly, and a wall run ends on the
+    /// wall's top.
+    #[test]
+    fn the_wall_run_and_flip_are_smooth_and_land_on_their_feet() {
+        let (mut runs, mut flips) = (0, 0u32);
+        for seed in 0..30u64 {
+            let mut w = World::new(seed);
+            let mut r = Runner::new(seed);
+            let mut at = r.shown();
+            let mut was = Act::Run;
+            let mut wall_x = f32::MIN;
+            while r.x < 12_000.0 {
+                w.advance(r.x, 700.0, 700.0);
+                r.step(&w, SUBSTEP);
+                let p = r.shown();
+                assert!((p[0] - at[0]).hypot(p[1] - at[1]) < 2.0, "seed {seed}: jumped {} at x {} in {:?} vy {} snap {} p {:?} at {:?} prev {:?} cur {} {} style {:?} mode {}", (p[0] - at[0]).hypot(p[1] - at[1]), r.x, r.act, r.vy, r.snap, p, at, r.prev, r.x, r.y, r.style, r.aer.mode as u8);
+                at = p;
+                if r.act == Act::WallRun {
+                    assert!(r.x >= wall_x - 0.001, "seed {seed}: ran backwards on the wall");
+                    wall_x = r.x;
+                    assert!(r.y >= r.from.1 - 0.001 && r.y <= r.ledge + 0.001, "seed {seed}: left the wall");
+                }
+                if was == Act::WallRun && r.act != Act::WallRun {
+                    runs += 1;
+                    assert_eq!(r.act, Act::Run);
+                    assert!((r.y - r.ledge).abs() < 0.01 && (w.ground(r.x) - r.y).abs() < 0.6, "seed {seed}: not on the wall top");
+                    wall_x = f32::MIN;
+                }
+                was = r.act;
+            }
+            assert_eq!(r.rescues, 0);
+            flips += r.moves[Move::Flip as usize];
+        }
+        assert!(runs > 20 && flips > 0, "wall runs {runs}, flips {flips}");
+    }
+
+    #[test]
+    fn the_new_moves_happen_and_replay_exactly() {
+        let go = |seed| {
+            let mut s = Parkour::with_seed(480, 270, seed);
+            for _ in 0..30_000 {
+                s.update(1.0 / 60.0);
+            }
+            s
+        };
+        let (a, b) = (go(4), go(4));
+        assert_eq!(a.runner.moves, b.runner.moves);
+        assert_eq!((a.runner.x.to_bits(), a.runner.y.to_bits(), a.runner.cruise.to_bits()), (b.runner.x.to_bits(), b.runner.y.to_bits(), b.runner.cruise.to_bits()));
+        assert_eq!(a.anim.shown.hands, b.anim.shown.hands);
+        let mut total = [0u32; MOVES];
+        for seed in 0..12u64 {
+            for (t, m) in total.iter_mut().zip(go(seed).runner.moves) {
+                *t += m;
+            }
+        }
+        assert!(total[Move::WallRun as usize] > 0 && total[Move::Flip as usize] > 0 && total[Move::Vault as usize] > 0, "{total:?}");
+    }
+
+    #[test]
+    fn her_pace_varies_gently() {
+        let mut w = World::new(2);
+        let mut r = Runner::new(2);
+        let (mut lo, mut hi, mut last, mut jump) = (f32::MAX, f32::MIN, r.cruise, 0.0f32);
+        while r.x < 20_000.0 {
+            w.advance(r.x, 700.0, 700.0);
+            r.step(&w, SUBSTEP);
+            lo = lo.min(r.cruise);
+            hi = hi.max(r.cruise);
+            jump = jump.max((r.cruise - last).abs());
+            last = r.cruise;
+        }
+        assert!(lo >= RUN_V * CRUISE_MIN - 0.01 && hi <= RUN_V * CRUISE_MAX + 0.01, "{lo} {hi}");
+        assert!(hi - lo > 8.0, "pace hardly changes: {lo}..{hi}");
+        assert!(jump <= CRUISE_RATE * SUBSTEP + 1e-4, "pace changed by {jump} in one step");
+    }
+
+    #[test]
+    fn landings_squash_by_their_impact_and_a_somersault_starts_and_ends_open() {
+        let mut r = Runner::new(1);
+        r.act = Act::Land;
+        r.t = 0.0;
+        r.impact = 60.0;
+        let soft = r.pose(0.0).hip_h;
+        r.impact = 140.0;
+        let hard = r.pose(0.0).hip_h;
+        assert!(hard < soft - 0.5, "{hard} vs {soft}");
+        let tau = 2.0 * std::f32::consts::PI;
+        let (a, b) = (tumble(DESCEND, &FLIP, 0.001), tumble(DESCEND, &FLIP, 0.999));
+        assert!((a.hip_h - DESCEND.hip_h).abs() < 0.05 && a.spin.abs() < 0.01);
+        assert!((b.hip_h - DESCEND.hip_h).abs() < 0.05 && (b.spin + tau).abs() < 0.01);
+        assert_eq!(tumble(DESCEND, &FLIP, 1.0).spin, 0.0);
     }
 
 }
