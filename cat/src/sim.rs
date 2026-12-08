@@ -44,6 +44,9 @@ impl Default for Settings {
     }
 }
 
+/// Seconds a freshly brought out toy stays even when the person types or clicks.
+const PLAY_GRACE: f64 = 3.0;
+
 /// What the person does, sampled every frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -108,6 +111,8 @@ pub struct Cat {
     pub toys: Vec<Toy>,
     next_toy: u32,
     play_toy: Option<u32>,
+    /// When the toy was brought out.
+    play_since: f64,
     // Perception state.
     last_cursor: V2,
     cursor_speed: f32,
@@ -206,6 +211,7 @@ impl Cat {
             toys: Vec::new(),
             next_toy: 1,
             play_toy: None,
+            play_since: 0.0,
             last_cursor: v2(0.0, 0.0),
             cursor_speed: 0.0,
             cursor_still: 0.0,
@@ -511,11 +517,18 @@ impl Cat {
         };
         let id = self.spawn(kind, at);
         self.play_toy = Some(id);
+        self.play_since = input.now;
         if self.inviting {
             self.inviting = false;
         }
         self.set_act(Box::new(Play::new(id, kind)), input.now);
         Reply::Ok
+    }
+
+    /// A toy that was just brought out stays, whatever the input says: the click or key that
+    /// chose it must not take it away again.
+    fn just_started(&self, now: f64) -> bool {
+        now - self.play_since < PLAY_GRACE
     }
 
     fn end_play(&mut self) {
@@ -571,13 +584,13 @@ impl Cat {
         if input.button && !self.button_was && self.press.is_none() && self.grabbed_toy.is_none() {
             self.last_click = input.now;
             // A click somewhere else ends play (unless it's on the toy).
-            if self.playing() && !self.hit(input.cursor) {
+            if self.playing() && !self.just_started(input.now) && !self.hit(input.cursor) {
                 self.end_play();
             }
         }
         self.button_was = input.button;
         let typing = input.keys < 2.0;
-        if typing && self.playing() {
+        if typing && self.playing() && !self.just_started(input.now) {
             self.end_play();
         }
         let user = if input.idle > 300.0 {
@@ -1252,6 +1265,37 @@ mod tests {
         let head = project(&cat.pl, &view_rot(&cat.pl), cat.sk.head).0;
         assert_eq!(cat.part_at(head), Part::Head);
         assert_eq!(cat.part_at(at(-40.0, 30.0)), Part::Tail);
+    }
+
+    #[test]
+    fn a_toy_from_the_menu_stays() {
+        let d = desk();
+        let dt = 1.0 / 30.0;
+        for kind in [ToyKind::Feather, ToyKind::Laser, ToyKind::Ball, ToyKind::Mouse, ToyKind::Cardbox] {
+            let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+            let mut input = Input { now: 1_700_000_000.0, hour: 15.0, day: 3, cursor: v2(1300.0, 1000.0), keys: 1000.0, idle: 3.0, ..Default::default() };
+            assert_eq!(cat.event(Event::Play(kind), &input), Reply::Ok);
+            for i in 0..30 * 10 {
+                input.now += dt as f64;
+                // Whatever chose the toy may look like a key or a click right after.
+                input.keys = if i < 60 { 0.1 } else { 1000.0 };
+                input.button = i == 5;
+                cat.update(dt, &input);
+                assert!(cat.toys.iter().any(|t| t.kind == kind && t.alive), "{kind:?} vanished after {} s", i as f32 * dt);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_later_ends_play() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        let mut input = Input { now: 1_700_000_000.0, hour: 15.0, day: 3, cursor: v2(1300.0, 1000.0), keys: 1000.0, idle: 3.0, ..Default::default() };
+        cat.event(Event::Play(ToyKind::Feather), &input);
+        input.now += 5.0;
+        input.keys = 0.1;
+        cat.update(1.0 / 30.0, &input);
+        assert!(!cat.playing());
     }
 
     #[test]
