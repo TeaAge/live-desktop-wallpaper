@@ -4,6 +4,8 @@
 //! desktop's windows to walk on, pointer and idle time. Still missing on Linux: tray icon,
 //! sound, toys, the wallpaper itself, Wayland. See the issue for the plan.
 
+mod raster;
+mod wallpaper;
 mod x11;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,10 +23,29 @@ const MEMORY_FILE: &str = "katze-gedaechtnis.txt";
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("windmill-wallpaper [--katze]\nStarts the desktop cat (X11). Quit with Ctrl+C or `pkill windmill-wallpaper`.\nSettings: {}", settings::dir().display());
+        println!("windmill-wallpaper [--katze]\nWithout arguments: the windmill wallpaper (X11, software rendering).\n--katze: the desktop cat (X11).\n--autostart [an|aus], --autostart-katze [an|aus]: start with the desktop session.\nQuit with Ctrl+C or `pkill windmill-wallpaper`.\nSettings: {}", settings::dir().display());
         return;
     }
-    if let Err(e) = cat_main() {
+
+    // SAFETY: the handler only stores into an atomic.
+    unsafe {
+        signal(2, on_signal as *const () as usize);
+        signal(15, on_signal as *const () as usize);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--autostart" || a == "--autostart-katze") {
+        let cat = args[i] == "--autostart-katze";
+        let on = args.get(i + 1).is_none_or(|v| v != "aus" && v != "off");
+        match set_autostart(cat, on) {
+            Ok(p) => println!("{}: {}", if on { "autostart on" } else { "autostart off" }, p.display()),
+            Err(e) => {
+                eprintln!("windmill: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    let result = if args.iter().any(|a| a == "--katze") { cat_main() } else { wallpaper::run(&STOP) };
+    if let Err(e) = result {
         eprintln!("windmill: {e}");
         std::process::exit(1);
     }
@@ -83,7 +104,7 @@ fn local_time(now: f64) -> (f32, i64) {
     (tm.hour as f32 + tm.min as f32 / 60.0 + tm.sec as f32 / 3600.0, days_from_civil(tm.year as i64 + 1900, tm.mon as i64 + 1, tm.mday as i64))
 }
 
-fn new_seed() -> u64 {
+pub(super) fn new_seed() -> u64 {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     let mut x = t ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15;
     x ^= x >> 33;
@@ -129,11 +150,6 @@ fn cat_main() -> Result<(), String> {
         return Err("the X server offers no 32-bit visual, so there is no transparency".into());
     }
     let mut sprite = x11::Sprite::new(&mut x)?;
-    // SAFETY: the handler only stores into an atomic.
-    unsafe {
-        signal(2, on_signal as *const () as usize);
-        signal(15, on_signal as *const () as usize);
-    }
 
     let now = unix_now();
     let mut sensed = x.sense(now, cfg.size, cfg.primary_only);
@@ -212,4 +228,38 @@ fn cat_main() -> Result<(), String> {
     }
     let _ = config::write_atomic(&mem_path, cat.memory().as_bytes());
     Ok(())
+}
+
+/// The text of an XDG autostart entry (`~/.config/autostart/*.desktop`).
+fn desktop_entry(exe: &str, cat: bool) -> String {
+    let (name, args) = if cat { ("Windmühle Katze", " --katze") } else { ("Windmühle", "") };
+    // Exec: quote the path; a literal quote, backslash, backtick or dollar needs a backslash.
+    let quoted: String = exe.chars().flat_map(|c| if matches!(c, '"' | '\\' | '`' | '$') { vec!['\\', c] } else { vec![c] }).collect();
+    format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\"{args}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+}
+
+fn set_autostart(cat: bool, on: bool) -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))).ok_or("no HOME")?;
+    let path = base.join("autostart").join(if cat { "windmill-katze.desktop" } else { "windmill-wallpaper.desktop" });
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&path, desktop_entry(&exe.to_string_lossy(), cat)).map_err(|e| e.to_string())?;
+    } else if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_entry_quotes_the_path_and_adds_the_cat_switch() {
+        let t = desktop_entry("/home/a b/$x/windmill", true);
+        assert!(t.contains("Exec=\"/home/a b/\\$x/windmill\" --katze\n"), "{t}");
+        assert!(desktop_entry("/bin/w", false).contains("Exec=\"/bin/w\"\n"));
+        assert!(t.starts_with("[Desktop Entry]\n") && t.contains("Type=Application"));
+    }
 }

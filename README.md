@@ -366,6 +366,24 @@ had already run for H hours.
 Note: With Windows Fast Startup, “from Windows startup” counts from the last full restart,
 not the last shutdown.
 
+## Linux (first step)
+
+On Linux (X11) there is a first, limited version. Build it with `cargo build --release -p windmill-wallpaper`
+and run `windmill-wallpaper`:
+
+- **Wallpaper:** `windmill-wallpaper` draws the windmill on every monitor, in a window of the
+  desktop type below all others, with a software renderer (no GPU needed). Settings are read from
+  `~/.config/windmill/wallpaper.ini`. Desktops that draw their own background window over it
+  (GNOME) hide it; KDE, Xfce, i3 and similar work.
+- **Cat:** `windmill-wallpaper --katze` starts the desktop cat. She walks on windows and the
+  panel, clicks go through her picture except where she is, and she needs a compositing window
+  manager for her transparency. Her settings and memory are in `~/.config/windmill/katze.ini`.
+- **Autostart:** `windmill-wallpaper --autostart` and `--autostart-katze` (add `aus` to remove).
+
+Not yet on Linux: the other scenes (shaders, videos, pictures, simulations other than the
+windmill), sound, the tray icon and settings window, toys and visitors of the cat, Wayland. See
+issue #9 for the plan.
+
 ## Tests
 
 Core unit tests check the invariants from the proof:
