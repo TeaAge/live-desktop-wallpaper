@@ -366,24 +366,30 @@ had already run for H hours.
 Note: With Windows Fast Startup, “from Windows startup” counts from the last full restart,
 not the last shutdown.
 
-## Linux (first step)
+## Linux
 
-On Linux (X11) there is a first, limited version. Build it with `cargo build --release -p windmill-wallpaper`
-and run `windmill-wallpaper`:
+The Linux version runs on X11 and on GNOME under Wayland (through XWayland). It draws on the GPU
+(OpenGL ES), or in software where there is none.
 
-- **Wallpaper:** `windmill-wallpaper` draws the windmill on every monitor, in a window of the
-  desktop type below all others, on the GPU (OpenGL ES; in software where there is none).
-  Settings are read from `~/.config/windmill/wallpaper.ini`. On GNOME it stays behind the desktop
-  icons; the extension in `packaging/linux/gnome-extension/` does that without any delay (copy
-  the folder to `~/.local/share/gnome-shell/extensions/`, log in again and enable it).
+Build it with `cargo build --release -p windmill-wallpaper` and run `windmill-wallpaper`. Without
+arguments it opens the settings. “Start” installs it for your user, without admin rights: the
+program in `~/.local/bin`, an application entry, autostart and a GNOME Shell extension, which
+GNOME loads at the next login. `--deinstallieren` removes all of it, settings included.
+
+- **Wallpapers:** the windmill, pictures, GIFs, HEIC and videos, behind the desktop icons. Videos
+  play through GStreamer; on Ubuntu install the decoders with
+  `sudo apt install gstreamer1.0-plugins-bad gstreamer1.0-libav intel-media-va-driver`.
+- **Also there:** pause rules, playlists and a schedule, a tray icon, the hotkeys Ctrl+Alt+P
+  (pause), N (next) and M (sound), and sound that gives way to other programs.
 - **Cat:** `windmill-wallpaper --katze` starts the desktop cat. She walks on windows and the
-  panel, clicks go through her picture except where she is, and she needs a compositing window
-  manager for her transparency. Her settings and memory are in `~/.config/windmill/katze.ini`.
-- **Autostart:** `windmill-wallpaper --autostart` and `--autostart-katze` (add `aus` to remove).
+  panel, and needs a compositing window manager for her transparency.
+- **Settings files:** `~/.config/windmill/wallpaper.ini` and `katze.ini`.
+- **CPU use** on an Intel UHD 620, as a share of one core: the windmill at 60 fps about 5 %, a
+  still picture 0 %, a 1080p30 video about 6 %.
 
-Not yet on Linux: the other scenes (shaders, videos, pictures, simulations other than the
-windmill), sound, the tray icon and settings window, toys and visitors of the cat, Wayland. See
-issue #9 for the plan.
+Not yet on Linux: the other built-in animations and the shaders (the windmill is shown instead),
+the cat’s toys, visitors, sounds, menu and AI, and automatic updates. File dialogs need `zenity`.
+See issue #9 for the plan.
 
 ## Tests
 
