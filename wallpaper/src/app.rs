@@ -24,6 +24,7 @@ use crate::i18n::tr;
 use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
 use crate::library::{self, Kind};
 use crate::pacing::{fade_alpha, timed_min_interval};
+use crate::rotate::{self, folder_advance, folder_start_pos, playlist_start};
 use crate::scene::{self, Area, Ctx, Mouse, Pace, Scene};
 use crate::scenes::windmill::MANUAL_FADE;
 use crate::settings::{self, minutes, number, Settings, FPS_CHOICES, GLOW_CHOICES, POINT_CHOICES, RESEED_CHOICES, SPEED_CHOICES, STYLE_CYCLE_CHOICES, TRAIL_CHOICES};
@@ -577,20 +578,6 @@ fn diagnose() {
     }
 }
 
-/// Position in a folder slide show when (re)showing `value`: restart only for another folder.
-fn folder_start_pos(prev_dir: &str, value: &str, pos: usize) -> usize {
-    if prev_dir == value { pos } else { 0 }
-}
-
-/// Next position of a folder slide show (random but never the same entry when shuffling).
-fn folder_advance(pos: usize, len: usize, shuffle: bool, rnd: usize) -> usize {
-    if shuffle && len > 1 {
-        (pos + 1 + rnd % (len - 1)) % len
-    } else {
-        (pos + 1) % len
-    }
-}
-
 impl App {
     fn new(args: Args, wallpaper: bool) -> Result<Self, String> {
         let ini = settings::path();
@@ -761,23 +748,12 @@ impl App {
         if let Some(v) = &self.args.scene {
             return v.clone();
         }
-        let s = &self.settings;
-        if !s.schedule.is_empty() {
+        let minute = || {
             let mut st = SYSTEMTIME::default();
             unsafe { GetLocalTime(&mut st) };
-            if let Some(v) = settings::scheduled(&s.schedule, st.wHour as u32 * 60 + st.wMinute as u32) {
-                return v.to_string();
-            }
-        }
-        if !s.playlist.is_empty() && s.playlist_minutes > 0 && !self.pick_first {
-            let offset = if s.monitor_mode == 1 { i } else { 0 };
-            return s.playlist[(self.playlist_pos + offset) % s.playlist.len()].clone();
-        }
-        if s.monitor_mode == 1 {
-            s.wallpaper_for(i).to_string()
-        } else {
-            s.wallpaper.clone()
-        }
+            st.wHour as u32 * 60 + st.wMinute as u32
+        };
+        rotate::wanted(&self.settings, i, minute, self.playlist_pos, self.pick_first)
     }
 
     /// Make the screens for the monitors and attach them to the desktop.
@@ -972,7 +948,7 @@ impl App {
                 s.folder_pos %= items.len();
                 shown = items[s.folder_pos].clone();
                 s.folder = items;
-                let mins = if self.settings.playlist_minutes > 0 { self.settings.playlist_minutes } else { 5 };
+                let mins = rotate::folder_minutes(&self.settings);
                 s.folder_next = Some(Instant::now() + Duration::from_secs(mins as u64 * 60));
             }
         } else {
@@ -1799,11 +1775,7 @@ impl App {
         if new.pause_when_covered != old.pause_when_covered {
             self.next_cover_check = Instant::now();
         }
-        if new.playlist != old.playlist
-            || new.playlist_minutes != old.playlist_minutes
-            || new.wallpaper != old.wallpaper
-            || new.monitor_wallpapers != old.monitor_wallpapers
-        {
+        if rotate::playlist_restarts(&old, &new) {
             (self.playlist_pos, self.pick_first) = playlist_start(&new);
             self.playlist_next = None;
         }
@@ -1863,11 +1835,7 @@ impl App {
             }
         }
         if !self.settings.playlist.is_empty() {
-            if self.pick_first {
-                self.pick_first = false;
-            } else {
-                self.playlist_pos = (self.playlist_pos + 1) % self.settings.playlist.len();
-            }
+            rotate::playlist_skip(&self.settings, &mut self.playlist_pos, &mut self.pick_first);
             self.playlist_next = None;
             any = true;
         }
@@ -2453,24 +2421,11 @@ impl App {
     fn advance_rotations(&mut self, force: bool) {
         let now = Instant::now();
         let s = &self.settings;
-        if !s.playlist.is_empty() && s.playlist_minutes > 0 && s.schedule.is_empty() {
+        if rotate::playlist_runs(s) {
             match self.playlist_next {
                 None => self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60)),
-                Some(t) if now >= t && self.pick_first => {
-                    // The picked wallpaper had its turn: on to the playlist.
-                    self.pick_first = false;
-                    if s.shuffle && s.playlist.len() > 1 {
-                        self.playlist_pos = crate::scenes::windmill::random_seed() as usize % s.playlist.len();
-                    }
-                    self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60));
-                }
                 Some(t) if now >= t => {
-                    self.playlist_pos = if s.shuffle && s.playlist.len() > 1 {
-                        let r = crate::scenes::windmill::random_seed() as usize % (s.playlist.len() - 1);
-                        (self.playlist_pos + 1 + r) % s.playlist.len()
-                    } else {
-                        (self.playlist_pos + 1) % s.playlist.len()
-                    };
+                    rotate::playlist_tick(s, &mut self.playlist_pos, &mut self.pick_first, || crate::scenes::windmill::random_seed() as usize);
                     self.playlist_next = Some(now + Duration::from_secs(s.playlist_minutes as u64 * 60));
                 }
                 _ => {}
@@ -2896,46 +2851,6 @@ fn running_program(programs: &[String]) -> Option<String> {
 
 fn wait(ms: u32) {
     unsafe { MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
-}
-
-/// Where the playlist starts after the settings changed, and whether the picked wallpaper
-/// comes first: a pick that is in the playlist starts it there, any other is shown first.
-fn playlist_start(s: &Settings) -> (usize, bool) {
-    let Some(pos) = s.playlist.iter().position(|p| *p == s.wallpaper) else {
-        return (0, true);
-    };
-    let n = s.playlist.len();
-    let fits = s.monitor_mode != 1
-        || (1..=s.monitor_wallpapers.len()).all(|i| s.wallpaper_for(i) == s.playlist[(pos + i) % n]);
-    (pos, !fits)
-}
-
-#[cfg(test)]
-mod folder_tests {
-    use super::*;
-
-    #[test]
-    fn folder_advances_instead_of_restarting() {
-        let dir = "folder:C:/pics";
-        // Timer and "next wallpaper" both advance the position and re-show the same folder.
-        for shuffle in [false, true] {
-            let mut pos = folder_start_pos("", dir, 0); // first show of this folder
-            assert_eq!(pos, 0);
-            let mut seen = vec![pos];
-            for step in 0..6 {
-                let next = folder_advance(pos, 3, shuffle, step * 7 + 1);
-                assert_ne!(next, pos);
-                pos = folder_start_pos(dir, dir, next);
-                assert_eq!(pos, next, "same folder keeps the advanced position");
-                seen.push(pos);
-            }
-            assert!(seen.iter().any(|&p| p != 0));
-        }
-        assert_eq!(folder_advance(1, 3, false, 0), 2);
-        assert_eq!(folder_advance(2, 3, false, 0), 0);
-        // Another folder starts at the beginning.
-        assert_eq!(folder_start_pos(dir, "folder:C:/other", 2), 0);
-    }
 }
 
 #[cfg(test)]

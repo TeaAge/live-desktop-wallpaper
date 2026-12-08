@@ -320,6 +320,7 @@ impl App {
                 self.switch_to(i, &want, fade);
             }
         }
+        self.rotation.keep(self.screens.len());
         // Never sooner than a second: a deadline in the past would keep the loop busy.
         self.next_rotation = self.rotation.deadline().map(|d| d.max(Instant::now() + Duration::from_secs(1)));
     }
@@ -475,10 +476,15 @@ impl App {
                 }
                 log(if self.muted || !self.settings.sound { "sound off" } else { "sound on" });
             }
-            Command::SetWallpaper { screen, value } => self.change_settings(|s| match screen {
-                Some(i) if s.monitor_mode == 1 => s.set_wallpaper_for(i, &value),
-                _ => s.wallpaper = value,
-            })?,
+            Command::SetWallpaper { screen, value } => {
+                self.rotation.picked();
+                self.change_settings(|s| match screen {
+                    Some(i) if s.monitor_mode == 1 => s.set_wallpaper_for(i, &value),
+                    _ => s.wallpaper = value,
+                })?;
+                // Picking the one already set changes no setting, but ends the playlist's turn.
+                self.update_wallpapers(true);
+            }
             Command::Edit(change) => self.change_settings(change)?,
             Command::NewPoints => {
                 for w in self.screens.iter_mut().filter_map(|s| s.scene.as_mut()).filter_map(|sc| sc.as_windmill()) {
