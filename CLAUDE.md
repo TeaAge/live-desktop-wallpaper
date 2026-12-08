@@ -92,3 +92,5 @@ packaging/  winget manifests, signing, release notes
 - `core` and `cat` stay free of I/O, unsafe code and dependencies on every platform, so they can
   be tested anywhere.
 - Commit messages: a short summary line, then what changed and why.
+- Commit identity (owner's decision, December 2026): agents commit as `Claude <noreply@anthropic.com>` (not as the owner) and end the message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Earlier commits under the owner's name stay as they are.
+- Linux (issue #9): `wallpaper/src/linux/` holds the X11 backend (cat, windmill wallpaper with a software rasterizer, autostart). Its X11 tests start a private `Xvfb` and skip when it is not installed.
