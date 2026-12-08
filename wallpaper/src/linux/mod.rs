@@ -1,8 +1,8 @@
-//! Windmill on Linux (issue #9). First step: the desktop cat on X11.
+//! Windmill on Linux (issue #9), on X11.
 //!
-//! `windmill-wallpaper` (or `--katze`) starts her: a transparent window per sprite, a map of the
-//! desktop's windows to walk on, pointer and idle time. Still missing on Linux: tray icon,
-//! sound, toys, the wallpaper itself, Wayland. See the issue for the plan.
+//! `windmill-wallpaper` draws the windmill as the wallpaper; `--katze` starts the desktop cat: a
+//! transparent window for her sprite, a map of the desktop's windows to walk on, pointer and idle
+//! time. Still missing on Linux: tray icon, sound, toys, Wayland. See the issue for the plan.
 
 mod raster;
 mod wallpaper;
@@ -197,7 +197,9 @@ fn cat_main() -> Result<(), String> {
         was_down = down;
 
         cat.update(dt, &input);
-        sprite.set_clickable(&x, pressing || sprite.shown() && cat.clickable(&input) && cat.hit(input.cursor));
+        // No `cat.hit` here: the server hit-tests her silhouette itself. On XWayland the pointer
+        // is only known while it is over an X window, so she must take input before she can see it.
+        sprite.set_clickable(&x, pressing || sprite.shown() && cat.clickable(&input));
         match cat.render() {
             Some((img, at)) if !(input.fullscreen || input.away) => sprite.show(&x, img, at),
             _ => sprite.hide(&x),

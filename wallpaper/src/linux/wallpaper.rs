@@ -147,6 +147,31 @@ pub fn run(stop: &std::sync::atomic::AtomicBool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// Draw time per 1920x1080 frame: `cargo test --release -p windmill-wallpaper time_frame
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn time_frame() {
+        let s = Settings::default();
+        let flash = flash_texture();
+        let mut sc = Screen::new(1920, 1080, &s, 1);
+        let mut out = vec![0u8; 1920 * 1080 * 4];
+        let (mut draw, mut merge) = (Duration::ZERO, Duration::ZERO);
+        for i in 0..390 {
+            let t0 = Instant::now();
+            sc.step(1.0 / 24.0, i as f64 / 24.0, &flash);
+            let t1 = Instant::now();
+            sc.frame.over_into(&sc.over.as_ref().unwrap().1, &mut out);
+            std::hint::black_box(&mut out);
+            // The first frames build the cached layers and an empty trail.
+            if i >= 90 {
+                draw += t1 - t0;
+                merge += t1.elapsed();
+            }
+        }
+        eprintln!("draw {:?} + vignette {:?} per frame", draw / 300, merge / 300);
+    }
+
     #[test]
     fn every_style_draws_something_visible_in_software() {
         let s = Settings::default();
