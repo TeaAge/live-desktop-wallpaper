@@ -195,6 +195,26 @@ impl X {
         changed
     }
 
+    /// The rectangles of the windows that lie over the desktop (panels included).
+    pub fn windows_over_desktop(&self) -> Vec<Rect> {
+        self.prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096)
+            .into_iter()
+            .filter_map(|w| {
+                if self.own.contains(&w) || self.prop32(w, self.atoms.window_type, AtomEnum::ATOM, 8).contains(&self.atoms.type_desktop) {
+                    return None;
+                }
+                // Not viewable: minimized or on another workspace.
+                if self.conn.get_window_attributes(w).ok()?.reply().ok()?.map_state != MapState::VIEWABLE {
+                    return None;
+                }
+                let geo = self.conn.get_geometry(w).ok()?.reply().ok()?;
+                let pos = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?.reply().ok()?;
+                let (l, t) = (f32::from(pos.dst_x), f32::from(pos.dst_y));
+                Some(Rect::new(l, t, l + f32::from(geo.width), t + f32::from(geo.height)))
+            })
+            .collect()
+    }
+
     // ---- the desktop -------------------------------------------------------------------------
 
     /// The monitors with their work areas (panels excluded where the window manager says so).

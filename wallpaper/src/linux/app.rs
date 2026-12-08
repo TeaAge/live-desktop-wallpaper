@@ -17,7 +17,8 @@ use super::hotkeys::Hotkeys;
 use super::log;
 use super::rest::Rest;
 use super::rotation::{self, Placement, Rotation};
-use super::scene::{self, Area, Ctx, Env, Pace, Scene};
+use super::pointer::Pointer;
+use super::scene::{self, Area, Ctx, Env, Mouse, Pace, Scene};
 use super::scenes::windmill::{WindmillScene, MANUAL_FADE};
 use super::tray::{ScreenState, State, Tray};
 use super::wake::{self, STOP};
@@ -146,6 +147,7 @@ struct App {
     rest: Rest,
     tray: Option<Tray>,
     hotkeys: Option<Hotkeys>,
+    pointer: Pointer,
     sender: Sender,
     inbox: Inbox,
     refresh: u32,
@@ -206,6 +208,7 @@ impl App {
             rest: Rest::new(sender.clone()),
             tray: Tray::start(sender.clone()),
             hotkeys: settings.hotkeys.then(|| Hotkeys::start(sender.clone())).flatten(),
+            pointer: Pointer::default(),
             settings,
             screens: Vec::new(),
             sender,
@@ -374,7 +377,7 @@ impl App {
             return None;
         }
         gpu.clear([0.0, 0.0, 0.0]);
-        let mut ctx = Ctx { gpu: &gpu, area, now: Instant::now(), force: true };
+        let mut ctx = Ctx { gpu: &gpu, area, now: Instant::now(), mouse: None, force: true };
         if !scene.render(&mut ctx).ok()? {
             return None;
         }
@@ -683,8 +686,20 @@ impl App {
         Ok(())
     }
 
+    /// The pointer for the scene of screen `i`, if it wants it and it is over its desktop.
+    fn mouse(&mut self, i: usize, now: Instant) -> Option<Mouse> {
+        let s = &self.screens[i];
+        if !self.settings.mouse || !s.scene.as_ref().is_some_and(|sc| sc.wants_mouse()) {
+            return None;
+        }
+        let (x, y, down) = self.pointer.read(&self.x, now)?;
+        let r = s.place.rect;
+        (x >= r.l && x < r.r && y >= r.t && y < r.b).then(|| Mouse { x: x - r.l, y: y - r.t, down })
+    }
+
     fn frame(&mut self, i: usize, now: Instant) -> Result<(), String> {
         let gpu = self.gpu.clone();
+        let mouse = self.mouse(i, now);
         let s = &mut self.screens[i];
         let area = s.area();
         let force = s.redraw || s.fade.is_some() || !s.shown;
@@ -706,7 +721,7 @@ impl App {
         if s.fade.is_some() {
             gpu.clear([0.0, 0.0, 0.0]);
         }
-        let mut ctx = Ctx { gpu: &gpu, area, now, force };
+        let mut ctx = Ctx { gpu: &gpu, area, now, mouse, force };
         let drew = match scene.render(&mut ctx) {
             Ok(drew) => drew,
             Err(e) => {

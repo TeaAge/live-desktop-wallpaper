@@ -52,6 +52,7 @@ macro_rules! library {
     };
 }
 
+pub mod effect;
 pub mod video;
 
 type Ptr = *mut c_void;
@@ -87,6 +88,11 @@ library!(Gles,
     glAttachShader(u32, u32);
     glBindAttribLocation(u32, u32, *const c_char);
     glLinkProgram(u32);
+    glGetShaderInfoLog(u32, i32, *mut i32, *mut c_char);
+    glGetProgramInfoLog(u32, i32, *mut i32, *mut c_char);
+    glDeleteShader(u32);
+    glDeleteProgram(u32);
+    glUniform4f(i32, f32, f32, f32, f32);
     glGetProgramiv(u32, u32, *mut i32);
     glUseProgram(u32);
     glGetUniformLocation(u32, *const c_char) -> i32;
