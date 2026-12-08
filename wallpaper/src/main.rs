@@ -5,6 +5,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
+mod animation;
 mod fit;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod i18n;

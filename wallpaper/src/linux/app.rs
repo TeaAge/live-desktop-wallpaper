@@ -23,6 +23,8 @@ use super::tray::{ScreenState, State, Tray};
 use super::wake::{self, STOP};
 use super::x11::{Backdrop, Events, X};
 use crate::library;
+use crate::fit::Fit;
+use crate::linux::native::{self, Native};
 use crate::pacing::{fade_alpha, timed_min_interval};
 use crate::settings::{self, Settings};
 
@@ -101,7 +103,8 @@ fn frame_time(due: Instant, now: Instant, period: Duration) -> Instant {
 
 struct Fade {
     snap: Texture,
-    start: Instant,
+    /// Set with the first frame of the new scene.
+    start: Option<Instant>,
     seconds: f32,
 }
 
@@ -153,6 +156,8 @@ struct App {
     /// The volume the scenes were given last.
     volume: f32,
     lowering: Option<Lowering>,
+    /// Still pictures shown by the desktop itself.
+    native: Native,
     /// Ask the pause rules in this turn.
     check_rules: bool,
     next_rotation: Option<Instant>,
@@ -173,6 +178,7 @@ pub fn run(instance: &Instance, options: Options) -> Result<(), String> {
     let mut app = App::new(options, sender, inbox)?;
     let result = app.run();
     app.collect_windmill_settings();
+    app.native.restore();
     result
 }
 
@@ -207,6 +213,7 @@ impl App {
             resting: None,
             volume: 0.0,
             lowering,
+            native: Native::new(),
             check_rules: true,
             next_rotation: None,
             next_background: now + Duration::from_secs(10),
@@ -290,6 +297,8 @@ impl App {
             }
             self.x.destroy_backdrop(p.backdrop);
         }
+        // The new windows are visible: hand over again.
+        self.native.forget();
         self.make_surfaces()?;
         if self.lowering.is_some() {
             self.lowering = Some(Lowering::new(Instant::now()));
@@ -347,7 +356,7 @@ impl App {
         s.scene = Some(sc);
         s.redraw = true;
         s.playing = false; // new scenes stand still until `maintain` starts them
-        s.fade = snap.map(|snap| Fade { snap, start: Instant::now(), seconds });
+        s.fade = snap.map(|snap| Fade { snap, start: None, seconds });
         self.tray_dirty = true;
     }
 
@@ -586,6 +595,35 @@ impl App {
         }
     }
 
+    // ---- still pictures on the desktop ------------------------------------------------------
+
+    /// With `standbild_windows`: when every window shows the same still picture, the desktop
+    /// shows it and our windows are taken away; otherwise the desktop gets its own back.
+    fn hand_over(&mut self) {
+        // While a picture is read or faded in, things stay as they are.
+        if self.screens.iter().any(|s| s.fade.is_some() || s.scene.as_ref().is_some_and(|sc| sc.loading())) {
+            return;
+        }
+        let spanned = self.settings.monitor_mode == 2;
+        let mut stills = self.screens.iter().map(|s| s.scene.as_ref().and_then(|sc| sc.still_image()));
+        let first = stills.next().flatten().filter(|p| stills.all(|s| s == Some(p)));
+        let want = first.filter(|_| self.settings.static_native).and_then(|p| native::wanted(p, Fit::from_u32(self.settings.fit), spanned));
+        let was = self.native.active();
+        self.native.show(want);
+        if self.native.active() != was {
+            for s in &mut self.screens {
+                self.x.set_visible(&s.backdrop, was);
+                if was {
+                    (s.redraw, s.shown) = (true, false);
+                }
+            }
+            // Windows taken back are drawn in the next turn of the loop.
+            if was {
+                self.inbox.waker().wake();
+            }
+        }
+    }
+
     // ---- frames -----------------------------------------------------------------------------
 
     fn cap(&self, cap: u32) -> u32 {
@@ -597,7 +635,8 @@ impl App {
     fn due(&self, i: usize) -> Option<(Instant, Option<Duration>)> {
         let s = &self.screens[i];
         let scene = s.scene.as_ref()?;
-        if !self.drawing(s) && s.shown {
+        // Nothing to draw while the window keeps its old content, or the desktop shows the picture.
+        if s.shown && (!self.drawing(s) || scene.loading() || (self.native.active() && scene.still_image().is_some())) {
             return None;
         }
         let pace = if s.fade.is_some() || s.redraw { Pace::Vsync(0) } else { scene.pace() };
@@ -671,8 +710,8 @@ impl App {
             }
         };
         let mut faded = false;
-        if let Some(f) = &s.fade {
-            let t = f.start.elapsed().as_secs_f32() / f.seconds.max(0.01);
+        if let Some(f) = &mut s.fade {
+            let t = f.start.get_or_insert(now).elapsed().as_secs_f32() / f.seconds.max(0.01);
             if t >= 1.0 {
                 s.fade = None;
             } else {
@@ -680,7 +719,7 @@ impl App {
                 faded = true;
             }
         }
-        if drew || faded {
+        if (drew || faded) && !self.native.active() {
             if !gpu.show(surface) {
                 return Err(stopped());
             }
@@ -759,6 +798,7 @@ impl App {
             }
             self.maintain(now);
             self.frames()?;
+            self.hand_over();
             if frames_limit.is_some_and(|n| self.frames >= n) {
                 break;
             }

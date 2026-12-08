@@ -13,6 +13,7 @@ mod control;
 mod gl;
 mod hotkeys;
 mod install;
+mod native;
 mod raster;
 mod rest;
 mod rotation;
