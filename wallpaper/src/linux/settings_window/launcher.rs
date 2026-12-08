@@ -1,8 +1,6 @@
 //! What the window shows and does: the port of the Windows `launcher.rs` (same layout, texts
 //! and behaviour). No X11 in here; the window loop feeds [`Launcher::handle`] and carries out
 //! what [`Launcher::pick`] and [`Launcher::want_thumbs`] ask for.
-//!
-//! Not ported: dragging.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1192,6 +1190,48 @@ impl Launcher {
         }
     }
 
+    /// What dropping the dragged picture there would do: `Some(Some(k))` move it into category
+    /// k, `Some(None)` take it out of its category, `None` nothing.
+    fn drop_target(&self, row: usize, hit: Option<grid::Hit>) -> Option<Option<usize>> {
+        let entry = *self.visible.get(row)?;
+        let shown = settings::category_of(&self.categories, &self.entries[entry].value);
+        match self.context_target(hit?) {
+            CtxTarget::Header(k) => (shown != Some(k)).then_some(Some(k)),
+            CtxTarget::Elsewhere => shown.is_some().then_some(None),
+            CtxTarget::Entry(_) => None,
+        }
+    }
+
+    /// While dragging: light up the category header under the pointer. Says whether a drop
+    /// would do something here; None while nothing is dragged.
+    pub fn drag_over(&mut self) -> Option<bool> {
+        let (row, hit) = self.ui.dragging()?;
+        let target = self.drop_target(row, hit);
+        self.ui.grid.lit = match (target, hit) {
+            (Some(Some(_)), Some(grid::Hit::Header(g))) => Some(g),
+            _ => None,
+        };
+        Some(target.is_some())
+    }
+
+    fn dropped_picture(&mut self, row: usize, hit: Option<grid::Hit>) {
+        let Some(target) = self.drop_target(row, hit) else { return };
+        let value = self.entries[self.visible[row]].value.clone();
+        if settings::move_to_category(&mut self.categories, &value, target) {
+            self.categories_changed();
+        }
+    }
+
+    /// Files and folders dropped onto the window from a file manager.
+    pub fn dropped_files(&mut self, files: &[PathBuf]) {
+        let new: Vec<Entry> = files.iter().filter_map(|p| Entry::file(p)).collect();
+        if new.is_empty() {
+            self.error(tr("Das ist kein Video, Bild, GIF, Shader oder Ordner.", "That is no video, image, GIF, shader or folder."));
+        } else if let Some(i) = self.add_entries(new) {
+            self.choose(i);
+        }
+    }
+
     /// A box with one line to type.
     fn ask_name(&mut self, title: &str, prompt: &str, initial: &str) {
         let rect = Rect::new((WIDTH - 380) / 2, 240, 380, 150);
@@ -1859,6 +1899,7 @@ impl Launcher {
                 self.ui.open_menu(x, y, items);
             }
             Event::Menu(id) => self.menu(id),
+            Event::Drop(row, hit) => self.dropped_picture(row, hit),
             Event::Close => self.close(),
             Event::Default => self.command(ID_START),
             Event::Edited(ID_SEARCH) | Event::Choice(ID_FILTER) => self.fill_list(),
@@ -2056,6 +2097,34 @@ mod tests {
         l.handle(Event::Menu(ID_CAT_DELETE));
         l.handle(Event::Modal(TAG_CAT_DELETE, 0));
         assert!(l.categories.is_empty() && l.read().collapsed.is_empty());
+    }
+
+    #[test]
+    fn pictures_are_dragged_between_categories() {
+        let mut l = launcher(1);
+        let s = Settings { categories: vec![Category { name: "A".into(), entries: Vec::new() }], ..Settings::default() };
+        l.show(&s, true);
+        let value = l.entries[l.visible[0]].value.clone();
+        let header = Some(grid::Hit::Header(0));
+        assert_eq!(l.drop_target(0, header), Some(Some(0)));
+        assert_eq!(l.drop_target(0, Some(grid::Hit::Empty)), None);
+        assert_eq!(l.drop_target(0, None), None);
+        l.handle(Event::Drop(0, header));
+        assert_eq!(l.categories[0].entries, [value]);
+        // Now listed first, in the category: dropped elsewhere it leaves it.
+        l.handle(Event::Drop(0, Some(grid::Hit::Empty)));
+        assert!(l.categories[0].entries.is_empty());
+    }
+
+    #[test]
+    fn dropped_files_are_added_and_chosen() {
+        let mut l = launcher(1);
+        l.show(&Settings::default(), true);
+        let before = l.entries.len();
+        l.dropped_files(&["/nowhere/a.txt".into()]);
+        assert!(l.ui.modal.take().is_some());
+        l.dropped_files(&["/nowhere/a b.png".into()]);
+        assert_eq!((l.entries.len(), l.read().wallpaper.as_str()), (before + 1, "/nowhere/a b.png"));
     }
 
     #[test]

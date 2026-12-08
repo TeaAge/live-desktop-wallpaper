@@ -43,6 +43,8 @@ pub struct Grid {
     /// Tick boxes (a playlist is being put together).
     pub boxes: bool,
     pub focus: Option<usize>,
+    /// The group header a dragged picture would be dropped on.
+    pub lit: Option<usize>,
     scroll: i32,
     /// Pointer offset in the scroll bar's thumb while it is dragged.
     grab: Option<i32>,
@@ -201,6 +203,9 @@ impl Grid {
                     continue;
                 }
                 let group = &self.groups[g];
+                if self.lit == Some(g) {
+                    p.frame(h.inset(1), pal.highlight, 2);
+                }
                 let count = self.items.iter().filter(|i| i.group == g).count();
                 let title = p.ellipsis(&format!("{} ({count})", group.name), h.w - 50, Font::Normal);
                 p.string(h.x + 8, h.y + 9, &title, pal.group_text, Font::Normal);

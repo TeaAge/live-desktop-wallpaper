@@ -189,6 +189,16 @@ impl Menu {
     }
 }
 
+/// The button is down on a picture: a click, or a drag once the pointer has moved away.
+struct Drag {
+    item: usize,
+    from: (i32, i32),
+    moved: bool,
+}
+
+/// How far the pointer moves before a click becomes a drag.
+const DRAG_START: i32 = 4;
+
 /// The open list of a combo box.
 struct Popup {
     owner: usize,
@@ -238,6 +248,8 @@ pub enum Event {
     Context(Hit, i32, i32),
     /// A line of the context menu was chosen.
     Menu(u32),
+    /// A picture of the grid was dragged and let go over this (None: outside the list).
+    Drop(usize, Option<Hit>),
 }
 
 #[derive(Default)]
@@ -252,6 +264,7 @@ pub struct Ui {
     popup: Option<Popup>,
     pub modal: Option<Modal>,
     menu: Option<Menu>,
+    drag: Option<Drag>,
     pointer: (i32, i32),
 }
 
@@ -346,6 +359,9 @@ impl Ui {
 
     /// The right button went down.
     pub fn context(&mut self, x: i32, y: i32) -> Vec<Event> {
+        if self.cancel_drag() {
+            return Vec::new();
+        }
         let had = self.menu.take().is_some() | self.popup.take().is_some();
         if had || self.modal.is_some() {
             return Vec::new();
@@ -359,7 +375,23 @@ impl Ui {
         }
     }
 
+    /// The picture being dragged and what is under the pointer.
+    pub fn dragging(&self) -> Option<(usize, Option<Hit>)> {
+        self.drag.as_ref().filter(|d| d.moved).map(|d| (d.item, self.grid_hit(self.pointer.0, self.pointer.1)))
+    }
+
+    fn grid_hit(&self, x: i32, y: i32) -> Option<Hit> {
+        let w = self.widgets.iter().find(|w| matches!(w.kind, Kind::Grid))?;
+        w.rect.contains(x, y).then(|| self.grid.hit(w.rect, x, y))
+    }
+
+    fn cancel_drag(&mut self) -> bool {
+        self.grid.lit = None;
+        self.drag.take().is_some_and(|d| d.moved)
+    }
+
     pub fn open_modal(&mut self, modal: Modal) {
+        self.cancel_drag();
         self.menu = None;
         self.popup = None;
         self.pressed = None;
@@ -425,6 +457,10 @@ impl Ui {
 
     pub fn motion(&mut self, x: i32, y: i32) -> bool {
         self.pointer = (x, y);
+        if let Some(d) = &mut self.drag {
+            d.moved |= (x - d.from.0).abs() > DRAG_START || (y - d.from.1).abs() > DRAG_START;
+            return d.moved;
+        }
         if let Some(m) = &mut self.menu {
             let now = m.row_at(x, y).filter(|&n| m.usable(n));
             return std::mem::replace(&mut m.hover, now) != now;
@@ -511,7 +547,8 @@ impl Ui {
                     }
                 }
             }
-            Kind::Grid => return self.grid.press(r, x, y).map(Event::Picture).into_iter().collect(),
+            // A picture is chosen when the button goes up again.
+            Kind::Grid => self.drag = self.grid.press(r, x, y).map(|item| Drag { item, from: (x, y), moved: false }),
             Kind::Label { .. } | Kind::Status { .. } => {}
         }
         Vec::new()
@@ -520,6 +557,10 @@ impl Ui {
     /// The left button went up.
     pub fn release(&mut self, x: i32, y: i32) -> Vec<Event> {
         self.grid.release();
+        self.grid.lit = None;
+        if let Some(d) = self.drag.take() {
+            return vec![if d.moved { Event::Drop(d.item, self.grid_hit(x, y)) } else { Event::Picture(d.item) }];
+        }
         let Some(i) = self.pressed.take() else { return Vec::new() };
         if let Some(m) = &self.modal {
             return if m.buttons.get(i).is_some_and(|(r, _)| r.contains(x, y)) { vec![Event::Modal(m.tag, i)] } else { Vec::new() };
@@ -577,6 +618,10 @@ impl Ui {
 
     pub fn key(&mut self, key: Key) -> Vec<Event> {
         self.keyboard = true;
+        // Escape while dragging only cancels the drag.
+        if key == Key::Escape && self.cancel_drag() {
+            return Vec::new();
+        }
         if let Some(m) = &mut self.modal {
             let n = m.buttons.len().max(1);
             if let Some(input) = &mut m.input {
@@ -1033,6 +1078,22 @@ fn paint_button(p: &mut Painter, r: Rect, label: &str, look: ButtonLook) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_on_a_picture_is_a_click_or_a_drag() {
+        let mut ui = Ui::default();
+        ui.add(1, Rect::new(0, 0, 470, 332), Kind::Grid, "");
+        ui.drag = Some(Drag { item: 0, from: (10, 50), moved: false });
+        assert!(!ui.motion(12, 50));
+        assert_eq!(ui.release(12, 50), [Event::Picture(0)]);
+        ui.drag = Some(Drag { item: 0, from: (10, 50), moved: false });
+        assert!(ui.motion(40, 50));
+        assert_eq!(ui.dragging(), Some((0, Some(Hit::Empty))));
+        assert_eq!(ui.release(600, 50), [Event::Drop(0, None)]);
+        ui.drag = Some(Drag { item: 0, from: (10, 50), moved: true });
+        assert_eq!(ui.key(Key::Escape), []);
+        assert_eq!(ui.release(40, 50), []);
+    }
 
     #[test]
     fn keys_work_the_controls() {
