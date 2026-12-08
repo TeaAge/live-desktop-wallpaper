@@ -227,6 +227,8 @@ pub enum Key {
     PageDown,
     /// The menu key, or Shift+F10.
     Menu,
+    /// Ctrl+V or Shift+Insert; the window fetches the clipboard.
+    Paste,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -485,6 +487,33 @@ impl Ui {
         let changed = now != self.hover;
         self.hover = now;
         changed
+    }
+
+    /// Text from the clipboard, typed into the line in use. As a Windows edit control, a
+    /// single line takes only up to the first line break.
+    pub fn paste(&mut self, text: &str) -> Vec<Event> {
+        let line = text.split(['\r', '\n']).next().unwrap_or("");
+        let insert = |into: &mut String, caret: &mut usize, max: usize| {
+            let mut changed = false;
+            for c in line.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()) {
+                changed |= edit_key(into, caret, Key::Char(c), max) == Some(true);
+            }
+            changed
+        };
+        if let Some(m) = &mut self.modal {
+            if let Some(input) = &mut m.input {
+                insert(&mut input.text, &mut input.caret, input.max);
+            }
+            return Vec::new();
+        }
+        let Some(i) = self.focus.filter(|&i| self.focusable(i) && self.menu.is_none() && self.popup.is_none()) else { return Vec::new() };
+        let w = &mut self.widgets[i];
+        let Kind::Edit { caret } = &mut w.kind else { return Vec::new() };
+        if insert(&mut w.text, caret, 4096) {
+            vec![Event::Edited(w.id)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The left button went down.
@@ -1093,6 +1122,22 @@ mod tests {
         ui.drag = Some(Drag { item: 0, from: (10, 50), moved: true });
         assert_eq!(ui.key(Key::Escape), []);
         assert_eq!(ui.release(40, 50), []);
+    }
+
+    #[test]
+    fn pasting_inserts_one_line_at_the_caret() {
+        let mut ui = Ui::default();
+        let edit = ui.add(3, Rect::new(0, 0, 100, 24), Kind::Edit { caret: 0 }, "");
+        assert_eq!(ui.paste("x"), []);
+        ui.focus = Some(edit);
+        ui.set_text(edit, "ad");
+        ui.key(Key::Left);
+        assert_eq!(ui.paste("b\tc\u{1}\r\nmore"), [Event::Edited(3)]);
+        assert_eq!(ui.text(edit), "ab cd");
+        assert_eq!(ui.paste(""), []);
+        ui.open_modal(Modal { rect: Rect::new(0, 0, 10, 10), title: String::new(), text: String::new(), buttons: Vec::new(), picture: None, focus: 0, cancel: 0, tag: 0, input: Some(Input { rect: Rect::new(0, 0, 10, 10), text: "n".into(), caret: 1, max: 3 }) });
+        assert_eq!(ui.paste("ame"), []);
+        assert_eq!(ui.modal.unwrap().input.unwrap().text, "nam");
     }
 
     #[test]
