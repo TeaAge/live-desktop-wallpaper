@@ -328,28 +328,25 @@ impl Animator {
 /// image size and where the foot point ended up in it.
 pub fn compose(f: &Frame, zoom: usize, left: bool, turn: i8, out: &mut Vec<u8>) -> (usize, usize, (i32, i32)) {
     let n = CELL as i32;
+    // `left` mirrors the finished picture, after the turn: mirroring the pack frame before it
+    // is turned would swap head and tail and stand her on her head.
+    let flip = |x: i32| if left { n - 1 - x } else { x };
     // Source pixel for a pixel of the laid-down cell.
     let src = |x: i32, y: i32| -> (i32, i32) {
-        let (mut sx, sy) = match turn {
+        let x = flip(x);
+        match turn {
             1 => (y, n - 1 - x),
             -1 => (n - 1 - y, x),
             _ => (x, y),
-        };
-        if left {
-            sx = n - 1 - sx;
         }
-        (sx, sy)
     };
     // Where the foot point goes.
-    let mut fx = FOOT.0;
-    if left {
-        fx = n - 1 - fx;
-    }
-    let foot = match turn {
-        1 => (n - 1 - FOOT.1, fx),
-        -1 => (FOOT.1, n - 1 - fx),
-        _ => (fx, FOOT.1),
+    let (fx, fy) = match turn {
+        1 => (n - 1 - FOOT.1, FOOT.0),
+        -1 => (FOOT.1, n - 1 - FOOT.0),
+        _ => (FOOT.0, FOOT.1),
     };
+    let foot = (flip(fx), fy);
     // Crop to what is drawn (and the foot point).
     let (mut x0, mut y0, mut x1, mut y1) = (foot.0, foot.1, foot.0, foot.1);
     for y in 0..n {
@@ -390,6 +387,23 @@ pub fn compose(f: &Frame, zoom: usize, left: bool, turn: i8, out: &mut Vec<u8>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn left_is_the_mirror_image_however_she_is_turned() {
+        let sp = Sprites::load(tint_for(0)).expect("pack");
+        for turn in [-1, 0, 1] {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            let (w, h, fa) = compose(sp.frame(Clip::Walk, 0), 1, false, turn, &mut a);
+            let (w2, h2, fb) = compose(sp.frame(Clip::Walk, 0), 1, true, turn, &mut b);
+            assert_eq!((w, h, fa.1), (w2, h2, fb.1), "turn {turn}");
+            assert_eq!(fb.0, w as i32 - 1 - fa.0, "turn {turn}");
+            for y in 0..h {
+                for x in 0..w {
+                    assert_eq!(a[(y * w + x) * 4..][..4], b[(y * w + w - 1 - x) * 4..][..4], "turn {turn} at {x},{y}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_pack_cat_loads() {
