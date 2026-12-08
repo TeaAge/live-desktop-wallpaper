@@ -20,9 +20,13 @@ fn autostart_path(cat: bool) -> Result<PathBuf, String> {
 
 /// Switch starting with the session on or off, for the wallpaper or the cat. Returns the entry.
 pub fn set_autostart(cat: bool, on: bool) -> Result<PathBuf, String> {
+    set_autostart_for(&std::env::current_exe().map_err(|e| e.to_string())?, cat, on)
+}
+
+/// The same for the program at `exe`.
+pub fn set_autostart_for(exe: &Path, cat: bool, on: bool) -> Result<PathBuf, String> {
     let path = autostart_path(cat)?;
     if on {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         write_entry(&path, &desktop_entry(&exe.to_string_lossy(), cat))?;
     } else if path.exists() {
         std::fs::remove_file(&path).map_err(|e| e.to_string())?;
@@ -52,18 +56,97 @@ fn with_switch(text: &str) -> Option<String> {
 
 /// Start the wallpaper as its own process, which outlives this one.
 pub fn start_wallpaper() -> Result<(), String> {
+    start(&std::env::current_exe().map_err(|e| e.to_string())?)
+}
+
+pub fn is_installed() -> bool {
+    false
+}
+
+pub fn installed_exe() -> PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+
+pub fn autostart_enabled() -> bool {
+    autostart_path(false).is_ok_and(|p| p.exists())
+}
+
+pub fn outdated() -> bool {
+    false
+}
+
+pub fn runs_another(_exe: &Path) -> bool {
+    false
+}
+
+pub fn install() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
+pub fn refresh_entries(_language: u32) {}
+
+pub fn remove() -> Result<(), String> {
+    uninstall()
+}
+
+/// Run `exe` with `switch` as its own process, which outlives this one.
+fn spawn(exe: &Path, switch: &str) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::process::Command::new(exe)
-        .arg("--hintergrund")
+        .arg(switch)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         // Ctrl+C in the terminal that started it does not end it.
         .process_group(0)
         .spawn()
-        .map(|_| ())
+        .map(|mut child| {
+            // Reaped in the background, so an ended one is not left as a zombie.
+            std::thread::spawn(move || child.wait());
+        })
         .map_err(|e| e.to_string())
+}
+
+pub fn start(exe: &Path) -> Result<(), String> {
+    spawn(exe, "--hintergrund")
+}
+
+pub fn start_cat(exe: &Path) -> Result<(), String> {
+    spawn(exe, "--katze")
+}
+
+/// The processes of this program started with `switch`, of this user's session.
+pub fn processes(switch: &str) -> Vec<u32> {
+    let me = std::process::id();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+        .filter(|&pid| pid != me)
+        .filter(|&pid| {
+            let Ok(line) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+            let mut args = line.split(|&b| b == 0);
+            let program = args.next().and_then(|a| a.rsplit(|&b| b == b'/').next());
+            if !program.is_some_and(|p| p.starts_with(b"windmill")) || !args.any(|a| a == switch.as_bytes()) {
+                return false;
+            }
+            // Another session (a test with its own runtime folder) is left alone.
+            let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { return false };
+            let theirs = env.split(|&b| b == 0).find_map(|v| v.strip_prefix(b"XDG_RUNTIME_DIR="));
+            theirs == runtime.as_deref().map(std::os::unix::ffi::OsStrExt::as_bytes)
+        })
+        .collect()
+}
+
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+pub fn stop_cat() {
+    for pid in processes("--katze") {
+        // SAFETY: SIGTERM to a process found just now; `kill` has no memory effects.
+        unsafe { kill(pid as i32, 15) };
+    }
 }
 
 /// Remove the program (`--deinstallieren`). NOT WRITTEN YET.

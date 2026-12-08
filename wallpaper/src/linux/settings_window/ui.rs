@@ -1,0 +1,871 @@
+//! The controls of the window: what the Windows launcher gets from user32 and comctl32, drawn
+//! here. Everything is in logical (96 dpi) pixels; the [`Painter`] scales. No X11 in here.
+
+use super::canvas::{Canvas, Rect};
+use super::grid::Grid;
+use super::text::{Font, Text};
+use super::theme::Palette;
+
+/// Drawing in logical pixels.
+pub struct Painter<'a> {
+    pub canvas: &'a mut Canvas,
+    pub text: &'a mut Text,
+    pub scale: f32,
+    pub pal: &'static Palette,
+}
+
+impl Painter<'_> {
+    pub fn px(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+
+    pub fn dev(&self, r: Rect) -> Rect {
+        let (x, y) = (self.px(r.x), self.px(r.y));
+        Rect::new(x, y, self.px(r.right()) - x, self.px(r.bottom()) - y)
+    }
+
+    pub fn fill(&mut self, r: Rect, color: u32) {
+        let r = self.dev(r);
+        self.canvas.fill(r, color);
+    }
+
+    pub fn frame(&mut self, r: Rect, color: u32, t: i32) {
+        let (r, t) = (self.dev(r), self.px(t).max(1));
+        self.canvas.frame(r, color, t);
+    }
+
+    pub fn boxed(&mut self, r: Rect, fill: u32, border: u32) {
+        self.fill(r, fill);
+        self.frame(r, border, 1);
+    }
+
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
+        let s = self.scale;
+        self.canvas.line((a.0 * s, a.1 * s), (b.0 * s, b.1 * s), width * s, color);
+    }
+
+    /// Draw only inside `r`.
+    pub fn clipped(&mut self, r: Rect, f: impl FnOnce(&mut Painter)) {
+        let d = self.dev(r);
+        let Painter { canvas, text, scale, pal } = self;
+        canvas.clipped(d, |c| f(&mut Painter { canvas: c, text, scale: *scale, pal }));
+    }
+
+    pub fn width(&self, text: &str, font: Font) -> i32 {
+        (self.text.width(text, font) / self.scale).ceil() as i32
+    }
+
+    pub fn wrap(&self, text: &str, max: i32, font: Font) -> Vec<String> {
+        self.text.wrap(text, self.px(max), font)
+    }
+
+    pub fn ellipsis(&self, text: &str, max: i32, font: Font) -> String {
+        self.text.ellipsis(text, self.px(max), font)
+    }
+
+    /// One line with the top of the line at `y`.
+    pub fn string(&mut self, x: i32, y: i32, text: &str, color: u32, font: Font) {
+        let (x, y) = (self.px(x), self.px(y) + self.text.ascent(font));
+        self.text.draw(self.canvas, x, y, text, color, font);
+    }
+
+    /// One line, vertically centred in `r`, cut with "…" if too long.
+    pub fn label(&mut self, r: Rect, text: &str, color: u32, centered: bool) {
+        let d = self.dev(r);
+        let shown = self.text.ellipsis(text, d.w, Font::Normal);
+        let w = self.text.width(&shown, Font::Normal).ceil() as i32;
+        let x = d.x + if centered { (d.w - w).max(0) / 2 } else { 0 };
+        let y = d.y + (d.h - self.text.line_height(Font::Normal)) / 2 + self.text.ascent(Font::Normal);
+        self.text.draw(self.canvas, x, y, &shown, color, Font::Normal);
+    }
+
+    /// A small "v" (combo boxes, group headers), pointing down or right.
+    pub fn chevron(&mut self, cx: i32, cy: i32, down: bool, color: u32) {
+        let (x, y) = (cx as f32, cy as f32);
+        let points = if down { [(x - 4.0, y - 2.0), (x, y + 2.0), (x + 4.0, y - 2.0)] } else { [(x - 2.0, y - 4.0), (x + 2.0, y), (x - 2.0, y + 4.0)] };
+        self.line(points[0], points[1], 1.2, color);
+        self.line(points[1], points[2], 1.2, color);
+    }
+
+    /// A vertical scroll bar of `total` units of which `page` are shown from `at`.
+    pub fn scrollbar(&mut self, r: Rect, at: i32, page: i32, total: i32) {
+        let pal = self.pal;
+        self.fill(r, pal.scroll_track);
+        if total <= page {
+            return;
+        }
+        let thumb = thumb_rect(r, at, page, total);
+        self.fill(Rect::new(thumb.x + 4, thumb.y, thumb.w - 8, thumb.h), pal.scroll_thumb);
+    }
+}
+
+pub const SCROLL_W: i32 = 15;
+
+pub fn thumb_rect(r: Rect, at: i32, page: i32, total: i32) -> Rect {
+    let h = (r.h * page / total.max(1)).clamp(24.min(r.h), r.h);
+    let y = r.y + (r.h - h) * at.clamp(0, total - page) / (total - page).max(1);
+    Rect::new(r.x, y, r.w, h)
+}
+
+pub enum Kind {
+    Label { gray: bool, right: bool, title: bool },
+    /// The status line: green while the wallpaper runs.
+    Status { running: bool },
+    Button { default: bool },
+    /// A push-like radio button.
+    Toggle { on: bool },
+    Check { on: bool },
+    Combo { items: Vec<String>, sel: usize },
+    Edit { caret: usize },
+    List { items: Vec<String>, sel: Option<usize>, top: usize },
+    Tabs { labels: Vec<String>, sel: usize },
+    Grid,
+}
+
+pub struct Widget {
+    pub id: u32,
+    pub rect: Rect,
+    pub kind: Kind,
+    pub text: String,
+    pub visible: bool,
+    pub enabled: bool,
+}
+
+/// A box over the window which takes all input: questions, notes, the monitor layout, the
+/// preview.
+pub struct Modal {
+    pub rect: Rect,
+    pub title: String,
+    pub text: String,
+    pub buttons: Vec<(Rect, String)>,
+    /// Premultiplied BGRA, its size and where it goes.
+    pub picture: Option<(Vec<u8>, i32, i32, Rect)>,
+    pub focus: usize,
+    /// The button Escape stands for.
+    pub cancel: usize,
+    pub tag: u32,
+}
+
+/// The open list of a combo box.
+struct Popup {
+    owner: usize,
+    top: usize,
+    hover: usize,
+}
+
+const ROW: i32 = 20;
+const POPUP_ROWS: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Char(char),
+    Tab { back: bool },
+    Enter,
+    Escape,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A button or check box.
+    Command(u32),
+    /// A combo box or list box got another choice.
+    Choice(u32),
+    Edited(u32),
+    Tab,
+    /// A picture of the grid was clicked or chosen with the keys (item number).
+    Picture(usize),
+    /// A button of the modal box: its tag and the button's number.
+    Modal(u32, usize),
+    /// Enter or Escape outside of any box.
+    Default,
+    Close,
+}
+
+#[derive(Default)]
+pub struct Ui {
+    pub widgets: Vec<Widget>,
+    pub grid: Grid,
+    pub focus: Option<usize>,
+    /// Focus rectangles are only shown after the keyboard was used.
+    pub keyboard: bool,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+    popup: Option<Popup>,
+    pub modal: Option<Modal>,
+    pointer: (i32, i32),
+}
+
+impl Ui {
+    pub fn add(&mut self, id: u32, rect: Rect, kind: Kind, text: &str) -> usize {
+        self.widgets.push(Widget { id, rect, kind, text: text.to_string(), visible: true, enabled: true });
+        self.widgets.len() - 1
+    }
+
+    pub fn set_text(&mut self, i: usize, text: &str) {
+        let w = &mut self.widgets[i];
+        w.text = text.to_string();
+        if let Kind::Edit { caret } = &mut w.kind {
+            *caret = text.chars().count();
+        }
+    }
+
+    pub fn text(&self, i: usize) -> &str {
+        &self.widgets[i].text
+    }
+
+    pub fn show(&mut self, i: usize, on: bool) {
+        self.widgets[i].visible = on;
+    }
+
+    pub fn enable(&mut self, i: usize, on: bool) {
+        self.widgets[i].enabled = on;
+    }
+
+    pub fn checked(&self, i: usize) -> bool {
+        matches!(self.widgets[i].kind, Kind::Check { on: true } | Kind::Toggle { on: true })
+    }
+
+    pub fn check(&mut self, i: usize, value: bool) {
+        if let Kind::Check { on } | Kind::Toggle { on } = &mut self.widgets[i].kind {
+            *on = value;
+        }
+    }
+
+    pub fn sel(&self, i: usize) -> usize {
+        match &self.widgets[i].kind {
+            Kind::Combo { sel, .. } | Kind::Tabs { sel, .. } => *sel,
+            Kind::List { sel, .. } => sel.unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    pub fn select(&mut self, i: usize, value: usize) {
+        let height = self.widgets[i].rect.h;
+        match &mut self.widgets[i].kind {
+            Kind::Combo { items, sel } => *sel = value.min(items.len().saturating_sub(1)),
+            Kind::Tabs { labels, sel } => *sel = value.min(labels.len() - 1),
+            Kind::List { items, sel, top } => {
+                *sel = (value < items.len()).then_some(value);
+                let rows = ((height - 2) / ROW) as usize;
+                if value < *top || value >= *top + rows {
+                    *top = value.saturating_sub(rows - 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_items(&mut self, i: usize, new: Vec<String>) {
+        match &mut self.widgets[i].kind {
+            Kind::Combo { items, sel } => {
+                *sel = (*sel).min(new.len().saturating_sub(1));
+                *items = new;
+            }
+            Kind::List { items, sel, top } => {
+                (*items, *sel, *top) = (new, None, 0);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn items(&self, i: usize) -> &[String] {
+        match &self.widgets[i].kind {
+            Kind::Combo { items, .. } | Kind::List { items, .. } => items,
+            _ => &[],
+        }
+    }
+
+    pub fn open_modal(&mut self, modal: Modal) {
+        self.popup = None;
+        self.pressed = None;
+        self.modal = Some(modal);
+    }
+
+    fn focusable(&self, i: usize) -> bool {
+        let w = &self.widgets[i];
+        w.visible && w.enabled && !matches!(w.kind, Kind::Label { .. } | Kind::Status { .. })
+    }
+
+    fn at(&self, x: i32, y: i32) -> Option<usize> {
+        // The tab control lies below its pages: it is looked at last.
+        let hit = |w: &Widget| w.visible && w.enabled && w.rect.contains(x, y);
+        (0..self.widgets.len())
+            .find(|&i| hit(&self.widgets[i]) && !matches!(self.widgets[i].kind, Kind::Tabs { .. } | Kind::Label { .. } | Kind::Status { .. }))
+            .or_else(|| (0..self.widgets.len()).find(|&i| hit(&self.widgets[i]) && matches!(self.widgets[i].kind, Kind::Tabs { .. })))
+    }
+
+    fn popup_rect(&self, owner: usize) -> (Rect, usize) {
+        let w = &self.widgets[owner];
+        let count = self.items(owner).len();
+        let below = ((640 - w.rect.bottom() - 4) / ROW).max(0) as usize;
+        let above = ((w.rect.y - 4) / ROW).max(0) as usize;
+        let want = count.clamp(1, POPUP_ROWS);
+        let (rows, up) = if below >= want || below >= above { (want.min(below), false) } else { (want.min(above), true) };
+        let h = rows as i32 * ROW + 2;
+        let y = if up { w.rect.y - h } else { w.rect.y + COMBO_H };
+        (Rect::new(w.rect.x, y, w.rect.w, h), rows)
+    }
+
+    fn open_popup(&mut self, owner: usize) {
+        let sel = self.sel(owner);
+        let (_, rows) = self.popup_rect(owner);
+        let max = self.items(owner).len().saturating_sub(rows);
+        self.popup = Some(Popup { owner, top: sel.saturating_sub(rows / 2).min(max), hover: sel });
+    }
+
+    fn choose(&mut self, owner: usize, n: usize) -> Option<Event> {
+        if n >= self.items(owner).len() || n == self.sel(owner) {
+            return None;
+        }
+        self.select(owner, n);
+        Some(Event::Choice(self.widgets[owner].id))
+    }
+
+    fn tab_rects(&self, i: usize, text: &Text, scale: f32) -> Vec<Rect> {
+        let w = &self.widgets[i];
+        let Kind::Tabs { labels, .. } = &w.kind else { return Vec::new() };
+        let mut x = w.rect.x + 2;
+        labels
+            .iter()
+            .map(|l| {
+                let width = ((text.width(l, Font::Normal) / scale).ceil() as i32 + 18).max(44);
+                let r = Rect::new(x, w.rect.y + 2, width, TAB_HEAD);
+                x += width;
+                r
+            })
+            .collect()
+    }
+
+    // ---- input ----------------------------------------------------------------------------------
+
+    pub fn motion(&mut self, x: i32, y: i32) -> bool {
+        self.pointer = (x, y);
+        if let Some(p) = &self.popup {
+            let (owner, top) = (p.owner, p.top);
+            let (r, _) = self.popup_rect(owner);
+            if r.contains(x, y) {
+                let n = top + ((y - r.y - 1) / ROW).max(0) as usize;
+                if let Some(p) = &mut self.popup {
+                    let changed = p.hover != n;
+                    p.hover = n;
+                    return changed;
+                }
+            }
+            return false;
+        }
+        if self.modal.is_some() {
+            return true;
+        }
+        let now = self.at(x, y);
+        let changed = now != self.hover;
+        self.hover = now;
+        changed
+    }
+
+    /// The left button went down.
+    pub fn press(&mut self, x: i32, y: i32, text: &Text, scale: f32) -> Vec<Event> {
+        self.keyboard = false;
+        self.pointer = (x, y);
+        if let Some(m) = &mut self.modal {
+            if let Some(n) = m.buttons.iter().position(|(r, _)| r.contains(x, y)) {
+                m.focus = n;
+                self.pressed = Some(n);
+            }
+            return Vec::new();
+        }
+        if let Some(p) = self.popup.take() {
+            let (r, _) = self.popup_rect(p.owner);
+            if r.contains(x, y) {
+                let n = p.top + ((y - r.y - 1) / ROW).max(0) as usize;
+                return self.choose(p.owner, n).into_iter().collect();
+            }
+            return Vec::new();
+        }
+        let Some(i) = self.at(x, y) else { return Vec::new() };
+        self.focus = Some(i);
+        let r = self.widgets[i].rect;
+        match &self.widgets[i].kind {
+            Kind::Button { .. } | Kind::Toggle { .. } | Kind::Check { .. } => self.pressed = Some(i),
+            Kind::Combo { .. } => self.open_popup(i),
+            Kind::Edit { .. } => {
+                let shown = &self.widgets[i].text;
+                let want = (x - r.x - 5) as f32 * scale;
+                let n = (0..=shown.chars().count()).min_by_key(|&n| (text.width(&shown.chars().take(n).collect::<String>(), Font::Normal) - want).abs() as i32).unwrap_or(0);
+                if let Kind::Edit { caret } = &mut self.widgets[i].kind {
+                    *caret = n;
+                }
+            }
+            Kind::List { items, top, .. } => {
+                let n = *top + ((y - r.y - 1) / ROW).max(0) as usize;
+                if n < items.len() {
+                    self.select(i, n);
+                    return vec![Event::Choice(self.widgets[i].id)];
+                }
+            }
+            Kind::Tabs { .. } => {
+                if let Some(n) = self.tab_rects(i, text, scale).iter().position(|t| t.contains(x, y)) {
+                    if n != self.sel(i) {
+                        self.select(i, n);
+                        return vec![Event::Tab];
+                    }
+                }
+            }
+            Kind::Grid => return self.grid.press(r, x, y).map(Event::Picture).into_iter().collect(),
+            Kind::Label { .. } | Kind::Status { .. } => {}
+        }
+        Vec::new()
+    }
+
+    /// The left button went up.
+    pub fn release(&mut self, x: i32, y: i32) -> Vec<Event> {
+        self.grid.release();
+        let Some(i) = self.pressed.take() else { return Vec::new() };
+        if let Some(m) = &self.modal {
+            return if m.buttons.get(i).is_some_and(|(r, _)| r.contains(x, y)) { vec![Event::Modal(m.tag, i)] } else { Vec::new() };
+        }
+        if !self.widgets[i].rect.contains(x, y) {
+            return Vec::new();
+        }
+        self.activate(i)
+    }
+
+    fn activate(&mut self, i: usize) -> Vec<Event> {
+        if let Kind::Check { on } = &mut self.widgets[i].kind {
+            *on = !*on;
+        }
+        vec![Event::Command(self.widgets[i].id)]
+    }
+
+    /// The pointer moved with the button held (the scroll bar of the grid).
+    pub fn drag(&mut self, y: i32) -> bool {
+        match self.widgets.iter().find(|w| matches!(w.kind, Kind::Grid)) {
+            Some(w) => self.grid.drag(w.rect, y),
+            None => false,
+        }
+    }
+
+    /// The wheel: `lines` positive scrolls down.
+    pub fn wheel(&mut self, x: i32, y: i32, lines: i32) {
+        if let Some(p) = &self.popup {
+            let (_, rows) = self.popup_rect(p.owner);
+            let max = self.items(p.owner).len().saturating_sub(rows) as i32;
+            if let Some(p) = &mut self.popup {
+                p.top = (p.top as i32 + lines * 3).clamp(0, max) as usize;
+            }
+            return;
+        }
+        if self.modal.is_some() {
+            return;
+        }
+        let Some(i) = self.at(x, y) else { return };
+        let r = self.widgets[i].rect;
+        match &mut self.widgets[i].kind {
+            Kind::List { items, top, .. } => {
+                let max = items.len().saturating_sub(((r.h - 2) / ROW) as usize) as i32;
+                *top = (*top as i32 + lines).clamp(0, max) as usize;
+            }
+            Kind::Grid => self.grid.scroll_by(r, lines * 45),
+            _ => {}
+        }
+    }
+
+    pub fn key(&mut self, key: Key) -> Vec<Event> {
+        self.keyboard = true;
+        if let Some(m) = &mut self.modal {
+            let n = m.buttons.len().max(1);
+            match key {
+                Key::Tab { back: false } | Key::Right => m.focus = (m.focus + 1) % n,
+                Key::Tab { back: true } | Key::Left => m.focus = (m.focus + n - 1) % n,
+                Key::Enter | Key::Char(' ') => return vec![Event::Modal(m.tag, m.focus)],
+                Key::Escape => return vec![Event::Modal(m.tag, m.cancel)],
+                _ => {}
+            }
+            return Vec::new();
+        }
+        if let Some(p) = &mut self.popup {
+            let owner = p.owner;
+            let mut hover = p.hover;
+            match key {
+                Key::Up => hover = hover.saturating_sub(1),
+                Key::Down => hover += 1,
+                Key::Home => hover = 0,
+                Key::End => hover = usize::MAX,
+                Key::Enter | Key::Char(' ') => {
+                    self.popup = None;
+                    return self.choose(owner, hover).into_iter().collect();
+                }
+                Key::Escape | Key::Tab { .. } => {
+                    self.popup = None;
+                    return Vec::new();
+                }
+                _ => return Vec::new(),
+            }
+            let hover = hover.min(self.items(owner).len().saturating_sub(1));
+            let (_, rows) = self.popup_rect(owner);
+            if let Some(p) = &mut self.popup {
+                p.hover = hover;
+                p.top = p.top.clamp(hover.saturating_sub(rows.saturating_sub(1)), hover);
+            }
+            return Vec::new();
+        }
+        if let Key::Tab { back } = key {
+            let n = self.widgets.len();
+            let from = self.focus.unwrap_or(if back { 0 } else { n - 1 });
+            self.focus = (1..=n).map(|d| if back { (from + n - d) % n } else { (from + d) % n }).find(|&i| self.focusable(i));
+            return Vec::new();
+        }
+        if key == Key::Escape {
+            return vec![Event::Close];
+        }
+        let Some(i) = self.focus.filter(|&i| self.focusable(i)) else {
+            return if key == Key::Enter { vec![Event::Default] } else { Vec::new() };
+        };
+        let id = self.widgets[i].id;
+        let r = self.widgets[i].rect;
+        let content = self.widgets[i].text.clone();
+        match &mut self.widgets[i].kind {
+            Kind::Button { .. } | Kind::Toggle { .. } if matches!(key, Key::Enter | Key::Char(' ')) => return self.activate(i),
+            Kind::Check { .. } if key == Key::Char(' ') => return self.activate(i),
+            Kind::Combo { sel, items } => {
+                let n = match key {
+                    Key::Up | Key::Left => sel.saturating_sub(1),
+                    Key::Down | Key::Right => (*sel + 1).min(items.len().saturating_sub(1)),
+                    Key::Home => 0,
+                    Key::End => items.len().saturating_sub(1),
+                    Key::Char(' ') => {
+                        self.open_popup(i);
+                        return Vec::new();
+                    }
+                    Key::Enter => return vec![Event::Default],
+                    _ => return Vec::new(),
+                };
+                return self.choose(i, n).into_iter().collect();
+            }
+            Kind::Tabs { sel, labels } => {
+                let n = match key {
+                    Key::Left => sel.saturating_sub(1),
+                    Key::Right => (*sel + 1).min(labels.len() - 1),
+                    Key::Enter => return vec![Event::Default],
+                    _ => return Vec::new(),
+                };
+                if n != *sel {
+                    *sel = n;
+                    return vec![Event::Tab];
+                }
+            }
+            Kind::List { items, sel, .. } => {
+                let n = match key {
+                    Key::Up => sel.map_or(0, |s| s.saturating_sub(1)),
+                    Key::Down => sel.map_or(0, |s| s + 1),
+                    Key::Enter => return vec![Event::Default],
+                    _ => return Vec::new(),
+                };
+                if n < items.len() {
+                    self.select(i, n);
+                    return vec![Event::Choice(id)];
+                }
+            }
+            Kind::Edit { caret } => {
+                let mut chars: Vec<char> = content.chars().collect();
+                let mut at = (*caret).min(chars.len());
+                let mut edited = false;
+                match key {
+                    Key::Char(c) if chars.len() < 4096 => {
+                        chars.insert(at, c);
+                        at += 1;
+                        edited = true;
+                    }
+                    Key::Backspace if at > 0 => {
+                        at -= 1;
+                        chars.remove(at);
+                        edited = true;
+                    }
+                    Key::Delete if at < chars.len() => {
+                        chars.remove(at);
+                        edited = true;
+                    }
+                    Key::Left => at = at.saturating_sub(1),
+                    Key::Right => at = (at + 1).min(chars.len()),
+                    Key::Home => at = 0,
+                    Key::End => at = chars.len(),
+                    Key::Enter => return vec![Event::Default],
+                    _ => {}
+                }
+                *caret = at;
+                self.widgets[i].text = chars.into_iter().collect();
+                if edited {
+                    return vec![Event::Edited(id)];
+                }
+            }
+            Kind::Grid => {
+                if key == Key::Enter {
+                    return vec![Event::Default];
+                }
+                return self.grid.key(r, key).map(Event::Picture).into_iter().collect();
+            }
+            _ if key == Key::Enter => return vec![Event::Default],
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    // ---- painting -------------------------------------------------------------------------------
+
+    pub fn paint(&self, p: &mut Painter, thumbs: &[Option<Vec<u8>>]) {
+        let pal = p.pal;
+        p.fill(Rect::new(0, 0, 920, 640), pal.window);
+        // The tab control is behind its pages.
+        for (i, w) in self.widgets.iter().enumerate() {
+            if w.visible && matches!(w.kind, Kind::Tabs { .. }) {
+                self.paint_widget(p, i, thumbs);
+            }
+        }
+        for (i, w) in self.widgets.iter().enumerate() {
+            if w.visible && !matches!(w.kind, Kind::Tabs { .. }) {
+                self.paint_widget(p, i, thumbs);
+            }
+        }
+        if let Some(pop) = &self.popup {
+            let (r, rows) = self.popup_rect(pop.owner);
+            p.boxed(r, pal.field, pal.field_border);
+            let items = self.items(pop.owner);
+            let bar = items.len() > rows;
+            for (row, n) in (pop.top..items.len()).take(rows).enumerate() {
+                let line = Rect::new(r.x + 1, r.y + 1 + row as i32 * ROW, r.w - 2 - if bar { SCROLL_W } else { 0 }, ROW);
+                if n == pop.hover {
+                    p.fill(line, pal.list_selected);
+                }
+                p.label(Rect::new(line.x + 4, line.y, line.w - 8, line.h), &items[n], if n == pop.hover { pal.list_selected_text } else { pal.text }, false);
+            }
+            if bar {
+                p.scrollbar(Rect::new(r.right() - 1 - SCROLL_W, r.y + 1, SCROLL_W, r.h - 2), pop.top as i32, rows as i32, items.len() as i32);
+            }
+        }
+        if let Some(m) = &self.modal {
+            // The window behind steps back.
+            for px in p.canvas.px.iter_mut() {
+                *px = super::canvas::mix(*px, 0, if pal.dark { 120 } else { 80 });
+            }
+            let r = m.rect;
+            p.boxed(r, pal.window, pal.view_border);
+            p.string(r.x + 20, r.y + 14, &m.title, pal.text, Font::Normal);
+            p.fill(Rect::new(r.x + 1, r.y + 38, r.w - 2, 1), pal.page_border);
+            let mut y = r.y + 50;
+            for line in p.wrap(&m.text, r.w - 40, Font::Normal) {
+                p.string(r.x + 20, y, &line, pal.text, Font::Normal);
+                y += 18;
+            }
+            if let Some((bgra, w, h, at)) = &m.picture {
+                let d = p.dev(*at);
+                p.canvas.picture(d, bgra, *w, *h, None);
+            }
+            for (n, (b, label)) in m.buttons.iter().enumerate() {
+                let hover = b.contains(self.pointer.0, self.pointer.1);
+                paint_button(p, *b, label, ButtonLook { hover, pressed: self.pressed == Some(n) && hover, on: false, default: n == m.focus, enabled: true, focus: self.keyboard && n == m.focus });
+            }
+        }
+    }
+
+    fn paint_widget(&self, p: &mut Painter, i: usize, thumbs: &[Option<Vec<u8>>]) {
+        let pal = p.pal;
+        let w = &self.widgets[i];
+        let r = w.rect;
+        let focus = self.keyboard && self.focus == Some(i) && self.popup.is_none();
+        let hover = self.hover == Some(i) && self.popup.is_none() && self.modal.is_none();
+        let color = if w.enabled { pal.text } else { pal.disabled_text };
+        match &w.kind {
+            Kind::Label { gray, right, title } => {
+                let font = if *title { Font::Title } else { Font::Normal };
+                let color = if *gray { pal.gray } else { pal.text };
+                let step = if *title { 28 } else { 16 };
+                p.clipped(r, |p| {
+                    for (n, line) in p.wrap(&w.text, r.w, font).iter().enumerate() {
+                        let x = if *right { r.right() - p.width(line, font) } else { r.x };
+                        p.string(x, r.y + n as i32 * step, line, color, font);
+                    }
+                });
+            }
+            Kind::Status { running } => {
+                let color = if *running { pal.green } else { pal.text };
+                // The dot in front is drawn: not every font has it.
+                let mut text = w.text.as_str();
+                let mut x = r.x;
+                if let Some(rest) = text.strip_prefix(['●', '○']) {
+                    let c = (r.x as f32 + 4.0, r.y as f32 + 8.5);
+                    p.line(c, c, 8.0, color);
+                    if text.starts_with('○') {
+                        p.line(c, c, 5.5, pal.window);
+                    }
+                    (text, x) = (rest.trim_start(), r.x + 15);
+                }
+                let shown = p.ellipsis(text, r.right() - x, Font::Normal);
+                p.string(x, r.y, &shown, color, Font::Normal);
+            }
+            Kind::Button { default } => {
+                let pressed = self.pressed == Some(i) && hover && self.modal.is_none();
+                paint_button(p, r, &w.text, ButtonLook { hover, pressed, on: false, default: *default, enabled: w.enabled, focus });
+            }
+            Kind::Toggle { on } => {
+                let pressed = self.pressed == Some(i) && hover;
+                paint_button(p, r, &w.text, ButtonLook { hover, pressed, on: *on, default: false, enabled: w.enabled, focus });
+            }
+            Kind::Check { on } => {
+                let b = Rect::new(r.x, r.y + (r.h - 14) / 2, 14, 14);
+                let border = if hover { pal.check_hover_border } else { pal.check_border };
+                p.boxed(b, if *on { pal.check_box_checked } else { pal.check_box }, border);
+                if *on {
+                    let (x, y) = (b.x as f32, b.y as f32);
+                    p.line((x + 3.0, y + 7.0), (x + 5.8, y + 10.0), 1.5, pal.check_mark);
+                    p.line((x + 5.8, y + 10.0), (x + 11.0, y + 4.0), 1.5, pal.check_mark);
+                }
+                let label = Rect::new(r.x + 19, r.y, r.w - 19, r.h);
+                p.label(label, &w.text, color, false);
+                if focus {
+                    let width = p.width(&w.text, Font::Normal).min(label.w);
+                    let d = p.dev(Rect::new(label.x - 2, label.y + 2, width + 4, label.h - 4));
+                    p.canvas.dotted(d, pal.text);
+                }
+            }
+            Kind::Combo { items, sel } => {
+                let b = Rect::new(r.x, r.y, r.w, COMBO_H);
+                let border = if focus { pal.field_focus_border } else if hover { pal.button_hover_border } else { pal.combo_border };
+                p.boxed(b, if hover && !pal.dark { pal.button_hover } else { pal.combo }, border);
+                p.chevron(b.right() - 12, b.y + b.h / 2, true, color);
+                if let Some(item) = items.get(*sel) {
+                    p.label(Rect::new(b.x + 6, b.y, b.w - 28, b.h), item, color, false);
+                }
+            }
+            Kind::Edit { caret } => {
+                let focused = self.focus == Some(i) && self.modal.is_none();
+                p.boxed(r, pal.field, if focused { pal.field_focus_border } else { pal.field_border });
+                let inner = Rect::new(r.x + 5, r.y + 1, r.w - 10, r.h - 2);
+                let before: String = w.text.chars().take(*caret).collect();
+                let at = p.width(&before, Font::Normal);
+                // Long texts scroll so the caret stays in sight.
+                let shift = if focused { (at - inner.w + 2).max(0) } else { 0 };
+                let y = r.y + (r.h - 15) / 2;
+                p.clipped(inner, |p| {
+                    p.string(inner.x - shift, y, &w.text, color, Font::Normal);
+                    if focused {
+                        p.fill(Rect::new(inner.x - shift + at, y, 1, 15), pal.text);
+                    }
+                });
+            }
+            Kind::List { items, sel, top } => {
+                p.boxed(r, pal.field, if focus { pal.field_focus_border } else { pal.field_border });
+                let rows = ((r.h - 2) / ROW) as usize;
+                let bar = items.len() > rows;
+                for (row, n) in (*top..items.len()).take(rows).enumerate() {
+                    let line = Rect::new(r.x + 1, r.y + 1 + row as i32 * ROW, r.w - 2 - if bar { SCROLL_W } else { 0 }, ROW);
+                    let selected = *sel == Some(n);
+                    if selected {
+                        p.fill(line, pal.list_selected);
+                    }
+                    p.label(Rect::new(line.x + 4, line.y, line.w - 8, line.h), &items[n], if selected { pal.list_selected_text } else { pal.text }, false);
+                }
+                if bar {
+                    p.scrollbar(Rect::new(r.right() - 1 - SCROLL_W, r.y + 1, SCROLL_W, r.h - 2), *top as i32, rows as i32, items.len() as i32);
+                }
+            }
+            Kind::Tabs { labels, sel } => {
+                p.boxed(Rect::new(r.x, r.y + TAB_HEAD + 1, r.w, r.h - TAB_HEAD - 1), pal.page, pal.page_border);
+                for (n, t) in self.tab_rects(i, p.text, p.scale).into_iter().enumerate() {
+                    let active = n == *sel;
+                    let t = if active { Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 2) } else { t };
+                    if !active {
+                        let over = hover && t.contains(self.pointer.0, self.pointer.1);
+                        p.boxed(Rect::new(t.x, t.y, t.w + 1, t.h), if over { pal.tab_hover } else { pal.tab }, pal.tab_border);
+                        p.label(t, &labels[n], pal.text, true);
+                    }
+                }
+                // The chosen tab lies over its neighbours and opens into the page.
+                if let Some(t) = self.tab_rects(i, p.text, p.scale).get(*sel) {
+                    let t = Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 2);
+                    p.boxed(Rect::new(t.x, t.y, t.w, t.h + 2), pal.tab_active, pal.tab_active_border);
+                    p.fill(Rect::new(t.x + 1, t.bottom(), t.w - 2, 2), pal.page);
+                    p.label(t, &labels[*sel], pal.text, true);
+                    if focus {
+                        let d = p.dev(t.inset(3));
+                        p.canvas.dotted(d, pal.text);
+                    }
+                }
+            }
+            Kind::Grid => self.grid.paint(p, r, thumbs, focus),
+        }
+    }
+}
+
+const COMBO_H: i32 = 23;
+const TAB_HEAD: i32 = 20;
+
+struct ButtonLook {
+    hover: bool,
+    pressed: bool,
+    on: bool,
+    default: bool,
+    enabled: bool,
+    focus: bool,
+}
+
+fn paint_button(p: &mut Painter, r: Rect, label: &str, look: ButtonLook) {
+    let pal = p.pal;
+    let (fill, border) = if !look.enabled {
+        (pal.button_disabled, pal.button_disabled_border)
+    } else if look.pressed || look.on {
+        (pal.button_pressed, pal.button_pressed_border)
+    } else if look.hover {
+        (pal.button_hover, pal.button_hover_border)
+    } else {
+        (pal.button, pal.button_border)
+    };
+    // The Windows button leaves a pixel free around its face.
+    let face = r.inset(1);
+    p.boxed(face, fill, border);
+    if look.default && look.enabled {
+        p.frame(face, pal.default_border, 2);
+    }
+    let color = if look.enabled { pal.text } else { pal.disabled_text };
+    p.label(face.inset(2), label, color, true);
+    if look.focus {
+        let d = p.dev(face.inset(3));
+        p.canvas.dotted(d, pal.text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_work_the_controls() {
+        let mut ui = Ui::default();
+        ui.add(1, Rect::new(0, 0, 100, 20), Kind::Check { on: false }, "a");
+        let combo = ui.add(2, Rect::new(0, 30, 100, 23), Kind::Combo { items: vec!["x".into(), "y".into()], sel: 0 }, "");
+        let edit = ui.add(3, Rect::new(0, 60, 100, 24), Kind::Edit { caret: 0 }, "");
+        ui.key(Key::Tab { back: false });
+        assert_eq!(ui.key(Key::Char(' ')), [Event::Command(1)]);
+        assert!(ui.checked(0));
+        ui.key(Key::Tab { back: false });
+        assert_eq!(ui.key(Key::Down), [Event::Choice(2)]);
+        assert_eq!(ui.sel(combo), 1);
+        assert_eq!(ui.key(Key::Down), []);
+        ui.key(Key::Tab { back: false });
+        ui.key(Key::Char('a'));
+        ui.key(Key::Char('ü'));
+        ui.key(Key::Left);
+        assert_eq!(ui.key(Key::Backspace), [Event::Edited(3)]);
+        assert_eq!(ui.text(edit), "ü");
+        assert_eq!(ui.key(Key::Enter), [Event::Default]);
+        assert_eq!(ui.key(Key::Escape), [Event::Close]);
+    }
+}

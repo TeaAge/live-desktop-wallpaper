@@ -18,11 +18,13 @@ windmill-cat = { path = "../cat" }
 # Linux only (issue #9, decided by the owner: Windows keeps hand-written FFI and no new crates;
 # Linux may use crates). x11rb is pure Rust and talks the X11 protocol itself (no libX11).
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", default-features = false, features = ["randr", "shape", "screensaver", "shm", "dpms"] }
+x11rb = { version = "0.13", default-features = false, features = ["randr", "shape", "screensaver", "shm", "dpms", "cursor", "resource_manager"] }
 # Picture wallpapers (Windows decodes with WIC).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "webp"] }
 # The frames of a GIF as they are stored (already part of `image`).
 gif = "0.14"
+# Text of the settings window (Windows draws it with GDI). Pure Rust.
+swash = "0.2.10"
 
 # Video parsing is only used by the Windows player.
 [target.'cfg(windows)'.dependencies]

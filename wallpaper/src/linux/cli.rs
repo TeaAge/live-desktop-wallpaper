@@ -8,7 +8,7 @@ use crate::i18n::tr;
 
 #[derive(Default, Debug, PartialEq)]
 pub enum Action {
-    /// Run the wallpaper (also without any argument, for now).
+    /// Run the wallpaper.
     #[default]
     Wallpaper,
     Help,
@@ -16,7 +16,7 @@ pub enum Action {
     Cat,
     /// Pass a word of the control socket to the running wallpaper (the GNOME keybindings).
     Send(String),
-    /// The settings window.
+    /// The settings window (also without any argument, as on Windows).
     Settings,
     Uninstall,
     Autostart { cat: bool, on: bool },
@@ -45,6 +45,9 @@ pub struct Options {
 /// Parse the arguments after the program name.
 pub fn parse(args: &[String]) -> Result<Args, String> {
     let mut a = Args::default();
+    if args.is_empty() {
+        a.action = Action::Settings;
+    }
     let mut it = args.iter().peekable();
     let number = |name: &str, v: &str| v.replace(',', ".").parse::<f64>().map_err(|_| format!("{name}: {}", tr("Zahl erwartet", "expected a number")));
     while let Some(arg) = it.next() {
@@ -82,7 +85,8 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
 pub fn help() -> String {
     let text = tr(
         "windmill-wallpaper [Optionen] [DATEI]\n\
-         Ohne Optionen läuft das Hintergrundbild.\n\n\
+         Ohne Optionen öffnen sich die Einstellungen.\n\n\
+         \x20 --einstellungen      die Einstellungen öffnen\n\
          \x20 --hintergrund        als Hintergrundbild starten\n\
          \x20 --beenden            das laufende Hintergrundbild beenden\n\
          \x20 --befehl WORT        pause, next, sound oder reload an das laufende schicken\n\
@@ -93,7 +97,8 @@ pub fn help() -> String {
          \x20 --autostart [an|aus], --autostart-katze [an|aus]   mit der Sitzung starten\n\
          \x20 DATEI                diese Datei als Hintergrund",
         "windmill-wallpaper [options] [FILE]\n\
-         Without options the wallpaper runs.\n\n\
+         Without options the settings open.\n\n\
+         \x20 --settings           open the settings\n\
          \x20 --background         run as the wallpaper\n\
          \x20 --quit               end the running wallpaper\n\
          \x20 --command WORD       send pause, next, sound or reload to the running one\n\
@@ -117,7 +122,7 @@ mod tests {
 
     #[test]
     fn switches() {
-        assert_eq!(run(&[]).unwrap().action, Action::Wallpaper);
+        assert_eq!(run(&[]).unwrap().action, Action::Settings);
         assert_eq!(run(&["--hintergrund"]).unwrap().action, Action::Wallpaper);
         for quit in ["--beenden", "--quit"] {
             assert_eq!(run(&[quit]).unwrap().action, Action::Quit);
