@@ -79,7 +79,6 @@ pub const WM_MOUSEACTIVATE: u32 = 0x0021;
 pub const MA_NOACTIVATE: isize = 3;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_RBUTTONDOWN: u32 = 0x0204;
-pub const WM_CAPTURECHANGED: u32 = 0x0215;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_QUERYENDSESSION: u32 = 0x0011;
 
@@ -147,8 +146,6 @@ extern "system" {
         flags: u32,
     ) -> BOOL;
     pub fn GetLastInputInfo(info: *mut LASTINPUTINFO) -> BOOL;
-    pub fn SetCapture(hwnd: HWND) -> HWND;
-    pub fn ReleaseCapture() -> BOOL;
     pub fn GetCapture() -> HWND;
     pub fn SetWindowDisplayAffinity(hwnd: HWND, affinity: u32) -> BOOL;
     pub fn GetTickCount() -> u32;

@@ -239,6 +239,11 @@ enum Msg {
     Search,
     /// Right click or the context-menu key on the list: screen position, -1/-1 from the keyboard.
     ContextMenu { x: i32, y: i32 },
+    /// A picture is being dragged out of the list (item index); the mouse is captured.
+    DragStart(i32),
+    DragMove,
+    /// The drag ended: dropped (true) or cancelled.
+    DragEnd(bool),
 }
 
 thread_local! {
@@ -257,6 +262,10 @@ thread_local! {
     /// The list is being filled or selected by code: its change notifications are not clicks.
     static FILLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The list shows tick boxes: a playlist is being put together.
+    /// A picture is being dragged (the main window holds the mouse capture).
+    static DRAGGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The drop would do something here (else the "no" cursor is shown).
+    static DRAG_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PLAYLIST_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -301,8 +310,30 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             ReleaseDC(hwnd, dc);
             crate::launcher_colors::measure_combo(&mut *(lp as *mut crate::launcher_colors::MeasureItem), dpi) as LRESULT
         }
+        WM_MOUSEMOVE if DRAGGING.get() => {
+            // Escape cancels (its key message goes to the list, not to this window).
+            if GetAsyncKeyState(0x1B) < 0 { push(Msg::DragEnd(false)); } else { push(Msg::DragMove); }
+            0
+        }
+        WM_LBUTTONUP if DRAGGING.get() => {
+            push(Msg::DragEnd(true));
+            0
+        }
+        WM_CAPTURECHANGED if DRAGGING.get() && lp as HWND != hwnd => {
+            push(Msg::DragEnd(false));
+            0
+        }
+        WM_SETCURSOR if DRAGGING.get() => {
+            SetCursor(LoadCursorW(0, if DRAG_OK.get() { 32512 } else { 32648 } as *const u16));
+            1
+        }
         WM_COMMAND => {
             if SUPPRESS_COMMANDS.get() { return 0; }
+            // Escape (IsDialogMessage) while dragging only cancels the drag.
+            if DRAGGING.get() && (wp & 0xFFFF) as u32 == IDCANCEL {
+                push(Msg::DragEnd(false));
+                return 0;
+            }
             // Buttons (and Enter/Esc via IsDialogMessage) send notification code 0.
             let (id, code) = ((wp & 0xFFFF) as u32, (wp >> 16) & 0xFFFF);
             if code == 0 {
@@ -326,6 +357,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         let nm = &*(lp as *const NMLISTVIEW);
                         if nm.uChanged & 0x8 != 0 && (nm.uNewState ^ nm.uOldState) & LVIS_STATEIMAGEMASK != 0 && GetKeyState(VK_SPACE) >= 0 {
                             return 1;
+                        }
+                    }
+                    LVN_BEGINDRAG if !FILLING.get() && !DRAGGING.get() => {
+                        let nm = &*(lp as *const NMLISTVIEW);
+                        if nm.iItem >= 0 {
+                            DRAGGING.set(true);
+                            DRAG_OK.set(false);
+                            SetCapture(hwnd);
+                            push(Msg::DragStart(nm.iItem));
                         }
                     }
                     NM_CLICK => {
@@ -670,6 +710,8 @@ struct Launcher {
     collapsed: Vec<String>,
     /// The user's categories (working copy; saved with the other settings).
     categories: Vec<Category>,
+    /// A picture dragged from the list: the entry and the category header (group id) lit up.
+    drag: Option<(usize, Option<i32>)>,
     /// The groups now in the list: key and id.
     groups: Vec<(String, i32)>,
     /// A search text is entered: the groups were opened for it, their state is not the user's.
@@ -941,6 +983,7 @@ impl Launcher {
             list: 0,
             collapsed: Vec::new(),
             categories: Vec::new(),
+            drag: None,
             groups: Vec::new(),
             group_search: false,
             images: 0,
@@ -1618,6 +1661,71 @@ impl Launcher {
             }
         }
         (CtxTarget::Empty, screen)
+    }
+
+    /// What dropping the dragged picture at the cursor would do: `Some(Some(k))` move it into
+    /// category k, `Some(None)` take it out of its category, `None` nothing.
+    unsafe fn drop_target(&self, entry: usize) -> (Option<Option<usize>>, Option<i32>) {
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        let mut cp = pt;
+        ScreenToClient(self.list, &mut cp);
+        let mut rc = RECT::default();
+        GetClientRect(self.list, &mut rc);
+        if cp.x < rc.left || cp.x >= rc.right || cp.y < rc.top || cp.y >= rc.bottom {
+            return (None, None);
+        }
+        let value = &self.entries[entry].value;
+        let shown = settings::category_of(&self.categories, value);
+        match self.context_target(pt.x, pt.y).0 {
+            CtxTarget::Header(k) => {
+                let id = self.groups.iter().find(|(key, _)| *key == settings::category_key(&self.categories[k].name)).map(|(_, g)| *g);
+                ((shown != Some(k)).then_some(Some(k)), id)
+            }
+            CtxTarget::AutoHeader | CtxTarget::Empty => (shown.is_some().then_some(None), None),
+            CtxTarget::Entry(_) => (None, None),
+        }
+    }
+
+    unsafe fn set_group_lit(&self, id: i32, on: bool) {
+        let mut group: LVGROUP = std::mem::zeroed();
+        group.cbSize = std::mem::size_of::<LVGROUP>() as u32;
+        group.mask = LVGF_STATE;
+        group.stateMask = 0x20; // LVGS_SELECTED
+        group.state = if on { 0x20 } else { 0 };
+        SendMessageW(self.list, 0x1093, id as usize, &group as *const LVGROUP as LPARAM); // LVM_SETGROUPINFO
+    }
+
+    /// While dragging: light up the category header under the cursor, show the matching cursor.
+    unsafe fn drag_move(&mut self) {
+        let Some((entry, lit)) = self.drag else { return };
+        let (what, id) = self.drop_target(entry);
+        let id = if what.is_some() { id } else { None };
+        if id != lit {
+            if let Some(old) = lit { self.set_group_lit(old, false); }
+            if let Some(new) = id { self.set_group_lit(new, true); }
+            self.drag = Some((entry, id));
+        }
+        DRAG_OK.set(what.is_some());
+        SetCursor(LoadCursorW(0, if what.is_some() { 32512 } else { 32648 } as *const u16));
+    }
+
+    /// The drag is over: on a drop move the entry (saved like the category menu does it).
+    unsafe fn drag_end(&mut self, drop: bool) {
+        if !DRAGGING.get() && self.drag.is_none() { return; }
+        let state = self.drag.take();
+        DRAGGING.set(false);
+        DRAG_OK.set(false);
+        ReleaseCapture();
+        let Some((entry, lit)) = state else { return };
+        if let Some(id) = lit { self.set_group_lit(id, false); }
+        if !drop { return; }
+        if let (Some(target), _) = self.drop_target(entry) {
+            let v = self.entries[entry].value.clone();
+            if settings::move_to_category(&mut self.categories, &v, target) {
+                self.categories_changed();
+            }
+        }
     }
 
     /// The context menu of the list: on a picture "add to category", on a category's header
@@ -2449,6 +2557,17 @@ impl Launcher {
                 }
             }
             Msg::ContextMenu { x, y } => self.context_menu(x, y),
+            Msg::DragStart(item) => {
+                match self.visible.get(item as usize) {
+                    Some(&i) if GetKeyState(VK_LBUTTON) < 0 => {
+                        self.drag = Some((i, None));
+                        self.drag_move();
+                    }
+                    _ => self.drag_end(false),
+                }
+            }
+            Msg::DragMove => self.drag_move(),
+            Msg::DragEnd(drop) => self.drag_end(drop),
             Msg::Clicked(item) => {
                 if self.playlist_mode && item >= 0 {
                     if let Some(&i) = self.visible.get(item as usize) { self.toggle(i); }
