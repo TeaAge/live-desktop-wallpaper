@@ -1,6 +1,6 @@
 //! The rules for resting, as `check_rules` and `sound_gate` of the Windows engine: locked screen,
 //! display off, battery, remote session, listed programs, covered monitors, and when the sound
-//! must be silent. Not done on Linux: `ton_aus_wenn_andere_ton` (others playing sound).
+//! must be silent (free desktop, focus, others playing sound: `super::others`).
 //!
 //! The engine asks all functions at the start, after settings changed, when the stacking order
 //! or the active window of the desktop changed (X11), on [`Command::Recheck`] and when
@@ -28,6 +28,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 use super::control::{Command, Sender};
+use super::others::{self, Hold, Watch};
 use crate::i18n::tr;
 use crate::settings::Settings;
 
@@ -71,7 +72,17 @@ pub struct Rest {
     on_battery: bool,
     windows: Windows,
     next: Option<Instant>,
+    commands: Sender,
+    /// The other programs' sound, while ours has to give way to it.
+    others: Option<Watch>,
+    /// When `others` was started last.
+    watched: Option<Instant>,
+    /// When the silence for them ends by itself.
+    release: Option<Instant>,
 }
+
+/// Between tries to reach a sound server that is not there.
+const WATCH_RETRY: Duration = Duration::from_secs(10);
 
 impl Rest {
     pub fn new(commands: Sender) -> Rest {
@@ -86,7 +97,23 @@ impl Rest {
             let (heard, commands) = (heard.clone(), commands.clone());
             std::thread::spawn(move || watch(source, &heard, &commands));
         }
-        Rest { heard, x: X::connect(), gnome, remote: remote_session(), on_battery: false, windows: Windows::default(), next: None }
+        Rest { heard, x: X::connect(), gnome, remote: remote_session(), on_battery: false, windows: Windows::default(), next: None, commands, others: None, watched: None, release: None }
+    }
+
+    /// Watch the other programs' sound only while ours is on and gives way to it. True while
+    /// there is no server and another try is due later.
+    fn watch_others(&mut self, settings: &Settings) -> bool {
+        if !(settings.sound && settings.sound_yield) {
+            (self.others, self.watched) = (None, None);
+            return false;
+        }
+        let working = |w: &Option<Watch>| w.as_ref().is_some_and(|w| !w.lost());
+        if !working(&self.others) && self.watched.is_none_or(|t| t.elapsed() >= WATCH_RETRY) {
+            self.watched = Some(Instant::now());
+            self.others = Watch::start(self.commands.clone());
+        }
+        // A watch that fails from here on says so with a recheck.
+        others::available() && !working(&self.others)
     }
 
     /// Why everything rests (locked, display off, battery, remote, program), if it does; a
@@ -95,6 +122,11 @@ impl Rest {
         let mut wait: Option<u64> = None;
         let mut poll = |seconds: u64| wait = Some(wait.map_or(seconds, |w| w.min(seconds)));
         self.on_battery = false;
+        // `sound_allowed` sets it again.
+        self.release = None;
+        if self.watch_others(settings) {
+            poll(WATCH_RETRY.as_secs());
+        }
         if settings.battery != 0 {
             let (battery, there) = power(Path::new("/sys/class/power_supply"));
             self.on_battery = battery;
@@ -154,10 +186,14 @@ impl Rest {
         all_covered(&self.windows, &all, monitors).then(|| tr("verdeckt", "covered").to_string())
     }
 
-    /// False while a sound rule asks for silence (free desktop, focus).
+    /// False while a sound rule asks for silence (free desktop, focus, others playing).
     pub fn sound_allowed(&mut self, settings: &Settings) -> bool {
-        !(settings.sound_only_free && self.windows.monitors.iter().any(|m| m.open > 0)
-            || settings.sound_only_focus && !self.windows.desktop_focused)
+        let others = self.others.as_ref().filter(|_| settings.sound_yield).map_or(Hold::Free, |w| w.hold(Instant::now()));
+        self.release = match others {
+            Hold::Until(t) => Some(t),
+            _ => None,
+        };
+        others == Hold::Free && !(settings.sound_only_free && self.windows.monitors.iter().any(|m| m.open > 0) || settings.sound_only_focus && !self.windows.desktop_focused)
     }
 
     /// Half the frame rate (battery with `akku = sparen`).
@@ -167,7 +203,7 @@ impl Rest {
 
     /// When to ask again without any event (None: not at all).
     pub fn next_check(&self) -> Option<Instant> {
-        self.next
+        self.next.into_iter().chain(self.release).min()
     }
 }
 
