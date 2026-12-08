@@ -31,16 +31,7 @@ pub struct Ctx<'a> {
     pub force: bool,
 }
 
-/// When a scene wants its next frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Pace {
-    /// Continuous animation at up to this many frames per second (0 = monitor rate).
-    Vsync(u32),
-    /// Nothing until then (GIF frames).
-    At(Instant),
-    /// Only on request (still image).
-    Idle,
-}
+pub use crate::pacing::Pace;
 
 pub trait Scene {
     fn title(&self) -> String;

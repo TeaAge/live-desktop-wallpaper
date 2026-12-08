@@ -1,0 +1,116 @@
+//! What a monitor shows on Linux: the [`Scene`] trait and how a library value becomes a scene
+//! (the counterpart of the Windows `scene.rs`).
+
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Instant;
+
+use super::gl::Gpu;
+use super::raster::Frame;
+use super::scenes::{picture, video, windmill::WindmillScene};
+use super::wake::Waker;
+use crate::i18n::tr;
+use crate::library::{self, Kind};
+pub use crate::pacing::Pace;
+use crate::settings::Settings;
+
+/// The area a scene fills.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub w: u32,
+    pub h: u32,
+    /// Device pixels per logical pixel.
+    pub scale: f32,
+}
+
+/// What a scene is made with.
+pub struct Env<'a> {
+    /// None without a usable graphics chip: then only the windmill works (software rasterizer).
+    pub gpu: Option<&'a Rc<Gpu>>,
+    pub area: Area,
+    pub settings: &'a Settings,
+    /// Wakes the engine from another thread (a decoder that has a new frame): the engine then
+    /// asks every scene for its [`Scene::pace`] again.
+    #[allow(dead_code)] // video decoders
+    pub waker: &'a Waker,
+}
+
+/// Everything a scene needs to draw one frame. The window is bound already
+/// ([`Gpu::begin`]); its size is `area.w` x `area.h`.
+pub struct Ctx<'a> {
+    pub gpu: &'a Rc<Gpu>,
+    pub area: Area,
+    pub now: Instant,
+    /// Draw even if nothing changed (fade, window uncovered): the old content is gone.
+    pub force: bool,
+}
+
+pub trait Scene {
+    fn title(&self) -> String;
+    /// When the next frame is wanted. Asked again after every wake-up of the engine, so it must
+    /// be cheap. A video returns `At(due)` while a frame waits and `Idle` until its decoder
+    /// calls [`Waker::wake`].
+    fn pace(&self) -> Pace;
+    /// Draw into the window. Returns whether something was drawn (then it is shown).
+    fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String>;
+    /// Draw without a graphics chip: the frame and the layer over it (BGRA, window size).
+    /// None for scenes that need the GPU.
+    fn render_software(&mut self, _now: Instant) -> Option<(&Frame, &Frame)> {
+        None
+    }
+    /// The window changed (monitor layout); [`Ctx::area`] has the new size as well.
+    fn resize(&mut self, _area: Area) {}
+    /// Hidden or paused (`false`): stop decoding, the clock of the medium and the sound. A new
+    /// scene stands still until the engine calls this with `true`; a `render` with
+    /// [`Ctx::force`] may come before that and should show the first picture if there is one.
+    fn set_playing(&mut self, _on: bool) {}
+    fn settings_changed(&mut self, _old: &Settings, _new: &Settings) {}
+    /// A line for the tray tooltip and menu (progress of the windmill, ...).
+    fn status(&self) -> String {
+        String::new()
+    }
+    /// The scene keeps a clock that runs while it is hidden (the windmill): `background` is
+    /// then called now and then.
+    fn has_background(&self) -> bool {
+        false
+    }
+    fn background(&mut self) {}
+    /// Volume of the scene's own sound, 0..1 (0 = silent for now).
+    fn set_volume(&mut self, _volume: f32) {}
+    /// Frames per second of a video (whose frames come by its own clock), else None.
+    fn frame_rate(&self) -> Option<f64> {
+        None
+    }
+    fn as_windmill(&mut self) -> Option<&mut WindmillScene> {
+        None
+    }
+}
+
+/// Make the scene a library value names, as on Windows. Errors say what went wrong (shown to
+/// the user and logged; the engine then shows the windmill).
+pub fn create(value: &str, env: &Env) -> Result<Box<dyn Scene>, String> {
+    if let Some(name) = library::builtin(value) {
+        if name == library::WINDMILL {
+            return Ok(Box::new(WindmillScene::new(env.area, env.settings)));
+        }
+        return Err(format!("{}: {name}", tr("Diese Simulation gibt es unter Linux noch nicht", "This simulation is not available on Linux yet")));
+    }
+    if let Some(dir) = value.strip_prefix(library::FOLDER_PREFIX) {
+        // A folder with media arrives here as one of its files (see `rotation`).
+        return Err(format!("{}: {dir}", tr("Ordner leer", "Folder empty")));
+    }
+    let unknown = || format!("{}: {value}", tr("unbekannt", "unknown"));
+    let entry = library::find(&library::scan_cached(env.settings), value).ok_or_else(unknown)?;
+    let path = entry.path().ok_or_else(unknown)?;
+    // The library compares names ignoring case; Linux files may differ in case only.
+    let path = if Path::new(value).is_file() { Path::new(value).to_path_buf() } else { path };
+    if !path.exists() {
+        return Err(format!("{}: {}", tr("Datei fehlt", "File is missing"), path.display()));
+    }
+    match entry.kind {
+        Kind::Video => video::create(&path, &entry.title, env),
+        Kind::Image | Kind::Gif => picture::create(&path, &entry.title, env),
+        Kind::Shader => Err(tr("Shader gibt es unter Linux noch nicht", "Shaders are not available on Linux yet").to_string()),
+        Kind::Simulation | Kind::Folder => Err(unknown()),
+    }
+}

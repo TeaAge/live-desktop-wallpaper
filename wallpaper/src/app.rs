@@ -23,6 +23,7 @@ use crate::house_protocol::{Intent as HouseIntent, Report as HouseReport, Reques
 use crate::i18n::tr;
 use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
 use crate::library::{self, Kind};
+use crate::pacing::{fade_alpha, timed_min_interval};
 use crate::scene::{self, Area, Ctx, Mouse, Pace, Scene};
 use crate::scenes::windmill::MANUAL_FADE;
 use crate::settings::{self, minutes, number, Settings, FPS_CHOICES, GLOW_CHOICES, POINT_CHOICES, RESEED_CHOICES, SPEED_CHOICES, STYLE_CYCLE_CHOICES, TRAIL_CHOICES};
@@ -2643,7 +2644,7 @@ impl App {
                 if t >= 1.0 {
                     s.fade = None;
                 } else if let (Some(f), false) = (&s.fade, own) {
-                    let a = 1.0 - t * t * (3.0 - 2.0 * t);
+                    let a = fade_alpha(t);
                     gpu.begin(&target);
                     gpu.quad(&target, &f.snap.srv, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, target.w as f32, target.h as f32], a, 0, true);
                     fade_drawn = true;
@@ -2935,23 +2936,6 @@ mod folder_tests {
         // Another folder starts at the beginning.
         assert_eq!(folder_start_pos(dir, "folder:C:/other", 2), 0);
     }
-}
-
-/// Shortest time between two presents for scenes with their own time (video, GIF), or None when
-/// no cap applies: the frame rate setting (0 = none) and the half rate on battery. A medium
-/// with `media_fps` that is not faster than the cap is left alone (None), so its pacing
-/// (vertical blank phase lock) stays exactly as without a cap. A tenth is taken off the
-/// interval, or timer jitter would drop every other frame of a medium at the cap.
-fn timed_min_interval(setting_fps: u32, refresh: u32, battery_half: bool, media_fps: Option<f64>) -> Option<Duration> {
-    if setting_fps == 0 && !battery_half {
-        return None;
-    }
-    let limit = if setting_fps == 0 { refresh } else { setting_fps.min(refresh) }.max(1);
-    let cap = if battery_half { (limit / 2).max(5) } else { limit };
-    if media_fps.is_some_and(|m| m <= cap as f64 * 1.03) {
-        return None;
-    }
-    Some(Duration::from_secs_f64(0.9 / cap as f64))
 }
 
 #[cfg(test)]

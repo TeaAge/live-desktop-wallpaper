@@ -5,6 +5,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg_attr(not(windows), allow(dead_code))]
+mod fit;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod i18n;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod katze;
@@ -14,6 +16,8 @@ mod library;
 mod mesh;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mp4;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pacing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod progress;
 #[cfg_attr(not(windows), allow(dead_code))]
