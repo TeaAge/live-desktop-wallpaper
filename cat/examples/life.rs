@@ -1,7 +1,8 @@
 //! The cat on a pretend desktop, recorded as a GIF (or a timeline of what she does).
 //!
 //! cargo run --release -p windmill-cat --example life -- out.gif [scenario]
-//! Scenarios: play (feather, treat, petting, ball, picked up), laser, day (text timeline).
+//! Scenarios: play (feather, treat, petting, ball, picked up), laser, mouse, box, day (text
+//! timeline). With SHOT=3,9.5 the frames at those seconds are also written as PNG next to `out`.
 use windmill_cat::math::*;
 use windmill_cat::raster::Image;
 use windmill_cat::rng::Rng;
@@ -110,8 +111,10 @@ fn main() {
     let total = match scenario.as_str() {
         "day" => 3600.0 * 3.0,
         "laser" => 40.0,
+        "mouse" | "box" => 60.0,
         _ => 75.0,
     };
+    let shots: Vec<f32> = std::env::var("SHOT").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
     let mut last_kind = String::new();
     let mut t = 0.0f32;
     let mut held_ball = false;
@@ -119,6 +122,16 @@ fn main() {
         // The script.
         let at = |a: f32| t >= a && t < a + dt;
         match scenario.as_str() {
+            "mouse" => {
+                if at(2.0) {
+                    cat.event(Event::Play(ToyKind::Mouse), &input);
+                }
+            }
+            "box" => {
+                if at(2.0) {
+                    cat.event(Event::Play(ToyKind::Cardbox), &input);
+                }
+            }
             "play" => {
                 if at(2.0) {
                     cat.event(Event::Play(ToyKind::Feather), &input);
@@ -217,6 +230,18 @@ fn main() {
                 blend(&mut frame, &toy_img, at, 1.0);
             }
             cursor(&mut frame, input.cursor, input.button);
+            if shots.iter().any(|&s| t >= s && t < s + dt) {
+                // Doubled in size, to look at the pixels.
+                let mut big = vec![0u8; W * 2 * H * 2 * 4];
+                for y in 0..H * 2 {
+                    for x in 0..W * 2 {
+                        let (s, d) = (((y / 2) * W + x / 2) * 4, (y * W * 2 + x) * 4);
+                        big[d..d + 4].copy_from_slice(&frame[s..s + 4]);
+                    }
+                }
+                let name = format!("{}_{:.1}.png", out.trim_end_matches(".gif"), t);
+                std::fs::write(name, windmill_cat::png::encode_rgba(W * 2, H * 2, &big)).unwrap();
+            }
             frames.push(frame);
         }
         t += dt;

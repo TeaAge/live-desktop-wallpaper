@@ -55,6 +55,8 @@ const ID_FEATHER: u32 = 10;
 const ID_LASER: u32 = 11;
 const ID_BALL: u32 = 12;
 const ID_STOP_PLAY: u32 = 13;
+const ID_MOUSE: u32 = 14;
+const ID_BOX: u32 = 15;
 const ID_TREAT: u32 = 20;
 const ID_CALL: u32 = 21;
 const ID_HIDE: u32 = 22;
@@ -455,6 +457,7 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Mote => tr("jagt ein Staubkorn", "is batting at a dust mote"),
         Kind::TailFlick => tr("zuckt genervt mit dem Schwanz", "is flicking her tail"),
         Kind::Knead => tr("macht Milchtritte", "is making biscuits"),
+        Kind::InBox => tr("sitzt im Karton", "is sitting in the box"),
     }
 }
 
@@ -1416,8 +1419,8 @@ impl App {
             }
             let at = toy.render(&mut self.toy_img, scale);
             s.show(&self.toy_img, at, op);
-            // Only the ball can be picked up and thrown; the rest follows the pointer.
-            s.set_clickable(toy.kind == ToyKind::Ball);
+            // The ball, the mouse and the box can be picked up and thrown; the rest follows the pointer.
+            s.set_clickable(matches!(toy.kind, ToyKind::Ball | ToyKind::Mouse | ToyKind::Cardbox));
         }
         let alive: Vec<u32> = self.cat.toys.iter().map(|t| t.id).collect();
         self.toys.retain(|(id, _)| alive.contains(id));
@@ -1820,6 +1823,8 @@ impl App {
         play.item(ID_FEATHER, tr("Federangel", "Feather wand"), false, false);
         play.item(ID_LASER, tr("Laserpunkt", "Laser dot"), false, false);
         play.item(ID_BALL, tr("Ball", "Ball"), false, false);
+        play.item(ID_MOUSE, tr("Spielzeugmaus", "Toy mouse"), false, false);
+        play.item(ID_BOX, tr("Pappkarton", "Cardboard box"), false, false);
         if self.cat.playing() {
             play.separator();
             play.item(ID_STOP_PLAY, tr("Spiel beenden", "Stop playing"), false, false);
@@ -1973,6 +1978,10 @@ impl App {
             }
             ID_FEATHER | ID_LASER | ID_BALL => {
                 let kind = [ToyKind::Feather, ToyKind::Laser, ToyKind::Ball][(id - ID_FEATHER) as usize];
+                self.house_action(HouseAction::Play(kind));
+            }
+            ID_MOUSE | ID_BOX => {
+                let kind = if id == ID_MOUSE { ToyKind::Mouse } else { ToyKind::Cardbox };
                 self.house_action(HouseAction::Play(kind));
             }
             ID_STOP_PLAY => {

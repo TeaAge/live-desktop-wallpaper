@@ -1,6 +1,7 @@
 //! Toys: a feather on a string that hangs from the mouse pointer, a laser dot, a ball of wool
-//! that bounces off windows and the taskbar, and treats. Each has simple physics and draws
-//! itself into a small premultiplied image for its own window.
+//! that bounces off windows and the taskbar, treats, a toy mouse that skitters away from the
+//! cat and a cardboard box to sit in. Each has simple physics and draws itself into a small
+//! premultiplied image for its own window.
 
 use crate::math::*;
 use crate::raster::Image;
@@ -12,6 +13,10 @@ pub enum ToyKind {
     Laser,
     Ball,
     Treat,
+    /// A toy mouse that darts away in short runs when the cat comes near.
+    Mouse,
+    /// A cardboard box the cat hops into.
+    Cardbox,
 }
 
 impl ToyKind {
@@ -22,9 +27,17 @@ impl ToyKind {
             ToyKind::Laser => 1,
             ToyKind::Ball => 2,
             ToyKind::Treat => 3,
+            ToyKind::Mouse => 4,
+            ToyKind::Cardbox => 5,
         }
     }
 }
+
+/// Half the width and half the height of the box, in cm.
+pub const BOX_HALF_W: f32 = 12.0;
+pub const BOX_HALF_H: f32 = 9.0;
+/// How close the cat must be before the mouse bolts, in cm.
+const MOUSE_NOTICE: f32 = 26.0;
 
 const ROPE_N: usize = 7;
 
@@ -57,6 +70,22 @@ pub struct Toy {
     /// Last place the person held it (for the throw).
     grab_vel: V2,
     flutter: f32,
+    /// Mouse: where the cat is (set by the simulation each frame).
+    pub cat: Option<V2>,
+    /// Mouse: seconds it lies still after being caught.
+    pub stun: f32,
+    /// Mouse: the way it faces (+1 right).
+    pub face: f32,
+    /// Box: the cat sits in it right now (set by her each frame).
+    pub occupied: bool,
+    run_left: f32,
+    run_dir: f32,
+    run_t: f32,
+    rest_for: f32,
+    /// Mouse: countdown to the next dart (it has noticed the cat or was nudged).
+    alarm: Option<f32>,
+    dart_dir: f32,
+    seed: u32,
 }
 
 impl Toy {
@@ -80,6 +109,100 @@ impl Toy {
             alive: true,
             grab_vel: v2(0.0, 0.0),
             flutter: 0.0,
+            cat: None,
+            stun: 0.0,
+            face: 1.0,
+            occupied: false,
+            run_left: 0.0,
+            run_dir: 1.0,
+            run_t: 0.0,
+            rest_for: 0.6,
+            alarm: None,
+            dart_dir: 0.0,
+            seed: id.wrapping_mul(2654435761).wrapping_add(12345) | 1,
+        }
+    }
+
+    fn rnd(&mut self) -> f32 {
+        let mut x = self.seed;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.seed = x;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    }
+
+    /// Is the mouse running right now?
+    pub fn running(&self) -> bool {
+        self.kind == ToyKind::Mouse && self.run_left > 0.0
+    }
+
+    /// The mouse decides what to do on a surface (`x0`..`x1`): sit, notice the cat, dart.
+    fn mouse_think(&mut self, dt: f32, x0: f32, x1: f32, scale: f32) {
+        if self.stun > 0.0 {
+            self.stun -= dt;
+            self.vel.x = 0.0;
+            self.run_left = 0.0;
+            self.alarm = None;
+            return;
+        }
+        let r = self.radius_cm() * scale;
+        if self.run_left > 0.0 {
+            self.run_left -= dt;
+            self.run_t += dt;
+            let hop = 0.55 + 0.45 * (self.run_t * TAU * 6.0).sin().abs();
+            self.vel.x = self.run_dir * 105.0 * scale * hop;
+            self.face = self.run_dir;
+            let lo = x0 + r + 2.0;
+            let hi = x1 - r - 2.0;
+            if self.pos.x <= lo && self.run_dir < 0.0 || self.pos.x >= hi && self.run_dir > 0.0 {
+                self.run_left = 0.0;
+            }
+            if self.run_left <= 0.0 {
+                self.vel.x = 0.0;
+                self.rest_for = 0.5 + self.rnd() * 0.8;
+                self.run_t = 0.0;
+            }
+            return;
+        }
+        self.vel.x = 0.0;
+        self.rest_for -= dt;
+        if self.alarm.is_none() && self.rest_for <= 0.0 {
+            if let Some(c) = self.cat {
+                let d = self.pos - c;
+                if d.x.abs() < MOUSE_NOTICE * scale && d.y.abs() < 16.0 * scale {
+                    self.alarm = Some(if d.x.abs() < 12.0 * scale { 0.05 } else { 0.2 + self.rnd() * 0.45 });
+                    self.dart_dir = 0.0;
+                }
+            }
+        }
+        if let Some(a) = self.alarm {
+            if a - dt > 0.0 {
+                self.alarm = Some(a - dt);
+                return;
+            }
+            self.alarm = None;
+            let mut dir = if self.dart_dir != 0.0 {
+                self.dart_dir
+            } else if let Some(c) = self.cat {
+                if self.pos.x >= c.x { 1.0 } else { -1.0 }
+            } else if self.rnd() < 0.5 {
+                1.0
+            } else {
+                -1.0
+            };
+            // Cornered against the end of the surface: slip past the cat the other way.
+            let room = |d: f32, me: &Toy| if d > 0.0 { x1 - me.pos.x } else { me.pos.x - x0 };
+            if room(dir, self) < 12.0 * scale {
+                dir = -dir;
+            }
+            if room(dir, self) < 8.0 * scale {
+                return;
+            }
+            self.run_dir = dir;
+            self.face = dir;
+            self.run_left = 0.26 + self.rnd() * 0.22;
+            self.dart_dir = 0.0;
         }
     }
 
@@ -90,6 +213,8 @@ impl Toy {
             ToyKind::Laser => 0.8,
             ToyKind::Ball => 3.2,
             ToyKind::Treat => 1.2,
+            ToyKind::Mouse => 2.5,
+            ToyKind::Cardbox => BOX_HALF_H,
         }
     }
 
@@ -176,7 +301,7 @@ impl Toy {
                 self.flutter += dt * (3.0 + self.vel.len() / scale * 0.05);
                 self.angle = d.angle() + (self.flutter * 2.3).sin() * 0.15;
             }
-            ToyKind::Ball | ToyKind::Treat => {
+            ToyKind::Ball | ToyKind::Treat | ToyKind::Mouse | ToyKind::Cardbox => {
                 if self.grabbed {
                     let v = (cursor - self.pos) * (1.0 / dt.max(1e-3));
                     self.grab_vel = self.grab_vel.lerp(v, 0.4);
@@ -184,6 +309,8 @@ impl Toy {
                     self.vel = self.grab_vel;
                     self.idle = 0.0;
                     self.resting = false;
+                    self.run_left = 0.0;
+                    self.alarm = None;
                     return;
                 }
                 if self.in_mouth || self.pinned > 0.0 {
@@ -192,12 +319,26 @@ impl Toy {
                     return;
                 }
                 let r = self.radius_cm() * scale;
-                let fr = if self.kind == ToyKind::Ball { 0.55 } else { 6.0 };
-                let support = w.platforms.iter().find(|p| self.pos.x >= p.x0 && self.pos.x <= p.x1 && (self.pos.y + r - p.y).abs() < 1.5).map(|p| p.y);
-                if let (Some(y), true) = (support, self.vel.y.abs() < 25.0 * scale) {
+                let fr = match self.kind {
+                    ToyKind::Ball => 0.55,
+                    ToyKind::Cardbox => 9.0,
+                    _ => 6.0,
+                };
+                let support = w.platforms.iter().find(|p| self.pos.x >= p.x0 && self.pos.x <= p.x1 && (self.pos.y + r - p.y).abs() < 1.5).map(|p| (p.y, p.x0, p.x1));
+                if let (Some((y, x0, x1)), true) = (support, self.vel.y.abs() < 25.0 * scale) {
                     // Lying or rolling on a surface.
                     self.vel.y = 0.0;
-                    self.vel.x *= (-fr * dt).exp();
+                    if self.kind == ToyKind::Mouse {
+                        let slid = self.vel.x.abs() > 30.0 * scale && self.run_left <= 0.0;
+                        if slid {
+                            // Sliding after a push or a throw.
+                            self.vel.x *= (-fr * dt).exp();
+                        } else {
+                            self.mouse_think(dt, x0, x1, scale);
+                        }
+                    } else {
+                        self.vel.x *= (-fr * dt).exp();
+                    }
                     self.pos.x += self.vel.x * dt;
                     self.pos.y = y - r;
                     self.resting = self.vel.x.abs() < 4.0 * scale;
@@ -217,7 +358,11 @@ impl Toy {
                     }
                     if let Some(y) = on {
                         self.pos = v2(next.x, y - r);
-                        let bounce = if self.kind == ToyKind::Ball { 0.55 } else { 0.2 };
+                        let bounce = match self.kind {
+                            ToyKind::Ball => 0.55,
+                            ToyKind::Cardbox => 0.0,
+                            _ => 0.2,
+                        };
                         self.vel.y = if self.vel.y > 60.0 * scale { -self.vel.y * bounce } else { 0.0 };
                         self.vel.x *= 0.85;
                     } else {
@@ -245,8 +390,13 @@ impl Toy {
                     self.pos = v2(x, y - r);
                     self.vel = v2(0.0, 0.0);
                 }
-                self.spin = self.vel.x / r.max(1.0);
-                self.angle += self.spin * dt;
+                if matches!(self.kind, ToyKind::Ball | ToyKind::Treat) {
+                    self.spin = self.vel.x / r.max(1.0);
+                    self.angle += self.spin * dt;
+                }
+                if self.vel.x.abs() > 5.0 && self.kind == ToyKind::Mouse {
+                    self.face = self.vel.x.signum();
+                }
                 if self.vel.len() > 10.0 {
                     self.idle = 0.0;
                 }
@@ -265,6 +415,23 @@ impl Toy {
                 self.vel += impulse;
                 self.pinned = 0.0;
                 self.in_mouth = false;
+                self.resting = false;
+            }
+            ToyKind::Mouse => {
+                if self.stun > 0.0 {
+                    // Limp: only slides a little.
+                    self.vel.x += impulse.x * 0.3;
+                } else {
+                    // Startled: it bolts the way it was pushed.
+                    self.dart_dir = if impulse.x >= 0.0 { 1.0 } else { -1.0 };
+                    self.alarm = Some(0.0);
+                    self.rest_for = 0.0;
+                    self.vel.y += impulse.y.min(0.0) * 0.5;
+                }
+            }
+            ToyKind::Cardbox => {
+                // Heavy: a push only shoves it along.
+                self.vel.x += impulse.x * 0.3;
                 self.resting = false;
             }
             ToyKind::Laser => {}
@@ -327,6 +494,92 @@ impl Toy {
                     let s = 0.75 + 0.35 * strand;
                     let col = [base[0] * s * light, (base[1] * s + strand * 0.05) * light, base[2] * s * light];
                     [col[0] * a, col[1] * a, col[2] * a, a]
+                })
+            }
+            ToyKind::Mouse => {
+                // A little bigger than life, so it reads next to the cat.
+                let scale = scale * 1.4;
+                let c = self.pos;
+                let face = if self.face >= 0.0 { 1.0 } else { -1.0 };
+                let stunned = self.stun > 0.0;
+                let lift = if self.run_left > 0.0 { (self.run_t * TAU * 6.0).sin().abs() * 0.7 } else { 0.0 };
+                let wag = if stunned { 0.0 } else { (self.age * if self.run_left > 0.0 { 16.0 } else { 3.0 }).sin() * if self.run_left > 0.0 { 0.5 } else { 0.25 } };
+                // Sniffing: the nose and ear twitch now and then.
+                let twitch = if !stunned && self.run_left <= 0.0 { ((self.age * 5.0).sin() * (self.age * 1.7).sin()).max(0.0) * 0.25 } else { 0.0 };
+                let tilt = if stunned { 0.55 } else { 0.0 };
+                let tail_y = if stunned { 1.5 } else { 0.0 };
+                let tail = [(-2.8, 0.7 + tail_y * 0.3), (-4.3, 1.0 + wag + tail_y * 0.6), (-5.7, 0.3 - wag * 0.8 + tail_y), (-7.2, -0.5 + wag + tail_y)];
+                let r = 8.0 * scale;
+                paint(img, c - v2(r, 4.5 * scale), (2.0 * r) as usize + 2, (8.5 * scale) as usize + 2, move |p| {
+                    let q = (p - c) * (1.0 / scale);
+                    let q = v2(q.x * face, q.y + lift).rot(-tilt);
+                    let mut acc = [0.0f32; 4];
+                    let aa = |d: f32| clamp01(d * scale * 0.9 + 0.5);
+                    // Tail.
+                    let mut dt_ = f32::MAX;
+                    for i in 0..3 {
+                        dt_ = dt_.min(seg_dist(q, v2(tail[i].0, tail[i].1), v2(tail[i + 1].0, tail[i + 1].1)));
+                    }
+                    layer(&mut acc, [0.86, 0.58, 0.6], aa(0.3 - dt_));
+                    // Body: an egg, slimmer towards the snout.
+                    let t = (q.x + 3.1) / 6.5;
+                    if (0.0..=1.0).contains(&t) {
+                        let half = 1.8 * (1.0 - (2.0 * t - 1.0).powi(2)).max(0.0).sqrt() * (1.05 - 0.4 * t);
+                        let a = aa(half - q.y.abs() * 1.0);
+                        let shade = 0.82 + 0.22 * (-q.y / 1.8).clamp(-1.0, 1.0);
+                        let belly = smoothstep(0.5, 1.2, q.y) * 0.18;
+                        layer(&mut acc, [(0.58 + belly) * shade, (0.58 + belly) * shade, (0.63 + belly) * shade], a);
+                    }
+                    // Ear, with a pink middle.
+                    let ear = (q - v2(0.5, -1.55 - twitch)).len();
+                    layer(&mut acc, [0.5, 0.5, 0.55], aa(1.05 - ear));
+                    layer(&mut acc, [0.93, 0.66, 0.7], aa(0.62 - ear));
+                    // Eye and nose.
+                    if stunned {
+                        let e = q - v2(1.7, -0.45);
+                        layer(&mut acc, [0.08, 0.06, 0.06], aa(0.12 - e.y.abs()) * clamp01((0.45 - e.x.abs()) * 4.0));
+                    } else {
+                        layer(&mut acc, [0.06, 0.05, 0.05], aa(0.36 - (q - v2(1.7, -0.45)).len()));
+                    }
+                    layer(&mut acc, [0.93, 0.5, 0.58], aa(0.4 - (q - v2(3.3 + twitch * 0.3, 0.1)).len()));
+                    acc
+                })
+            }
+            ToyKind::Cardbox => {
+                let c = self.pos;
+                let occupied = self.occupied;
+                let (w, h) = (BOX_HALF_W, BOX_HALF_H);
+                paint(img, c - v2((w + 1.0) * scale, (h + 2.5) * scale), ((2.0 * w + 2.0) * scale) as usize + 2, ((2.0 * h + 3.0) * scale) as usize + 2, move |p| {
+                    let q = (p - c) * (1.0 / scale);
+                    let mut acc = [0.0f32; 4];
+                    let aa = |d: f32| clamp01(d * scale * 0.9 + 0.5);
+                    // The dark inside, seen over the front edge (only while it is empty).
+                    if !occupied {
+                        let inset = 0.9 + (-h - q.y).max(0.0) * 0.25;
+                        layer(&mut acc, [0.36, 0.25, 0.15], aa((w - inset - q.x.abs()).min(q.y + h + 1.8).min(-h + 0.3 - q.y)));
+                    }
+                    // The front: corrugated cardboard with a darker rim, a tape strip and a hand hole.
+                    let edge = (w - q.x.abs()).min(h - q.y.abs());
+                    let mut col = [0.74, 0.53, 0.31];
+                    let ridge = 0.93 + 0.07 * (q.y * 8.0).sin();
+                    col = [col[0] * ridge, col[1] * ridge, col[2] * ridge];
+                    if edge < 0.45 {
+                        col = [col[0] * 0.78, col[1] * 0.78, col[2] * 0.78];
+                    }
+                    if q.y < -h + 1.2 {
+                        col = [col[0] * 1.08, col[1] * 1.08, col[2] * 1.08];
+                    }
+                    if q.x.abs() < 1.7 && q.y < h * 0.3 {
+                        col = [0.86, 0.76, 0.52];
+                    }
+                    let hole = v2((q.x + 6.5) / 2.0, (q.y - 0.8) / 0.95).len();
+                    if hole < 1.0 {
+                        col = [0.3, 0.2, 0.12];
+                    }
+                    // Shade towards the floor.
+                    let shade = 1.0 - 0.18 * smoothstep(-h, h, q.y);
+                    layer(&mut acc, [col[0] * shade, col[1] * shade, col[2] * shade], aa(edge));
+                    acc
                 })
             }
             ToyKind::Treat => {
@@ -410,6 +663,15 @@ impl Toy {
     }
 }
 
+/// Lay a colour with coverage `a` over the premultiplied pixel `acc`.
+fn layer(acc: &mut [f32; 4], col: [f32; 3], a: f32) {
+    let a = a.clamp(0.0, 1.0);
+    for i in 0..3 {
+        acc[i] = col[i] * a + acc[i] * (1.0 - a);
+    }
+    acc[3] = a + acc[3] * (1.0 - a);
+}
+
 fn seg_dist(p: V2, a: V2, b: V2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.len2().max(1e-6)).clamp(0.0, 1.0);
@@ -482,5 +744,151 @@ mod tests {
         let mut img = Image::default();
         f.render(&mut img, 2.4);
         assert!(img.px.chunks_exact(4).any(|p| p[3] > 200));
+    }
+
+    fn on_floor_y(r_cm: f32, scale: f32) -> f32 {
+        1040.0 - r_cm * scale
+    }
+
+    #[test]
+    fn the_mouse_sits_still_then_darts_away_in_short_runs_and_stays_on_the_surface() {
+        let w = world();
+        let s = 2.4;
+        let mut m = Toy::new(3, ToyKind::Mouse, v2(900.0, on_floor_y(2.5, s)));
+        let dt = 1.0 / 60.0;
+        // Nobody near: it sits.
+        for _ in 0..180 {
+            m.update(dt, &w, v2(0.0, 0.0), s);
+        }
+        assert!((m.pos.x - 900.0).abs() < 0.5, "{:?}", m.pos);
+        // The cat comes from the left.
+        let cat = v2(900.0 - 20.0 * s, 1040.0);
+        m.cat = Some(cat);
+        let (mut runs, mut pauses, mut was_running) = (0, 0, false);
+        let mut longest = 0.0f32;
+        let mut start = m.pos.x;
+        for _ in 0..60 * 6 {
+            m.update(dt, &w, v2(0.0, 0.0), s);
+            let running = m.running();
+            if running && !was_running {
+                runs += 1;
+                start = m.pos.x;
+            }
+            if !running && was_running {
+                pauses += 1;
+                longest = longest.max((m.pos.x - start).abs() / s);
+            }
+            was_running = running;
+            assert!((m.pos.y - on_floor_y(2.5, s)).abs() < 1.0, "stays on the floor: {:?}", m.pos);
+            assert!(m.pos.x > 0.0 && m.pos.x < 1920.0);
+            // Keep the cat close behind it, as in a chase.
+            m.cat = Some(v2(m.pos.x - 20.0 * s * m.face, 1040.0));
+        }
+        assert!(m.pos.x > 900.0 + 40.0 * s, "it ran away from the cat: {:?}", m.pos);
+        assert!(runs >= 3 && pauses >= 3, "runs {runs} pauses {pauses}");
+        assert!(longest < 70.0, "runs are short: {longest} cm");
+    }
+
+    #[test]
+    fn the_mouse_never_runs_off_the_end_of_a_window_top() {
+        let desk = Desk {
+            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
+            windows: vec![Window { id: 1, rect: Rect::new(600.0, 600.0, 900.0, 1040.0), foreground: true, caption: 31.0, still: 100.0 }],
+        };
+        let w = World::build(&desk, 32.0);
+        let s = 2.4;
+        let top = w.platforms.iter().find(|p| p.surface == Surface::Window(1)).expect("window top").clone();
+        let mut m = Toy::new(4, ToyKind::Mouse, v2(top.x0 + 40.0, top.y - 2.5 * s));
+        let dt = 1.0 / 60.0;
+        for i in 0..60 * 40 {
+            // The cat paces around so that it keeps being frightened.
+            m.cat = Some(v2(m.pos.x + if (i / 200) % 2 == 0 { 15.0 } else { -15.0 } * s, top.y));
+            m.update(dt, &w, v2(0.0, 0.0), s);
+            assert!(m.pos.x >= top.x0 && m.pos.x <= top.x1, "{:?} on {}..{}", m.pos, top.x0, top.x1);
+            assert!((m.pos.y - (top.y - 2.5 * s)).abs() < 1.0, "{:?}", m.pos);
+        }
+    }
+
+    #[test]
+    fn a_nudged_mouse_bolts_and_a_caught_one_lies_still() {
+        let w = world();
+        let s = 2.4;
+        let mut m = Toy::new(5, ToyKind::Mouse, v2(900.0, on_floor_y(2.5, s)));
+        for _ in 0..120 {
+            m.update(1.0 / 60.0, &w, v2(0.0, 0.0), s);
+        }
+        m.hit(v2(100.0, 0.0));
+        for _ in 0..12 {
+            m.update(1.0 / 60.0, &w, v2(0.0, 0.0), s);
+        }
+        assert!(m.running() && m.pos.x > 905.0, "{:?}", m.pos);
+        // Caught: it lies still for the whole time, even with the cat right on top of it.
+        m.stun = 3.0;
+        m.cat = Some(m.pos);
+        let at = m.pos.x;
+        for _ in 0..60 * 2 {
+            m.update(1.0 / 60.0, &w, v2(0.0, 0.0), s);
+        }
+        assert!(!m.running() && (m.pos.x - at).abs() < 3.0);
+        let mut bolted = false;
+        for _ in 0..60 * 3 {
+            m.update(1.0 / 60.0, &w, v2(0.0, 0.0), s);
+            bolted |= m.running();
+        }
+        assert!(m.stun <= 0.0 && bolted, "it bolts when it is free again");
+    }
+
+    #[test]
+    fn the_box_falls_to_the_floor_rests_and_is_only_shoved_by_a_hit() {
+        let w = world();
+        let s = 2.4;
+        let mut b = Toy::new(6, ToyKind::Cardbox, v2(700.0, 800.0));
+        for _ in 0..60 * 5 {
+            b.update(1.0 / 60.0, &w, v2(0.0, 0.0), s);
+        }
+        assert!(b.resting);
+        assert!((b.pos.y - (1040.0 - BOX_HALF_H * s)).abs() < 0.5, "{:?}", b.pos);
+        assert!((b.pos.x - 700.0).abs() < 0.5);
+        b.hit(v2(400.0, -100.0));
+        for _ in 0..60 * 3 {
+            b.update(1.0 / 60.0, &w, v2(0.0, 0.0), s);
+        }
+        let moved = b.pos.x - 700.0;
+        assert!(b.resting && moved > 3.0 && moved < 60.0 * s, "a small shove: {moved}");
+        assert!((b.pos.y - (1040.0 - BOX_HALF_H * s)).abs() < 0.5);
+    }
+
+    #[test]
+    fn mouse_and_box_draw_and_the_box_shows_the_inside_only_when_empty() {
+        let s = 2.4;
+        let mut img = Image::default();
+        let mut m = Toy::new(7, ToyKind::Mouse, v2(300.0, 500.0));
+        let mut b = Toy::new(8, ToyKind::Cardbox, v2(500.0, 500.0));
+        let opaque = |img: &Image| img.px.chunks_exact(4).filter(|p| p[3] > 200).count();
+        m.render(&mut img, s);
+        let sitting = opaque(&img);
+        assert!(sitting > 100, "{sitting}");
+        m.stun = 2.0;
+        m.render(&mut img, s);
+        assert!(opaque(&img) > 100);
+        b.render(&mut img, s);
+        let empty = opaque(&img);
+        b.occupied = true;
+        b.render(&mut img, s);
+        assert!(opaque(&img) < empty && opaque(&img) > (24.0 * s * 18.0 * s * 0.8) as usize, "{} {}", opaque(&img), empty);
+        if let Ok(dir) = std::env::var("WM_TOY_PNG") {
+            // Look at the pictures: cargo test with WM_TOY_PNG=<folder>.
+            let mut put = |name: &str, t: &Toy| {
+                t.render(&mut img, 6.0);
+                std::fs::write(format!("{dir}/{name}.png"), crate::png::encode_bgra_premul(img.w, img.h, &img.px)).unwrap();
+            };
+            let mut run = Toy::new(9, ToyKind::Mouse, v2(300.0, 500.0));
+            run.run_left = 0.3;
+            put("mouse-sit", &Toy::new(9, ToyKind::Mouse, v2(300.0, 500.0)));
+            put("mouse-run", &run);
+            put("mouse-caught", &m);
+            b.occupied = false;
+            put("box-empty", &b);
+        }
     }
 }

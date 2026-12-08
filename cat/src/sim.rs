@@ -10,7 +10,7 @@ use crate::math::*;
 use crate::model::{self, camera_dir, project, unproject, view_rot, Placement};
 use crate::mood::{Mood, Needs, Personality, Sensitivity, Stage};
 use crate::nav::Graph;
-use crate::play::{Eat, Held, Petted, Play};
+use crate::play::{Eat, Held, InBox, Petted, Play};
 use crate::raster::{Image, Raster};
 use crate::rig::{Anatomy, Pose, Skeleton};
 use crate::rng::Rng;
@@ -378,8 +378,19 @@ impl Cat {
         self.end_play();
         self.hidden = false;
         let s = self.body.scale.x;
+        if kind == ToyKind::Cardbox {
+            // One box at a time; it stays where it is put, and she goes to it.
+            for t in self.toys.iter_mut().filter(|t| t.kind == ToyKind::Cardbox) {
+                t.alive = false;
+            }
+            let at = if (input.cursor - self.body.pos).len() < 500.0 * s / 2.4 { input.cursor } else { self.body.pos + v2(self.body.dir * 70.0 * s, -80.0 * s) };
+            let id = self.spawn(kind, at);
+            self.inviting = false;
+            self.set_act(Box::new(InBox::new(id)), input.now);
+            return Reply::Ok;
+        }
         let at = match kind {
-            ToyKind::Ball => {
+            ToyKind::Ball | ToyKind::Mouse => {
                 // Drops near her (from the pointer if it is close).
                 if (input.cursor - self.body.pos).len() < 500.0 * s / 2.4 {
                     input.cursor
@@ -503,7 +514,7 @@ impl Cat {
             self.set_act(a, input.now);
         }
         let kind_now = self.brain.act.kind();
-        if self.stroke > 0.35 && !matches!(kind_now, Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::Startle) && self.body.on_ground() {
+        if self.stroke > 0.35 && !matches!(kind_now, Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle) && self.body.on_ground() {
             if self.inviting {
                 self.mood.invite_accepted();
                 self.inviting = false;
@@ -557,6 +568,10 @@ impl Cat {
         let mut out = Out::default();
         let mut last_call = self.last_call;
         let ov;
+        // She says each frame whether she sits in the box.
+        for t in self.toys.iter_mut() {
+            t.occupied = false;
+        }
         {
             let mut c = Ctx {
                 dt,
@@ -616,14 +631,23 @@ impl Cat {
 
         // ---- toys ------------------------------------------------------------------------------
         let mouth = self.mouth();
+        let cat_at = self.body.pos;
         for t in self.toys.iter_mut() {
             if t.in_mouth {
                 t.pos = mouth;
             }
+            t.cat = if self.fade > 0.5 && !self.hidden { Some(cat_at) } else { None };
             t.update(dt, &self.world, input.cursor, s);
         }
         // Treats and balls nobody plays with fade away eventually.
-        self.toys.retain(|t| t.alive && !(t.kind == ToyKind::Ball && t.idle > 120.0 && !t.grabbed));
+        self.toys.retain(|t| {
+            let forgotten = match t.kind {
+                ToyKind::Ball | ToyKind::Mouse => t.idle > 120.0,
+                ToyKind::Cardbox => t.idle > 900.0 && !t.occupied,
+                _ => false,
+            };
+            t.alive && !(forgotten && !t.grabbed)
+        });
         if let Some(id) = self.play_toy {
             if !self.toys.iter().any(|t| t.id == id) {
                 self.play_toy = None;
@@ -763,6 +787,21 @@ impl Cat {
 
     /// Draw her. Returns the image and its top-left screen position, or `None` when hidden.
     pub fn render(&mut self) -> Option<(&Image, (i32, i32))> {
+        self.render_cat()?;
+        // Sitting in the box: everything below its rim is hidden behind the box.
+        let s = self.body.scale.x;
+        if let Some(rim) = self.toys.iter().find(|t| t.kind == ToyKind::Cardbox && t.occupied).map(|t| t.pos.y - (crate::toys::BOX_HALF_H - 0.5) * s) {
+            let first = (rim.round() as i32 - self.img_at.1).clamp(0, self.img.h as i32) as usize;
+            let w4 = self.img.w * 4;
+            let start = (first * w4).min(self.img.px.len());
+            for px in self.img.px[start..].iter_mut() {
+                *px = 0;
+            }
+        }
+        Some((&self.img, self.img_at))
+    }
+
+    fn render_cat(&mut self) -> Option<()> {
         if self.fade <= 0.0 {
             return None;
         }
@@ -774,7 +813,7 @@ impl Cat {
                 self.img.w = w;
                 self.img.h = h;
                 self.img_at = (self.body.pos.x.round() as i32 - foot.0, self.body.pos.y.round() as i32 - foot.1);
-                return Some((&self.img, self.img_at));
+                return Some(());
             }
         }
         let coat = &COATS[self.settings.coat % COATS.len()];
@@ -788,7 +827,7 @@ impl Cat {
         }
         self.raster.render(&scene, &mut self.img, w, h);
         self.img_at = (lo.x as i32, lo.y as i32);
-        Some((&self.img, self.img_at))
+        Some(())
     }
 
     /// Overall opacity (fading in and out), 0..1.
@@ -897,7 +936,7 @@ impl Cat {
 
     /// Snapshot for the host's shared social group; stable IDs belong to the host.
     pub fn social_view(&self, id: u64) -> crate::social::AnimalView {
-        let busy = matches!(self.activity(), Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::Startle | Kind::Recover);
+        let busy = matches!(self.activity(), Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle | Kind::Recover);
         crate::social::AnimalView {
             id, pos: self.body.pos, surface: self.body.surface, scale: self.body.scale.x,
             ready: !self.hidden && !self.paused && !self.dragging && self.body.on_ground() && !busy,
@@ -1081,6 +1120,85 @@ mod tests {
         assert_eq!(cat.event(Event::Treat, &input), Reply::NoTreats);
         assert_eq!(cat.activity(), Kind::Eat);
         assert!(!cat.playing());
+    }
+
+    #[test]
+    fn she_hops_into_the_box_sits_in_it_and_hops_out_again() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        let mut input = Input { now: 1_700_000_000.0, hour: 15.0, day: 3, cursor: v2(1300.0, 1000.0), keys: 1000.0, idle: 3.0, ..Default::default() };
+        assert_eq!(cat.event(Event::Play(ToyKind::Cardbox), &input), Reply::Ok);
+        assert_eq!(cat.activity(), Kind::InBox);
+        assert!(!cat.playing(), "the box is not a play session");
+        let dt = 1.0 / 30.0;
+        let (mut sat, mut sat_for, mut hopped_out) = (false, 0.0, false);
+        for _ in 0..(30 * 90) {
+            input.now += dt as f64;
+            cat.update(dt, &input);
+            let _ = cat.render();
+            let b = cat.toys.iter().find(|t| t.kind == ToyKind::Cardbox).expect("the box stays");
+            if b.occupied {
+                sat = true;
+                sat_for += dt;
+                assert!((cat.pos().x - b.pos.x).abs() < 8.0 * cat.pl.scale, "she is in it: {:?} {:?}", cat.pos(), b.pos);
+            } else if sat && cat.activity() != Kind::InBox {
+                hopped_out = true;
+            }
+            assert!(cat.pos().x.is_finite() && cat.pos().y.is_finite());
+        }
+        assert!(sat && sat_for > 10.0, "she sat in it for {sat_for} s");
+        assert!(hopped_out);
+        // Only one box at a time.
+        cat.event(Event::Play(ToyKind::Cardbox), &input);
+        cat.update(dt, &input);
+        assert_eq!(cat.toys.iter().filter(|t| t.kind == ToyKind::Cardbox).count(), 1);
+    }
+
+    #[test]
+    fn the_cat_hides_what_is_below_the_box_rim_while_she_sits_in_it() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        let mut input = Input { now: 1_700_000_000.0, hour: 15.0, day: 3, cursor: v2(1300.0, 1000.0), keys: 1000.0, idle: 3.0, ..Default::default() };
+        cat.event(Event::Play(ToyKind::Cardbox), &input);
+        let dt = 1.0 / 30.0;
+        for _ in 0..(30 * 40) {
+            input.now += dt as f64;
+            cat.update(dt, &input);
+            let rim = cat.toys.iter().find(|t| t.occupied).map(|t| t.pos.y - (crate::toys::BOX_HALF_H - 0.5) * cat.pl.scale);
+            if let (Some(rim), Some((img, at))) = (rim, cat.render()) {
+                let first = (rim.round() as i32 - at.1).clamp(0, img.h as i32) as usize;
+                assert!(img.px[first * img.w * 4..].iter().all(|&b| b == 0), "nothing of her below the rim");
+                assert!(img.px[..first * img.w * 4].chunks_exact(4).any(|p| p[3] > 0), "head and ears show above it");
+                return;
+            }
+        }
+        panic!("she never sat in the box");
+    }
+
+    #[test]
+    fn she_stalks_and_catches_the_mouse_which_freezes_and_stays_on_surfaces() {
+        let d = desk();
+        let mut cat = Cat::new(Settings::default(), &d, None, 1_700_000_000.0);
+        let mut input = Input { now: 1_700_000_000.0, hour: 15.0, day: 3, cursor: v2(1300.0, 1000.0), keys: 1000.0, idle: 3.0, ..Default::default() };
+        assert_eq!(cat.event(Event::Play(ToyKind::Mouse), &input), Reply::Ok);
+        assert!(cat.playing());
+        let dt = 1.0 / 30.0;
+        let (mut caught, mut ran) = (false, false);
+        for _ in 0..(30 * 120) {
+            input.now += dt as f64;
+            cat.update(dt, &input);
+            let _ = cat.render();
+            if let Some(m) = cat.toys.iter().find(|t| t.kind == ToyKind::Mouse) {
+                caught |= m.stun > 0.0;
+                ran |= m.running();
+                assert!(m.pos.x.is_finite() && m.pos.y.is_finite());
+                if m.resting || m.running() {
+                    assert!(cat.world.platforms.iter().any(|p| m.pos.x >= p.x0 && m.pos.x <= p.x1 && (m.pos.y + m.radius_cm() * cat.pl.scale - p.y).abs() < 2.0), "on a surface: {:?}", m.pos);
+                }
+            }
+        }
+        assert!(ran, "the mouse darted away");
+        assert!(caught, "she caught the mouse");
     }
 
     /// Run her for `secs` seconds under fixed conditions; the set of activities she showed.
