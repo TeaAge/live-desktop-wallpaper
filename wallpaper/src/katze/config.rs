@@ -17,7 +17,7 @@ pub struct Config {
     pub coat: usize,
     /// Her individual seed (personality, markings); made up on the first start.
     pub seed: u64,
-    /// aus / gelassen / normal / diva.
+    /// Sensitivity level, stored as "aus" (off), "gelassen" (relaxed), "normal" or "diva".
     pub sensitivity: String,
     pub sounds: bool,
     pub play_sounds: bool,

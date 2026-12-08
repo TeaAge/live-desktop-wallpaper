@@ -1,6 +1,6 @@
-//! Windmühle: eine kleine, sparsame Wallpaper-Engine für Windows. Zeichnet hinter die
-//! Desktop-Symbole: die Windmühle (aus `windmill-core`) und andere Simulationen, Shader,
-//! Videos, Bilder und GIFs, auf jedem Monitor, auf Wunsch mit Ton.
+//! Windmill: a small, lightweight wallpaper engine for Windows. Draws behind the
+//! desktop icons: the windmill (from `windmill-core`) and other simulations, shaders,
+//! videos, pictures and GIFs, on every monitor, with sound on request.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
