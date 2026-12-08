@@ -10,6 +10,7 @@
 mod app;
 mod cli;
 mod control;
+mod dbus;
 mod gl;
 mod hotkeys;
 mod install;
@@ -89,6 +90,12 @@ pub fn run() {
             Ok(())
         }
         Action::Cat => cat_main(),
+        Action::Send(word) => {
+            if !control::send(&control::runtime_dir(), &word) {
+                eprintln!("windmill: {}", tr("Es läuft kein Hintergrundbild.", "No wallpaper is running."));
+            }
+            Ok(())
+        }
         Action::Settings => settings_window::run(),
         Action::Uninstall => install::uninstall(),
         Action::Autostart { cat, on } => install::set_autostart(cat, on).map(|p| println!("{}: {}", if on { "autostart on" } else { "autostart off" }, p.display())),
@@ -192,6 +199,8 @@ fn cat_settings(c: &Config) -> Settings {
 }
 
 fn cat_main() -> Result<(), String> {
+    // One cat per session; the tray finds her by this.
+    let Some(_one) = control::claim_cat(&control::runtime_dir())? else { return Ok(()) };
     let dir = settings::dir();
     let _ = std::fs::create_dir_all(&dir);
     let cfg_path = Config::path(&dir);

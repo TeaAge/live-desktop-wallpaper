@@ -39,7 +39,7 @@ mod com;
 mod desktop;
 #[cfg(windows)]
 mod dxva;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod icon;
 #[cfg(windows)]
 mod house_link;

@@ -22,18 +22,13 @@ pub enum Command {
     TogglePause,
     ToggleSound,
     /// Show `value` (a library value) on screen `screen`, or everywhere (None).
-    #[allow(dead_code)] // tray menu
     SetWallpaper { screen: Option<usize>, value: String },
     /// Change settings (any tray menu item): the engine applies and saves them.
-    #[allow(dead_code)] // tray menu
     Edit(Box<dyn FnOnce(&mut Settings) + Send>),
     /// New random points for the windmill.
-    #[allow(dead_code)] // tray menu
     NewPoints,
-    #[allow(dead_code)] // tray menu
     ResetProgress,
     /// Ask the pause rules again now.
-    #[allow(dead_code)] // pause rules
     Recheck,
 }
 
@@ -107,6 +102,45 @@ fn lock(dir: &Path) -> Result<Option<File>, String> {
 /// Become the running wallpaper, or None when there is one already.
 pub fn claim(dir: &Path) -> Result<Option<Instance>, String> {
     Ok(lock(dir)?.map(|file| Instance { _lock: file, socket: dir.join(SOCKET) }))
+}
+
+// ---- the cat --------------------------------------------------------------------------------
+
+const CAT_LOCK: &str = "windmill-katze.lock";
+
+extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Become the cat of this session, or None when there is one already. Keep the file open.
+pub fn claim_cat(dir: &Path) -> Result<Option<File>, String> {
+    let path = dir.join(CAT_LOCK);
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => {
+            file.set_len(0).and_then(|()| write!(file, "{}", std::process::id())).map_err(failed)?;
+            Ok(Some(file))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
+    }
+}
+
+/// The process of the running cat. Reads only, so it cannot get in a starting cat's way.
+pub fn cat_pid(dir: &Path) -> Option<u32> {
+    let pid: u32 = std::fs::read_to_string(dir.join(CAT_LOCK)).ok()?.trim().parse().ok()?;
+    let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    line.split(|&b| b == 0).any(|a| a == b"--katze").then_some(pid)
+}
+
+/// Ask a process to end (SIGTERM: the cat saves her memory first).
+pub fn end_process(pid: u32) {
+    if let Ok(pid @ 2..) = i32::try_from(pid) {
+        // SAFETY: a plain system call.
+        unsafe { kill(pid, 15) };
+    }
 }
 
 /// The words of the control socket.
