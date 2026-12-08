@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::config::{self, Config, COMPANION_SLOTS, SIZE_CHOICES};
@@ -44,6 +44,8 @@ const MEMORY_FILE: &str = "katze-gedaechtnis.txt";
 const WM_TRAY: u32 = WM_APP + 1;
 /// From a second start (or the wallpaper's menu): come here.
 const WM_CALL: u32 = WM_APP + 2;
+/// The wallpaper's tray menu asks for hers (she has no icon of her own inside it).
+const WM_MENU: u32 = WM_APP + 4;
 /// From the AI worker: a result is waiting.
 pub const WM_KI: u32 = WM_APP + 3;
 const HOTKEY_HIDE: i32 = 1;
@@ -156,6 +158,10 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_CALL => {
             push(Ev::Call);
+            0
+        }
+        WM_MENU => {
+            push(Ev::CatMenu);
             0
         }
         WM_KI => {
@@ -272,13 +278,76 @@ unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, ob
 
 // ---- starting, stopping, autostart -------------------------------------------------------------
 
+/// A game with the screen to itself, or a presentation: not the moment to restart anything.
+pub fn game_in_front() -> bool {
+    let mut state = 0;
+    unsafe { SHQueryUserNotificationState(&mut state) == 0 && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) }
+}
+
+/// Whether she is wanted on the desktop (`katze.ini`, on unless switched off).
+pub fn wanted() -> bool {
+    Config::load(&Config::path(&settings::dir())).enabled
+}
+
+/// Remember that she is wanted, or not. Switching her off also removes her own autostart
+/// entry, which would bring her back at the next sign-in.
+pub fn set_wanted(on: bool) {
+    let path = Config::path(&settings::dir());
+    let mut c = Config::load(&path);
+    if c.enabled != on {
+        c.enabled = on;
+        let _ = c.save(&path);
+    }
+    if !on {
+        set_autostart(false);
+    }
+}
+
+/// Call her over.
+pub fn call() {
+    let h = running();
+    if h != 0 {
+        unsafe { PostMessageW(h, WM_CALL, 0, 0) };
+    }
+}
+
+/// Open her menu (at the mouse pointer).
+pub fn open_menu() {
+    let h = running();
+    if h != 0 {
+        unsafe { PostMessageW(h, WM_MENU, 0, 0) };
+    }
+}
+
+/// Whether the running cat is a thread of this process.
+pub fn is_embedded_here() -> bool {
+    let h = running();
+    let mut pid = 0;
+    if h != 0 {
+        unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    }
+    h != 0 && pid == unsafe { GetCurrentProcessId() }
+}
+
+/// Something she wants said while she has no tray icon: the wallpaper shows it.
+static NOTE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub fn take_note() -> Option<(String, String)> {
+    NOTE.lock().ok().and_then(|mut n| n.take())
+}
+
 /// The running cat's control window, or 0.
 pub fn running() -> HWND {
     unsafe { FindWindowW(wide(CTRL_CLASS).as_ptr(), std::ptr::null()) }
 }
 
-/// Start the cat from `exe` (or call her, if she is there already).
+/// Start the cat (or call her, if she is there already). A running wallpaper takes her in;
+/// without one she runs on her own, started from `exe`.
 pub fn start(exe: &Path) -> Result<(), String> {
+    set_wanted(true);
+    if crate::install::cat_to_wallpaper() {
+        return Ok(());
+    }
     std::process::Command::new(exe).arg(ARG).spawn().map(|_| ()).map_err(|e| format!("{}: {e}", exe.display()))
 }
 
@@ -701,13 +770,20 @@ struct App {
     house_try_at: u32,
     last_house_clicks: u32,
     pending_house_actions: Vec<HouseAction>,
+    /// A thread of the wallpaper: no tray icon, the wallpaper's menu opens hers.
+    embedded: bool,
 }
 
 pub fn run() {
     crate::i18n::set_language(crate::settings::Settings::load(&settings::path()).language);
     let args: Vec<String> = std::env::args().skip(2).collect();
     if args.iter().any(|a| a == "--beenden" || a == "--quit") {
+        set_wanted(false);
         stop();
+        return;
+    }
+    set_wanted(true);
+    if crate::install::cat_to_wallpaper() {
         return;
     }
     unsafe {
@@ -726,13 +802,42 @@ pub fn run() {
     if !per_monitor_dpi() {
         unsafe { SetProcessDPIAware() };
     }
+    live(false);
+}
+
+/// Her life as a thread of the wallpaper: the same windows and menu, no tray icon of her
+/// own. Returns when she is closed; false if she could not start.
+pub fn run_embedded() -> bool {
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null(), 0, wide(MUTEX).as_ptr());
+        if mutex != 0 && GetLastError() == ERROR_ALREADY_EXISTS {
+            // Another cat process is still on its way out: try again later.
+            CloseHandle(mutex);
+            return true;
+        }
+        CoInitializeEx(std::ptr::null_mut(), 0);
+        // Per thread, so the wallpaper's own windows keep their setting.
+        per_monitor_dpi();
+        let started = live(true);
+        if mutex != 0 {
+            CloseHandle(mutex);
+        }
+        started
+    }
+}
+
+fn live(embedded: bool) -> bool {
     init_log();
     log(&format!("Katze startet (Version {})", crate::install::VERSION));
-    match App::new() {
-        Ok(mut app) => app.run(),
+    match App::new(embedded) {
+        Ok(mut app) => {
+            app.run();
+            true
+        }
         Err(e) => {
             log(&format!("Start fehlgeschlagen: {e}"));
             crate::app::message_box(&format!("{}\n{e}", tr("Die Katze konnte nicht starten:", "The cat could not start:")), true);
+            false
         }
     }
 }
@@ -754,7 +859,8 @@ fn register_class(name: &str, proc_: WNDPROC, cursor: usize) -> Result<Vec<u16>,
             lpszClassName: class.as_ptr(),
             hIconSm: 0,
         };
-        if RegisterClassExW(&wc) == 0 {
+        // 1410: the class is there from an earlier life in this process.
+        if RegisterClassExW(&wc) == 0 && GetLastError() != 1410 {
             return Err(format!("RegisterClassExW {name}: {}", GetLastError()));
         }
     }
@@ -762,7 +868,7 @@ fn register_class(name: &str, proc_: WNDPROC, cursor: usize) -> Result<Vec<u16>,
 }
 
 impl App {
-    fn new() -> Result<App, String> {
+    fn new(embedded: bool) -> Result<App, String> {
         let dir = settings::dir();
         let cfg_path = Config::path(&dir);
         let mut cfg = Config::load(&cfg_path);
@@ -896,6 +1002,7 @@ impl App {
             house_try_at: house_link::tick(),
             last_house_clicks: 0,
             pending_house_actions: Vec::new(),
+            embedded,
         };
         crate::theme::refresh_saved();
         app.refresh_companions();
@@ -1789,6 +1896,9 @@ impl App {
     }
 
     fn add_tray(&mut self) {
+        if self.embedded {
+            return;
+        }
         self.tip = self.status();
         let d = self.tray_data();
         self.tray = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
@@ -1811,6 +1921,12 @@ impl App {
     }
 
     fn notify(&self, title: &str, text: &str) {
+        if self.embedded {
+            if let Ok(mut n) = NOTE.lock() {
+                *n = Some((title.to_string(), text.to_string()));
+            }
+            return;
+        }
         if !self.tray {
             return;
         }
@@ -1904,7 +2020,9 @@ impl App {
         set.item(ID_PRIMARY, tr("Nur auf dem Hauptmonitor", "Main monitor only"), c.primary_only, false);
         set.item(ID_CAPTURE, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), c.hide_from_capture, false);
         set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
-        set.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart(), false);
+        if !self.embedded {
+            set.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart(), false);
+        }
         set.separator();
         let design = Menu::new();
         let current = settings::Settings::load(&settings::path()).design;
@@ -1933,7 +2051,7 @@ impl App {
         root.submenu(tr("Weitere Katzen", "Other cats"), companion_menu);
         root.submenu(tr("KI (optional)", "AI (optional)"), self.ki_menu());
         root.separator();
-        root.item(ID_QUIT, tr("Beenden", "Quit"), false, false);
+        root.item(ID_QUIT, tr("Katze ausschalten", "Turn the cat off"), false, false);
 
         let cmd = unsafe {
             let mut pt = POINT::default();
@@ -2116,7 +2234,13 @@ impl App {
                     self.apply(c, true);
                 }
             }
-            ID_QUIT => self.quit = true,
+            ID_QUIT => {
+                let mut c = self.cfg.clone();
+                c.enabled = false;
+                self.apply(c, true);
+                set_autostart(false);
+                self.quit = true;
+            }
             x if (ID_KI..ID_KI + 100).contains(&x) => {
                 if let Some(new) = self.ki.command(x, &self.cfg) {
                     self.apply(new, true);

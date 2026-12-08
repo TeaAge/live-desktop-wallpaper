@@ -21,7 +21,7 @@ use crate::gpu::{write_bmp, Gpu, SwapChain, Texture, DXGI_ERROR_DEVICE_REMOVED, 
 use crate::house_link::{self, Link as HouseLink};
 use crate::house_protocol::{Intent as HouseIntent, Report as HouseReport, Request as HouseRequest, Resident as HouseResident, Room as HouseRoom};
 use crate::i18n::tr;
-use crate::install::{self, CTRL_CLASS, WM_RELOAD_SETTINGS};
+use crate::install::{self, CTRL_CLASS, WM_CAT_ON, WM_RELOAD_SETTINGS};
 use crate::library::{self, Kind};
 use crate::pacing::{fade_alpha, timed_min_interval};
 use crate::rotate::{self, folder_advance, folder_start_pos, playlist_start};
@@ -64,6 +64,7 @@ enum Event {
     PowerSource(bool),
     Resumed,
     UpdateFound,
+    CatOn,
     UpdateReady,
 }
 
@@ -99,6 +100,10 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_RELOAD_SETTINGS => {
             push(Event::ReloadSettings);
+            0
+        }
+        WM_CAT_ON => {
+            push(Event::CatOn);
             0
         }
         WM_UPDATE_FOUND => {
@@ -382,6 +387,7 @@ const ID_SOUND: u32 = 605;
 const ID_NEXT: u32 = 606;
 const ID_UPDATE: u32 = 607;
 const ID_CAT: u32 = 608;
+const ID_CAT_MENU: u32 = 609;
 const ID_FIT: u32 = 610;
 const ID_MONITORS: u32 = 620;
 const ID_DESIGN: u32 = 630;
@@ -482,6 +488,15 @@ struct App {
     downloading: bool,
     /// When a running wallpaper next asks itself whether to look for an update again.
     next_update_look: Instant,
+    /// The desktop cat lives on her own thread of this process.
+    cat_thread: Option<std::thread::JoinHandle<bool>>,
+    next_cat_check: Instant,
+    /// She could not start: not tried again until somebody asks for her.
+    cat_failed: bool,
+    /// A new version waits to be installed by itself (once no game is in front).
+    auto_install: bool,
+    /// The running download was not asked for: no message boxes about it.
+    downloading_quietly: bool,
     /// Screens that wanted to draw but whose swap chain was still busy.
     blocked: Vec<usize>,
     /// WINDMILL_STATS: presents and busy swap chains per screen.
@@ -673,6 +688,11 @@ impl App {
             download: std::sync::Arc::new(std::sync::Mutex::new(None)),
             downloading: false,
             next_update_look: now + Duration::from_secs(600),
+            cat_thread: None,
+            next_cat_check: now + Duration::from_secs(2),
+            cat_failed: false,
+            auto_install: false,
+            downloading_quietly: false,
             blocked: Vec::new(),
             counts: [0; 4],
             stats: std::env::var_os("WINDMILL_STATS").map(|_| (now, 0, 0, Duration::ZERO, Duration::ZERO)),
@@ -1589,7 +1609,10 @@ impl App {
             design.item(ID_DESIGN + i as u32, label, s.design == i as u32, true);
         }
         root.submenu(tr("Design", "Appearance"), design);
-        root.item(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), crate::katze::running() != 0, false);
+        root.item(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), crate::katze::wanted(), false);
+        if crate::katze::is_embedded_here() {
+            root.item(ID_CAT_MENU, tr("Katzenmenü …", "Cat menu …"), false, false);
+        }
         if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
             root.separator();
             let text = if self.downloading {
@@ -1702,14 +1725,16 @@ impl App {
             }
             log(&format!("Autostart {}", if on { "an" } else { "aus" }));
         } else if id == ID_CAT {
-            // She is her own process with her own tray icon and menu.
-            if crate::katze::running() != 0 {
+            if crate::katze::wanted() {
+                crate::katze::set_wanted(false);
                 crate::katze::stop();
-            } else if let Ok(exe) = std::env::current_exe() {
-                if let Err(e) = crate::katze::start(&exe) {
-                    log(&format!("Katze nicht gestartet: {e}"));
-                }
+            } else {
+                crate::katze::set_wanted(true);
+                self.cat_failed = false;
+                self.keep_cat();
             }
+        } else if id == ID_CAT_MENU {
+            crate::katze::open_menu();
         } else if id == ID_QUIT {
             self.quit = true;
         }
@@ -1915,7 +1940,23 @@ impl App {
         if !yes {
             return;
         }
+        self.download_update(info, false);
+    }
+
+    /// Installing by itself: switched on, looked for, running from the installed copy, and not
+    /// a version that was already tried (a failing one must not restart the wallpaper forever).
+    fn installs_by_itself(&self, info: &update::UpdateInfo) -> bool {
+        self.wallpaper
+            && self.settings.update_check
+            && self.settings.update_auto
+            && self.settings.update_tried != info.version
+            && info.sha256.is_some()
+            && std::env::current_exe().is_ok_and(|exe| install::same_exe(&exe, &install::installed_exe()))
+    }
+
+    fn download_update(&mut self, info: update::UpdateInfo, quietly: bool) {
         // Downloading takes a moment: on a helper thread, so the wallpaper keeps moving.
+        self.downloading_quietly = quietly;
         self.downloading = true;
         self.update_tray();
         log(&format!("Update auf {}: wird geladen", info.version));
@@ -1933,6 +1974,13 @@ impl App {
     fn update_downloaded(&mut self) {
         let Some(result) = self.download.lock().ok().and_then(|mut d| d.take()) else { return };
         self.downloading = false;
+        let quietly = self.downloading_quietly;
+        if quietly && result.is_ok() {
+            if let Some(info) = self.update.lock().ok().and_then(|u| u.clone()) {
+                self.settings.update_tried = info.version;
+                self.save();
+            }
+        }
         match result.and_then(|file| update::start_installer(&file)) {
             Ok(()) => {
                 log("Update geladen und geprüft, Installation gestartet");
@@ -1941,7 +1989,9 @@ impl App {
             Err(e) => {
                 log(&format!("Update fehlgeschlagen: {e}"));
                 self.update_tray();
-                message_box(&format!("{}\n{e}", tr("Das Update ging nicht:", "The update failed:")), true);
+                if !quietly {
+                    message_box(&format!("{}\n{e}", tr("Das Update ging nicht:", "The update failed:")), true);
+                }
             }
         }
     }
@@ -2228,8 +2278,10 @@ impl App {
                     if let Some(u) = self.update.lock().ok().and_then(|u| u.clone()) {
                         log(&format!("Neue Version verfügbar: {}", u.version));
                         self.update_tray();
-                        // Once per version: after that the tray menu keeps offering it quietly.
-                        if update::should_notify(&self.settings.update_notified, &u.version) {
+                        if self.installs_by_itself(&u) {
+                            self.auto_install = true;
+                            self.next_cat_check = Instant::now();
+                        } else if update::should_notify(&self.settings.update_notified, &u.version) {
                             self.settings.update_notified = u.version.clone();
                             self.save();
                             self.notify(tr("Neue Version der Windmühle", "New version of the wallpaper"), &format!("{} {} – {}", tr("Version", "Version"), u.version, tr("Installieren über das Menü im Infobereich.", "Install it from the tray menu.")));
@@ -2237,6 +2289,14 @@ impl App {
                     }
                 }
                 Event::UpdateReady => self.update_downloaded(),
+                Event::CatOn => {
+                    self.cat_failed = false;
+                    // Asked for while she is here already: she comes.
+                    if crate::katze::is_embedded_here() {
+                        crate::katze::call();
+                    }
+                    self.keep_cat();
+                }
             }
             if self.quit {
                 return;
@@ -2244,10 +2304,63 @@ impl App {
         }
     }
 
+    /// Keep the cat as she is wanted: start her thread, or take over from a cat that runs on
+    /// her own (started before the wallpaper was).
+    fn keep_cat(&mut self) {
+        if !self.wallpaper {
+            return;
+        }
+        if self.cat_thread.as_ref().is_some_and(|t| t.is_finished()) {
+            let started = self.cat_thread.take().and_then(|t| t.join().ok()).unwrap_or(false);
+            self.cat_failed = !started;
+        }
+        if let Some((title, text)) = crate::katze::take_note() {
+            self.notify(&title, &text);
+        }
+        if self.cat_thread.is_some() || self.cat_failed || !crate::katze::wanted() {
+            return;
+        }
+        if crate::katze::running() != 0 {
+            // A cat in a process of her own makes way; ours starts at the next look.
+            crate::katze::stop();
+            return;
+        }
+        match std::thread::Builder::new().name("katze".into()).spawn(crate::katze::run_embedded) {
+            Ok(t) => self.cat_thread = Some(t),
+            Err(e) => {
+                log(&format!("Katze nicht gestartet: {e}"));
+                self.cat_failed = true;
+            }
+        }
+    }
+
+    /// Let the cat's thread end properly (she saves her memory) before the program does.
+    fn stop_cat(&mut self) {
+        let Some(thread) = self.cat_thread.take() else { return };
+        if crate::katze::is_embedded_here() {
+            crate::katze::stop();
+        }
+        let until = Instant::now() + Duration::from_secs(1);
+        while !thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Everything that is checked now and then: surfaces, covered monitors, pause rules,
     /// sound conditions, playlist and schedule.
     fn maintain(&mut self) {
         let now = Instant::now();
+        if now >= self.next_cat_check {
+            self.next_cat_check = now + Duration::from_secs(2);
+            self.keep_cat();
+            if self.auto_install && !self.downloading && !crate::katze::game_in_front() {
+                self.auto_install = false;
+                if let Some(info) = self.update.lock().ok().and_then(|u| u.clone()) {
+                    self.balloon(tr("Windmühle", "Windmill"), &format!("{} {}", tr("Neue Version wird installiert:", "Installing the new version:"), info.version), true);
+                    self.download_update(info, true);
+                }
+            }
+        }
         // A wallpaper that runs for days looks for a new version twice a day (not while one is
         // already known or being downloaded).
         if now >= self.next_update_look {
@@ -2731,6 +2844,7 @@ impl App {
 
     fn shutdown(&mut self) {
         log("Beende");
+        self.stop_cat();
         self.collect_windmill_settings();
         // The settings window may have saved a newer choice whose reload message we never
         // processed: do not overwrite it with our older state.

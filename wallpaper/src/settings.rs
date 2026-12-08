@@ -111,6 +111,10 @@ pub struct Settings {
     pub design: u32,
     /// Look for a new version at every start (only api.github.com is contacted).
     pub update_check: bool,
+    /// Install a new version without asking (only while `update_check` is on).
+    pub update_auto: bool,
+    /// The version that was last installed by itself, so a failing one is tried only once.
+    pub update_tried: String,
     /// Unix seconds of the last check.
     pub update_checked: u64,
     /// Also offer preview (prerelease) versions, not only the latest stable release.
@@ -176,6 +180,8 @@ impl Default for Settings {
             language: 0,
             design: 0,
             update_check: true,
+            update_auto: true,
+            update_tried: String::new(),
             update_checked: 0,
             update_previews: false,
             update_hint_shown: false,
@@ -498,6 +504,8 @@ impl Settings {
             }
             "design" => self.design = match v.to_ascii_lowercase().as_str() { "hell" => 1, "dunkel" => 2, _ => 0 },
             "updates" => self.update_check = flag(v),
+            "updates_installieren" => self.update_auto = flag(v),
+            "updates_versucht" => self.update_tried = v.trim().to_string(),
             "updates_geprueft" => self.update_checked = v.parse().unwrap_or(0),
             "updates_vorschau" => self.update_previews = flag(v),
             "updates_hinweis" => self.update_hint_shown = flag(v),
@@ -669,6 +677,8 @@ impl Settings {
         let _ = writeln!(t, "design = {}", ["system", "hell", "dunkel"][self.design as usize]);
         let _ = writeln!(t, "# Einmal am Tag auf GitHub nach einer neuen Version sehen");
         let _ = writeln!(t, "updates = {}", yes(self.update_check));
+        let _ = writeln!(t, "updates_installieren = {}", yes(self.update_auto));
+        let _ = writeln!(t, "updates_versucht = {}", self.update_tried);
         let _ = writeln!(t, "updates_geprueft = {}", self.update_checked);
         let _ = writeln!(t, "# Auch Vorschauversionen (z. B. 1.2.0-preview.7) anbieten");
         let _ = writeln!(t, "updates_vorschau = {}", yes(self.update_previews));
@@ -763,6 +773,8 @@ mod tests {
             language: 2,
             design: 2,
             update_check: true,
+            update_auto: false,
+            update_tried: "1.4.0".into(),
             update_checked: 1_700_000_000,
             update_previews: true,
             update_hint_shown: true,
