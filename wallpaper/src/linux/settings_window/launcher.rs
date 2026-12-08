@@ -2,7 +2,7 @@
 //! and behaviour). No X11 in here; the window loop feeds [`Launcher::handle`] and carries out
 //! what [`Launcher::pick`] and [`Launcher::want_thumbs`] ask for.
 //!
-//! Not ported: editing categories (their groups are shown) and dragging.
+//! Not ported: dragging.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ use windmill_core::STYLES;
 use super::canvas::Rect;
 use super::grid;
 use super::preview::Preview;
-use super::ui::{Event, Kind, Modal, Ui};
+use super::ui::{Event, Input, Kind, MenuItem, Modal, Ui};
 use crate::i18n::tr;
 use crate::library::{self, Entry, Kind as Media};
 use crate::linux::{control, install, thumbs};
@@ -53,6 +53,21 @@ const ID_REMOVE_FOLDER: u32 = 327;
 const ID_UPDATE_NOW: u32 = 328;
 const ID_TARGET: u32 = 330; // 330 all, 331.. monitors, then spanned
 
+// The context menu of the list (categories), as on Windows.
+const ID_CAT_NEW: u32 = 6000;
+const ID_CAT_REMOVE: u32 = 6001;
+const ID_CAT_PLAY: u32 = 6002;
+const ID_CAT_RENAME: u32 = 6003;
+const ID_CAT_DELETE: u32 = 6004;
+// Lines which open a further menu.
+const ID_CAT_ADD_MENU: u32 = 6005;
+const ID_CAT_RENAME_MENU: u32 = 6006;
+const ID_CAT_DELETE_MENU: u32 = 6007;
+const ID_CAT_TOGGLE: u32 = 6100; // + category index
+const ID_CAT_RENAME_AT: u32 = 6400; // + category index
+const ID_CAT_DELETE_AT: u32 = 6700; // + category index
+const MAX_CATEGORIES: usize = 250;
+
 const TAG_NOTE: u32 = 0;
 const TAG_PAGE_DEFAULTS: u32 = 1;
 const TAG_DEFAULTS: u32 = 2;
@@ -61,6 +76,8 @@ const TAG_LANGUAGE: u32 = 4;
 const TAG_REMOVED: u32 = 5;
 const TAG_MONITORS: u32 = 6;
 const TAG_PREVIEW: u32 = 7;
+const TAG_CAT_NAME: u32 = 8;
+const TAG_CAT_DELETE: u32 = 9;
 
 // Layout in 96-dpi pixels, as on Windows.
 pub const WIDTH: i32 = 920;
@@ -286,6 +303,24 @@ pub struct Env {
     pub refresh: u32,
 }
 
+/// What a context menu on the list is about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CtxTarget {
+    /// A picture (index into the entries).
+    Entry(usize),
+    /// The header of a category (index into the categories).
+    Header(usize),
+    Elsewhere,
+}
+
+/// What the open question about a category will do.
+enum Pending {
+    /// Make a category, and put this value into it.
+    New(Option<String>),
+    Rename(usize),
+    Delete(usize),
+}
+
 #[derive(Default)]
 struct Controls {
     combos: Vec<(Field, usize, Vec<f64>)>,
@@ -350,6 +385,9 @@ pub struct Launcher {
     list: usize,
     collapsed: Vec<String>,
     categories: Vec<Category>,
+    /// The context menu: what it is about and where it is.
+    ctx: (CtxTarget, i32, i32),
+    pending: Option<Pending>,
     group_search: bool,
     /// Monitors: 0 the same everywhere, 1 each its own, 2 spanned.
     mode: u32,
@@ -430,6 +468,8 @@ impl Launcher {
             list: 0,
             collapsed: Vec::new(),
             categories: Vec::new(),
+            ctx: (CtxTarget::Elsewhere, 0, 0),
+            pending: None,
             group_search: false,
             mode: 0,
             target: 0,
@@ -491,6 +531,7 @@ impl Launcher {
             text: "Welche Sprache soll die Windmühle verwenden?\nWhich language should the wallpaper use?".into(),
             buttons: vec![(at(140), "Deutsch".into()), (at(274), "English".into())],
             picture: None,
+            input: None,
             focus: usize::from(crate::i18n::english()),
             cancel: usize::from(crate::i18n::english()),
             tag: TAG_LANGUAGE,
@@ -519,7 +560,7 @@ impl Launcher {
         let rect = Rect::new((WIDTH - w) / 2, (HEIGHT - h) / 2, w, h);
         let n = buttons.len() as i32;
         let buttons = buttons.iter().enumerate().map(|(i, t)| (Rect::new(rect.right() - 16 - (n - i as i32) * 98, rect.bottom() - 44, 90, 28), t.to_string())).collect();
-        self.ui.open_modal(Modal { rect, title: "Windmühle".into(), text: text.to_string(), buttons, picture: None, focus, cancel, tag });
+        self.ui.open_modal(Modal { rect, title: "Windmühle".into(), text: text.to_string(), buttons, picture: None, input: None, focus, cancel, tag });
     }
 
     // ---- the controls ---------------------------------------------------------------------------
@@ -1036,6 +1077,238 @@ impl Launcher {
         }
     }
 
+    // ---- user categories -----------------------------------------------------------------------
+
+    fn context_target(&self, hit: grid::Hit) -> CtxTarget {
+        match hit {
+            grid::Hit::Item(row) => self.visible.get(row).map_or(CtxTarget::Elsewhere, |&i| CtxTarget::Entry(i)),
+            grid::Hit::Header(g) => self.ui.grid.groups.get(g).and_then(|g| settings::category_by_key(&self.categories, &g.key)).map_or(CtxTarget::Elsewhere, CtxTarget::Header),
+            grid::Hit::Empty => CtxTarget::Elsewhere,
+        }
+    }
+
+    /// On a picture "add to category", on a category's header rename / delete / play, elsewhere
+    /// "new category" and rename / delete from a list.
+    fn context_items(&self) -> Vec<MenuItem> {
+        let item = |id: u32, text: &str, enabled: bool| MenuItem { id, text: text.to_string(), enabled, checked: false };
+        match self.ctx.0 {
+            CtxTarget::Entry(i) => {
+                let remove = match settings::category_of(&self.categories, &self.entries[i].value) {
+                    Some(k) => item(ID_CAT_REMOVE, &format!("{} „{}“", tr("Aus Kategorie entfernen:", "Remove from category:"), self.categories[k].name), true),
+                    None => item(ID_CAT_REMOVE, tr("Aus Kategorie entfernen", "Remove from category"), false),
+                };
+                vec![item(ID_CAT_ADD_MENU, &format!("{}  ›", tr("Zu Kategorie hinzufügen", "Add to category")), true), remove]
+            }
+            CtxTarget::Header(k) => {
+                let any = !library::present_values(&self.categories[k], &self.entries).is_empty();
+                vec![
+                    item(ID_CAT_PLAY, tr("Diese Kategorie abspielen", "Play this category"), any),
+                    item(ID_NONE, "", false),
+                    item(ID_CAT_RENAME, tr("Umbenennen …", "Rename …"), true),
+                    item(ID_CAT_DELETE, tr("Kategorie löschen", "Delete category"), true),
+                ]
+            }
+            CtxTarget::Elsewhere => {
+                let mut items = vec![item(ID_CAT_NEW, tr("Neue Kategorie …", "New category …"), self.categories.len() < MAX_CATEGORIES)];
+                if !self.categories.is_empty() {
+                    items.push(item(ID_CAT_RENAME_MENU, &format!("{}  ›", tr("Kategorie umbenennen", "Rename category")), true));
+                    items.push(item(ID_CAT_DELETE_MENU, &format!("{}  ›", tr("Kategorie löschen", "Delete category")), true));
+                }
+                items
+            }
+        }
+    }
+
+    /// The further menu behind a line with "›".
+    fn submenu_items(&self, id: u32) -> Vec<MenuItem> {
+        let base = match id {
+            ID_CAT_ADD_MENU => ID_CAT_TOGGLE,
+            ID_CAT_RENAME_MENU => ID_CAT_RENAME_AT,
+            _ => ID_CAT_DELETE_AT,
+        };
+        let value = match self.ctx.0 {
+            CtxTarget::Entry(i) if id == ID_CAT_ADD_MENU => Some(&self.entries[i].value),
+            _ => None,
+        };
+        let mut items: Vec<MenuItem> = self
+            .categories
+            .iter()
+            .take(MAX_CATEGORIES)
+            .enumerate()
+            .map(|(k, c)| MenuItem { id: base + k as u32, text: c.name.clone(), enabled: true, checked: value.is_some_and(|v| settings::is_member(c, v)) })
+            .collect();
+        if id == ID_CAT_ADD_MENU {
+            if !items.is_empty() {
+                items.push(MenuItem { id: ID_NONE, text: String::new(), enabled: false, checked: false });
+            }
+            items.push(MenuItem { id: ID_CAT_NEW, text: tr("Neue Kategorie …", "New category …").into(), enabled: self.categories.len() < MAX_CATEGORIES, checked: false });
+        }
+        items
+    }
+
+    /// A line of the context menu was chosen.
+    fn menu(&mut self, id: u32) {
+        let (target, x, y) = self.ctx;
+        let value = match target {
+            CtxTarget::Entry(i) => self.entries.get(i).map(|e| e.value.clone()),
+            _ => None,
+        };
+        let range = |base: u32| (base..base + MAX_CATEGORIES as u32).contains(&id).then(|| (id - base) as usize);
+        match (id, target) {
+            (ID_CAT_ADD_MENU | ID_CAT_RENAME_MENU | ID_CAT_DELETE_MENU, _) => {
+                let items = self.submenu_items(id);
+                self.ui.open_menu(x, y, items);
+            }
+            (ID_CAT_NEW, _) => {
+                self.pending = Some(Pending::New(value));
+                self.ask_name(tr("Neue Kategorie", "New category"), tr("Name der Kategorie:", "Category name:"), "");
+            }
+            (ID_CAT_REMOVE, _) => {
+                if let Some(v) = value {
+                    if let Some(k) = settings::category_of(&self.categories, &v) {
+                        settings::unassign(&mut self.categories, k, &v);
+                        self.categories_changed();
+                    }
+                }
+            }
+            (ID_CAT_PLAY, CtxTarget::Header(k)) => self.play_category(k),
+            (ID_CAT_RENAME, CtxTarget::Header(k)) => self.rename_category_ui(k),
+            (ID_CAT_DELETE, CtxTarget::Header(k)) => self.delete_category_ui(k),
+            _ => {
+                if let Some(k) = range(ID_CAT_TOGGLE) {
+                    let (Some(v), Some(cat)) = (value, self.categories.get(k)) else { return };
+                    if settings::is_member(cat, &v) {
+                        settings::unassign(&mut self.categories, k, &v);
+                    } else {
+                        settings::assign(&mut self.categories, k, &v);
+                    }
+                    self.categories_changed();
+                } else if let Some(k) = range(ID_CAT_RENAME_AT) {
+                    self.rename_category_ui(k);
+                } else if let Some(k) = range(ID_CAT_DELETE_AT) {
+                    self.delete_category_ui(k);
+                }
+            }
+        }
+    }
+
+    /// A box with one line to type.
+    fn ask_name(&mut self, title: &str, prompt: &str, initial: &str) {
+        let rect = Rect::new((WIDTH - 380) / 2, 240, 380, 150);
+        let at = |x: i32| Rect::new(rect.x + x, rect.bottom() - 42, 80, 28);
+        self.ui.open_modal(Modal {
+            rect,
+            title: title.into(),
+            text: prompt.into(),
+            buttons: vec![(at(196), "OK".into()), (at(284), tr("Abbrechen", "Cancel").into())],
+            picture: None,
+            input: Some(Input { rect: Rect::new(rect.x + 20, rect.y + 72, 340, 26), text: initial.into(), caret: initial.chars().count(), max: settings::MAX_CATEGORY_NAME }),
+            focus: 0,
+            cancel: 1,
+            tag: TAG_CAT_NAME,
+        });
+    }
+
+    fn rename_category_ui(&mut self, k: usize) {
+        let Some(old) = self.categories.get(k).map(|c| c.name.clone()) else { return };
+        self.pending = Some(Pending::Rename(k));
+        self.ask_name(tr("Kategorie umbenennen", "Rename category"), tr("Neuer Name:", "New name:"), &old);
+    }
+
+    fn delete_category_ui(&mut self, k: usize) {
+        let Some(name) = self.categories.get(k).map(|c| c.name.clone()) else { return };
+        let text = format!(
+            "{} „{name}“ {}\n\n{}",
+            tr("Kategorie", "Delete category"),
+            tr("löschen?", "?"),
+            tr("Die Einträge selbst (Dateien, Hintergründe) bleiben unberührt und stehen wieder in ihren Gruppen.", "The entries themselves (files, wallpapers) are not touched and are listed in their groups again."),
+        );
+        self.pending = Some(Pending::Delete(k));
+        self.ask(&text, TAG_CAT_DELETE);
+    }
+
+    /// The name box was closed with OK.
+    fn named(&mut self, raw: &str) {
+        match self.pending.take() {
+            Some(Pending::New(value)) => {
+                if self.categories.len() >= MAX_CATEGORIES && settings::find_category(&self.categories, raw).is_none() {
+                    return;
+                }
+                let Some(k) = settings::new_category(&mut self.categories, raw) else { return };
+                if let Some(v) = value {
+                    settings::assign(&mut self.categories, k, &v);
+                }
+                self.categories_changed();
+            }
+            Some(Pending::Rename(k)) => {
+                let Some(old) = self.categories.get(k).map(|c| settings::category_key(&c.name)) else { return };
+                self.collapsed = self.collapsed_now();
+                if !settings::rename_category(&mut self.categories, k, raw) {
+                    self.error(if settings::clean_name(raw).is_empty() {
+                        tr("Der Name darf nicht leer sein.", "The name must not be empty.")
+                    } else {
+                        tr("Eine Kategorie mit diesem Namen gibt es schon.", "A category with this name already exists.")
+                    });
+                    return;
+                }
+                // The folded-in state moves to the new name.
+                let new = settings::category_key(&self.categories[k].name);
+                for key in self.collapsed.iter_mut().chain(self.ui.grid.groups.iter_mut().map(|g| &mut g.key)) {
+                    if *key == old {
+                        *key = new.clone();
+                    }
+                }
+                self.categories_changed();
+            }
+            _ => {}
+        }
+    }
+
+    fn delete_category(&mut self, k: usize) {
+        let Some(key) = self.categories.get(k).map(|c| settings::category_key(&c.name)) else { return };
+        self.collapsed = self.collapsed_now();
+        self.collapsed.retain(|c| c != &key);
+        // The pictures point at groups by number; the list is made anew right after.
+        self.ui.grid.items.clear();
+        self.ui.grid.groups.retain(|g| g.key != key);
+        settings::delete_category(&mut self.categories, k);
+        self.categories_changed();
+    }
+
+    /// The categories changed: list again, and save like any other change.
+    fn categories_changed(&mut self) {
+        self.fill_list();
+        self.update_hint();
+        self.update_favorite();
+        self.changed();
+    }
+
+    /// Make the entries of a category (those that exist) the playlist; one entry is just that
+    /// wallpaper.
+    fn play_category(&mut self, k: usize) {
+        let Some(cat) = self.categories.get(k) else { return };
+        let values = library::present_values(cat, &self.entries);
+        match values.len() {
+            0 => return,
+            1 => {
+                self.playlist_mode = false;
+                let m = if self.mode == 1 { self.target } else { 0 };
+                if self.picks.len() <= m {
+                    self.picks.resize(m + 1, values[0].clone());
+                }
+                self.picks[m] = values[0].clone();
+            }
+            _ => {
+                self.last_preview = values.first().cloned();
+                self.playlist = values;
+                self.playlist_mode = true;
+            }
+        }
+        self.update_mode();
+        self.show_windmill_rows();
+        self.changed();
+    }
+
     // ---- settings <-> controls -----------------------------------------------------------------
 
     /// Put `s` into the controls. Values the lists do not offer (edited by hand) are added.
@@ -1460,12 +1733,14 @@ impl Launcher {
         if self.running && !self.outdated {
             self.apply_live();
         }
-        // Folding groups in or out is no change to apply, but it is remembered.
+        // Folding groups in or out is no change to apply, but it is remembered; so are the
+        // categories while nothing runs.
         let folded = self.collapsed_now();
         let path = settings::path();
-        if folded != self.settings.collapsed && !self.outdated && path.exists() {
+        if (folded != self.settings.collapsed || self.categories != self.settings.categories) && !self.outdated && path.exists() {
             let mut s = Settings::load(&path);
             s.collapsed = folded;
+            s.categories = self.categories.clone();
             let _ = s.save(&path);
         }
         self.quit = true;
@@ -1487,7 +1762,7 @@ impl Launcher {
             .collect();
         let cancel = buttons.len();
         buttons.push((Rect::new(rect.right() - 106, rect.bottom() - 44, 90, 28), tr("Abbrechen", "Cancel").into()));
-        self.ui.open_modal(Modal { rect, title: tr("Monitore wählen", "Choose monitor").into(), text: caption.into(), buttons, picture: None, focus: 0, cancel, tag: TAG_MONITORS });
+        self.ui.open_modal(Modal { rect, title: tr("Monitore wählen", "Choose monitor").into(), text: caption.into(), buttons, picture: None, input: None, focus: 0, cancel, tag: TAG_MONITORS });
     }
 
     fn open_preview(&mut self) {
@@ -1503,6 +1778,7 @@ impl Launcher {
                     text: String::new(),
                     buttons: vec![(Rect::new(rect.right() - 110, rect.bottom() - 46, 90, 28), tr("Schließen", "Close").into())],
                     picture: Some((preview.frame(), preview.w, preview.h, at)),
+                    input: None,
                     focus: 0,
                     cancel: 0,
                     tag: TAG_PREVIEW,
@@ -1524,8 +1800,15 @@ impl Launcher {
     }
 
     fn modal(&mut self, tag: u32, button: usize) {
-        self.ui.modal = None;
+        let typed = self.ui.modal.take().and_then(|m| m.input).map(|i| i.text);
         match (tag, button) {
+            (TAG_CAT_NAME, 0) => self.named(&typed.unwrap_or_default()),
+            (TAG_CAT_DELETE, 0) => {
+                if let Some(Pending::Delete(k)) = self.pending.take() {
+                    self.delete_category(k);
+                }
+            }
+            (TAG_CAT_NAME | TAG_CAT_DELETE, _) => self.pending = None,
             (TAG_PAGE_DEFAULTS, 0) => {
                 self.reset_page();
                 self.changed();
@@ -1570,6 +1853,12 @@ impl Launcher {
                 }
             }
             Event::Modal(tag, button) => self.modal(tag, button),
+            Event::Context(hit, x, y) => {
+                self.ctx = (self.context_target(hit), x, y);
+                let items = self.context_items();
+                self.ui.open_menu(x, y, items);
+            }
+            Event::Menu(id) => self.menu(id),
             Event::Close => self.close(),
             Event::Default => self.command(ID_START),
             Event::Edited(ID_SEARCH) | Event::Choice(ID_FILTER) => self.fill_list(),
@@ -1684,6 +1973,7 @@ impl Launcher {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ui::Key;
     use super::*;
 
     fn launcher(monitors: usize) -> Launcher {
@@ -1731,6 +2021,41 @@ mod tests {
         l.select_tab(1);
         l.reset_page();
         assert!(!l.read().sound);
+    }
+
+    #[test]
+    fn categories_are_made_filled_renamed_and_deleted() {
+        let mut l = launcher(1);
+        l.show(&Settings::default(), true);
+        let value = l.entries[l.visible[0]].value.clone();
+        // From a picture: add to a new category.
+        l.handle(Event::Context(grid::Hit::Item(0), 100, 300));
+        l.handle(Event::Menu(ID_CAT_ADD_MENU));
+        l.handle(Event::Menu(ID_CAT_NEW));
+        for c in "Abend".chars() {
+            l.ui.key(Key::Char(c));
+        }
+        for e in l.ui.key(Key::Enter) {
+            l.handle(e);
+        }
+        assert_eq!(l.read().categories, [Category { name: "Abend".into(), entries: vec![value.clone()] }]);
+        assert_eq!(l.ui.grid.groups[0].name, "Abend");
+        // From its header: fold, rename (the folded state follows), play, delete.
+        l.ui.grid.groups[0].folded = true;
+        l.handle(Event::Context(grid::Hit::Header(0), 0, 0));
+        l.handle(Event::Menu(ID_CAT_RENAME));
+        l.ui.key(Key::Char('e'));
+        l.handle(Event::Modal(TAG_CAT_NAME, 0));
+        assert_eq!(l.categories[0].name, "Abende");
+        assert_eq!(l.read().collapsed, [settings::category_key("Abende")]);
+        l.handle(Event::Menu(ID_CAT_PLAY));
+        assert_eq!(l.read().wallpaper, value);
+        l.handle(Event::Menu(ID_CAT_DELETE));
+        l.handle(Event::Modal(TAG_CAT_DELETE, 1));
+        assert_eq!(l.categories.len(), 1);
+        l.handle(Event::Menu(ID_CAT_DELETE));
+        l.handle(Event::Modal(TAG_CAT_DELETE, 0));
+        assert!(l.categories.is_empty() && l.read().collapsed.is_empty());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! here. Everything is in logical (96 dpi) pixels; the [`Painter`] scales. No X11 in here.
 
 use super::canvas::{Canvas, Rect};
-use super::grid::Grid;
+use super::grid::{Grid, Hit};
 use super::text::{Font, Text};
 use super::theme::Palette;
 
@@ -144,6 +144,49 @@ pub struct Modal {
     /// The button Escape stands for.
     pub cancel: usize,
     pub tag: u32,
+    /// A line to type; Enter is then the focused button (at first "OK").
+    pub input: Option<Input>,
+}
+
+pub struct Input {
+    pub rect: Rect,
+    pub text: String,
+    pub caret: usize,
+    /// Longest text, in characters.
+    pub max: usize,
+}
+
+/// A line of a context menu; an empty text is a separator.
+pub struct MenuItem {
+    pub id: u32,
+    pub text: String,
+    pub enabled: bool,
+    pub checked: bool,
+}
+
+struct Menu {
+    rect: Rect,
+    items: Vec<MenuItem>,
+    top: usize,
+    hover: Option<usize>,
+}
+
+const MENU_W: i32 = 290;
+const MENU_ROWS: usize = 14;
+
+impl Menu {
+    fn rows(&self) -> usize {
+        self.items.len().min(MENU_ROWS)
+    }
+
+    fn row_at(&self, x: i32, y: i32) -> Option<usize> {
+        let n = self.top + ((y - self.rect.y - 1) / ROW).max(0) as usize;
+        (self.rect.contains(x, y) && n < self.items.len()).then_some(n)
+    }
+
+    fn usable(&self, n: usize) -> bool {
+        self.items.get(n).is_some_and(|i| i.enabled && !i.text.is_empty())
+    }
 }
 
 /// The open list of a combo box.
@@ -172,6 +215,8 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// The menu key, or Shift+F10.
+    Menu,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +234,10 @@ pub enum Event {
     /// Enter or Escape outside of any box.
     Default,
     Close,
+    /// A context menu is wanted for the list: what it is about and where.
+    Context(Hit, i32, i32),
+    /// A line of the context menu was chosen.
+    Menu(u32),
 }
 
 #[derive(Default)]
@@ -202,6 +251,7 @@ pub struct Ui {
     pressed: Option<usize>,
     popup: Option<Popup>,
     pub modal: Option<Modal>,
+    menu: Option<Menu>,
     pointer: (i32, i32),
 }
 
@@ -285,7 +335,32 @@ impl Ui {
         }
     }
 
+    /// A context menu with its corner at `x`, `y`, kept inside the window.
+    pub fn open_menu(&mut self, x: i32, y: i32, items: Vec<MenuItem>) {
+        self.popup = None;
+        self.pressed = None;
+        let h = items.len().min(MENU_ROWS) as i32 * ROW + 2;
+        let rect = Rect::new(x.clamp(0, 920 - MENU_W), y.clamp(0, 640 - h), MENU_W, h);
+        self.menu = Some(Menu { rect, items, top: 0, hover: None });
+    }
+
+    /// The right button went down.
+    pub fn context(&mut self, x: i32, y: i32) -> Vec<Event> {
+        let had = self.menu.take().is_some() | self.popup.take().is_some();
+        if had || self.modal.is_some() {
+            return Vec::new();
+        }
+        match self.at(x, y) {
+            Some(i) if matches!(self.widgets[i].kind, Kind::Grid) => {
+                self.focus = Some(i);
+                vec![Event::Context(self.grid.hit(self.widgets[i].rect, x, y), x, y)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn open_modal(&mut self, modal: Modal) {
+        self.menu = None;
         self.popup = None;
         self.pressed = None;
         self.modal = Some(modal);
@@ -350,6 +425,10 @@ impl Ui {
 
     pub fn motion(&mut self, x: i32, y: i32) -> bool {
         self.pointer = (x, y);
+        if let Some(m) = &mut self.menu {
+            let now = m.row_at(x, y).filter(|&n| m.usable(n));
+            return std::mem::replace(&mut m.hover, now) != now;
+        }
         if let Some(p) = &self.popup {
             let (owner, top) = (p.owner, p.top);
             let (r, _) = self.popup_rect(owner);
@@ -381,7 +460,21 @@ impl Ui {
                 m.focus = n;
                 self.pressed = Some(n);
             }
+            if let Some(input) = m.input.as_mut().filter(|i| i.rect.contains(x, y)) {
+                input.caret = caret_at(&input.text, x - input.rect.x - 5, text, scale);
+            }
             return Vec::new();
+        }
+        if let Some(m) = self.menu.take() {
+            return match m.row_at(x, y) {
+                Some(n) if m.usable(n) => vec![Event::Menu(m.items[n].id)],
+                // A click on a separator or grayed line leaves the menu open.
+                Some(_) => {
+                    self.menu = Some(m);
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
         }
         if let Some(p) = self.popup.take() {
             let (r, _) = self.popup_rect(p.owner);
@@ -398,9 +491,7 @@ impl Ui {
             Kind::Button { .. } | Kind::Toggle { .. } | Kind::Check { .. } => self.pressed = Some(i),
             Kind::Combo { .. } => self.open_popup(i),
             Kind::Edit { .. } => {
-                let shown = &self.widgets[i].text;
-                let want = (x - r.x - 5) as f32 * scale;
-                let n = (0..=shown.chars().count()).min_by_key(|&n| (text.width(&shown.chars().take(n).collect::<String>(), Font::Normal) - want).abs() as i32).unwrap_or(0);
+                let n = caret_at(&self.widgets[i].text, x - r.x - 5, text, scale);
                 if let Kind::Edit { caret } = &mut self.widgets[i].kind {
                     *caret = n;
                 }
@@ -456,6 +547,11 @@ impl Ui {
 
     /// The wheel: `lines` positive scrolls down.
     pub fn wheel(&mut self, x: i32, y: i32, lines: i32) {
+        if let Some(m) = &mut self.menu {
+            let max = (m.items.len() - m.rows()) as i32;
+            m.top = (m.top as i32 + lines * 3).clamp(0, max) as usize;
+            return;
+        }
         if let Some(p) = &self.popup {
             let (_, rows) = self.popup_rect(p.owner);
             let max = self.items(p.owner).len().saturating_sub(rows) as i32;
@@ -483,12 +579,44 @@ impl Ui {
         self.keyboard = true;
         if let Some(m) = &mut self.modal {
             let n = m.buttons.len().max(1);
+            if let Some(input) = &mut m.input {
+                if edit_key(&mut input.text, &mut input.caret, key, input.max).is_some() {
+                    return Vec::new();
+                }
+            }
             match key {
                 Key::Tab { back: false } | Key::Right => m.focus = (m.focus + 1) % n,
                 Key::Tab { back: true } | Key::Left => m.focus = (m.focus + n - 1) % n,
                 Key::Enter | Key::Char(' ') => return vec![Event::Modal(m.tag, m.focus)],
                 Key::Escape => return vec![Event::Modal(m.tag, m.cancel)],
                 _ => {}
+            }
+            return Vec::new();
+        }
+        if let Some(m) = &mut self.menu {
+            let n = m.items.len();
+            let from = m.hover;
+            let step = |m: &Menu, down: bool| {
+                let start = from.unwrap_or(if down { n - 1 } else { 0 });
+                (1..=n).map(|d| if down { (start + d) % n } else { (start + n - d) % n }).find(|&i| m.usable(i))
+            };
+            match key {
+                Key::Up => m.hover = step(m, false),
+                Key::Down => m.hover = step(m, true),
+                Key::Enter | Key::Char(' ') => {
+                    if let Some(i) = m.hover {
+                        let id = m.items[i].id;
+                        self.menu = None;
+                        return vec![Event::Menu(id)];
+                    }
+                }
+                Key::Escape | Key::Tab { .. } | Key::Menu => self.menu = None,
+                _ => {}
+            }
+            if let Some(m) = &mut self.menu {
+                if let Some(h) = m.hover {
+                    m.top = m.top.clamp(h.saturating_sub(m.rows() - 1), h);
+                }
             }
             return Vec::new();
         }
@@ -576,40 +704,24 @@ impl Ui {
                 }
             }
             Kind::Edit { caret } => {
-                let mut chars: Vec<char> = content.chars().collect();
-                let mut at = (*caret).min(chars.len());
-                let mut edited = false;
-                match key {
-                    Key::Char(c) if chars.len() < 4096 => {
-                        chars.insert(at, c);
-                        at += 1;
-                        edited = true;
-                    }
-                    Key::Backspace if at > 0 => {
-                        at -= 1;
-                        chars.remove(at);
-                        edited = true;
-                    }
-                    Key::Delete if at < chars.len() => {
-                        chars.remove(at);
-                        edited = true;
-                    }
-                    Key::Left => at = at.saturating_sub(1),
-                    Key::Right => at = (at + 1).min(chars.len()),
-                    Key::Home => at = 0,
-                    Key::End => at = chars.len(),
-                    Key::Enter => return vec![Event::Default],
-                    _ => {}
+                if key == Key::Enter {
+                    return vec![Event::Default];
                 }
-                *caret = at;
-                self.widgets[i].text = chars.into_iter().collect();
-                if edited {
+                let mut text = content;
+                let edited = edit_key(&mut text, caret, key, 4096);
+                self.widgets[i].text = text;
+                if edited == Some(true) {
                     return vec![Event::Edited(id)];
                 }
             }
             Kind::Grid => {
                 if key == Key::Enter {
                     return vec![Event::Default];
+                }
+                if key == Key::Menu {
+                    let focused = self.grid.focus.and_then(|f| Some((f, self.grid.cell(r, f)?)));
+                    let (hit, x, y) = focused.map_or((Hit::Empty, r.x + 16, r.y + 16), |(f, c)| (Hit::Item(f), c.x + 8, c.y + 8));
+                    return vec![Event::Context(hit, x, y)];
                 }
                 return self.grid.key(r, key).map(Event::Picture).into_iter().collect();
             }
@@ -651,6 +763,31 @@ impl Ui {
                 p.scrollbar(Rect::new(r.right() - 1 - SCROLL_W, r.y + 1, SCROLL_W, r.h - 2), pop.top as i32, rows as i32, items.len() as i32);
             }
         }
+        if let Some(m) = &self.menu {
+            p.boxed(m.rect, pal.field, pal.field_border);
+            for (row, n) in (m.top..m.items.len()).take(m.rows()).enumerate() {
+                let item = &m.items[n];
+                let line = Rect::new(m.rect.x + 1, m.rect.y + 1 + row as i32 * ROW, m.rect.w - 2, ROW);
+                if item.text.is_empty() {
+                    p.fill(Rect::new(line.x + 4, line.y + ROW / 2, line.w - 8, 1), pal.page_border);
+                    continue;
+                }
+                let hover = m.hover == Some(n);
+                if hover {
+                    p.fill(line, pal.list_selected);
+                }
+                let color = if !item.enabled { pal.disabled_text } else if hover { pal.list_selected_text } else { pal.text };
+                if item.checked {
+                    let (x, y) = (line.x as f32 + 4.0, line.y as f32 + 3.0);
+                    p.line((x + 3.0, y + 7.0), (x + 5.8, y + 10.0), 1.5, color);
+                    p.line((x + 5.8, y + 10.0), (x + 11.0, y + 4.0), 1.5, color);
+                }
+                p.label(Rect::new(line.x + 22, line.y, line.w - 26 - SCROLL_W, line.h), &item.text, color, false);
+            }
+            if m.items.len() > m.rows() {
+                p.scrollbar(Rect::new(m.rect.right() - 1 - SCROLL_W, m.rect.y + 1, SCROLL_W, m.rect.h - 2), m.top as i32, m.rows() as i32, m.items.len() as i32);
+            }
+        }
         if let Some(m) = &self.modal {
             // The window behind steps back.
             for px in p.canvas.px.iter_mut() {
@@ -664,6 +801,9 @@ impl Ui {
             for line in p.wrap(&m.text, r.w - 40, Font::Normal) {
                 p.string(r.x + 20, y, &line, pal.text, Font::Normal);
                 y += 18;
+            }
+            if let Some(input) = &m.input {
+                paint_edit(p, input.rect, &input.text, input.caret, true, pal.text);
             }
             if let Some((bgra, w, h, at)) = &m.picture {
                 let d = p.dev(*at);
@@ -747,19 +887,7 @@ impl Ui {
             }
             Kind::Edit { caret } => {
                 let focused = self.focus == Some(i) && self.modal.is_none();
-                p.boxed(r, pal.field, if focused { pal.field_focus_border } else { pal.field_border });
-                let inner = Rect::new(r.x + 5, r.y + 1, r.w - 10, r.h - 2);
-                let before: String = w.text.chars().take(*caret).collect();
-                let at = p.width(&before, Font::Normal);
-                // Long texts scroll so the caret stays in sight.
-                let shift = if focused { (at - inner.w + 2).max(0) } else { 0 };
-                let y = r.y + (r.h - 15) / 2;
-                p.clipped(inner, |p| {
-                    p.string(inner.x - shift, y, &w.text, color, Font::Normal);
-                    if focused {
-                        p.fill(Rect::new(inner.x - shift + at, y, 1, 15), pal.text);
-                    }
-                });
+                paint_edit(p, r, &w.text, *caret, focused, color);
             }
             Kind::List { items, sel, top } => {
                 p.boxed(r, pal.field, if focus { pal.field_focus_border } else { pal.field_border });
@@ -803,6 +931,66 @@ impl Ui {
             Kind::Grid => self.grid.paint(p, r, thumbs, focus),
         }
     }
+}
+
+/// A key in a line of text: None if it is not for the line, else whether the text changed.
+fn edit_key(text: &mut String, caret: &mut usize, key: Key, max: usize) -> Option<bool> {
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut at = (*caret).min(chars.len());
+    let mut edited = false;
+    match key {
+        Key::Char(c) => {
+            if chars.len() < max {
+                chars.insert(at, c);
+                at += 1;
+                edited = true;
+            }
+        }
+        Key::Backspace => {
+            if at > 0 {
+                at -= 1;
+                chars.remove(at);
+                edited = true;
+            }
+        }
+        Key::Delete => {
+            if at < chars.len() {
+                chars.remove(at);
+                edited = true;
+            }
+        }
+        Key::Left => at = at.saturating_sub(1),
+        Key::Right => at = (at + 1).min(chars.len()),
+        Key::Home => at = 0,
+        Key::End => at = chars.len(),
+        _ => return None,
+    }
+    *caret = at;
+    *text = chars.into_iter().collect();
+    Some(edited)
+}
+
+/// The caret position nearest to `x` logical pixels from the start of the text.
+fn caret_at(shown: &str, x: i32, text: &Text, scale: f32) -> usize {
+    let want = x as f32 * scale;
+    (0..=shown.chars().count()).min_by_key(|&n| (text.width(&shown.chars().take(n).collect::<String>(), Font::Normal) - want).abs() as i32).unwrap_or(0)
+}
+
+fn paint_edit(p: &mut Painter, r: Rect, text: &str, caret: usize, focused: bool, color: u32) {
+    let pal = p.pal;
+    p.boxed(r, pal.field, if focused { pal.field_focus_border } else { pal.field_border });
+    let inner = Rect::new(r.x + 5, r.y + 1, r.w - 10, r.h - 2);
+    let before: String = text.chars().take(caret).collect();
+    let at = p.width(&before, Font::Normal);
+    // Long texts scroll so the caret stays in sight.
+    let shift = if focused { (at - inner.w + 2).max(0) } else { 0 };
+    let y = r.y + (r.h - 15) / 2;
+    p.clipped(inner, |p| {
+        p.string(inner.x - shift, y, text, color, Font::Normal);
+        if focused {
+            p.fill(Rect::new(inner.x - shift + at, y, 1, 15), pal.text);
+        }
+    });
 }
 
 const COMBO_H: i32 = 23;

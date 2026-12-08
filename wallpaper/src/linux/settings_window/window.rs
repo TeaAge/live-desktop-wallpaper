@@ -110,6 +110,8 @@ fn key(sym: u32, shift: bool) -> Option<Key> {
         0xff57 => Key::End,
         0xff55 => Key::PageUp,
         0xff56 => Key::PageDown,
+        0xff67 => Key::Menu,
+        0xffc7 if shift => Key::Menu,
         // The number block.
         0xffaa..=0xffb9 => Key::Char(char::from((sym - 0xff80) as u8)),
         0x20..=0x7e | 0xa0..=0xff => Key::Char(char::from_u32(sym)?),
@@ -289,6 +291,7 @@ pub fn run() -> Result<(), String> {
                             button_down = true;
                             out = launcher.ui.press(x, y, &screen.text, scale);
                         }
+                        3 => out = launcher.ui.context(x, y),
                         4 => launcher.ui.wheel(x, y, -1),
                         5 => launcher.ui.wheel(x, y, 1),
                         _ => {}
