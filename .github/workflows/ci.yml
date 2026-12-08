@@ -7,6 +7,20 @@ on:
   pull_request:
 
 jobs:
+  # The portable crates and the platform-independent parts of the wallpaper (settings, library,
+  # MP4, cat host config) build and test on Linux; the Win32 code is compiled out there (#9).
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Type-check the Windows code
+        run: cargo check --workspace --all-targets --locked --target x86_64-pc-windows-gnu
   build:
     runs-on: windows-latest
     steps:

@@ -175,7 +175,8 @@ pub fn group_of(entry: &Entry, folders: &[String]) -> Group {
             let best = folders.iter().enumerate().filter(|(_, f)| is_under(&entry.value, f)).max_by_key(|(_, f)| path_key(f).len());
             match best {
                 Some((i, f)) => {
-                    let name = Path::new(f.trim().trim_end_matches(['\\', '/'])).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| f.trim().to_string());
+                    // Split on both separators by hand: `Path` only knows the current OS's one.
+                    let name = f.trim().trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().map(str::to_string).filter(|n| !n.is_empty() && !n.ends_with(':')).unwrap_or_else(|| f.trim().to_string());
                     Group { key: format!("{FOLDER_PREFIX}{}", path_key(f)), name, subtitle: f.trim().to_string(), rank: 10 + i }
                 }
                 None => fixed("dateien", tr("Einzelne Dateien", "Single files"), SINGLE_FILES_RANK),
