@@ -11,7 +11,7 @@ parentheses.
   and diffusion, double pendulum, Lorenz attractor, Fourier epicycle, real-time solar system,
   Mandelbrot zoom, time-of-day sky, aurora, plasma, an audio spectrum that responds to PC
   audio, and the cat house with pixel cats (see [docs/KATZE.md](docs/KATZE.md)).
-- **Parkour runner**: a small silhouette runs endlessly over procedurally generated rooftops,
+- **Parkour runner**: a small figure sprints endlessly over procedurally generated rooftops,
   jumping gaps, vaulting crates, sliding, climbing and tumbling, with speed, theme (dusk, night,
   sunrise) and seed settings on the Look tab.
 
