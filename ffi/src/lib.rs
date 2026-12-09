@@ -384,3 +384,135 @@ fn build_frame(sim: &Windmill, out: &mut Vec<f32>) {
         ]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use layout::*;
+
+    fn frame(h: *mut WmInstance) -> Vec<f32> {
+        unsafe {
+            let p = wm_frame(h);
+            assert!(!p.is_null());
+            std::slice::from_raw_parts(p, wm_frame_len(h) as usize).to_vec()
+        }
+    }
+
+    #[test]
+    fn null_handles_are_tolerated_everywhere() {
+        let h: *mut WmInstance = std::ptr::null_mut();
+        unsafe {
+            wm_destroy(h);
+            wm_reset(h, 5, 1, 0);
+            wm_resize(h, 10.0, 10.0);
+            wm_set_speed(h, 1.0);
+            wm_set_clockwise(h, 1);
+            wm_set_trail_seconds(h, 1.0);
+            wm_set_max_sounds_per_sec(h, 1.0);
+            wm_set_style(h, 0);
+            assert!(wm_style_json(h, 0).is_null());
+            assert_eq!(wm_text_len(h), 0);
+            assert_eq!(wm_add_point(h, 1.0, 1.0), -1);
+            assert_eq!(wm_step(h, 0.1), 0);
+            assert_eq!(wm_step_to_next_hit(h), 0);
+            assert!(wm_frame(h).is_null());
+            assert_eq!(wm_frame_len(h), 0);
+            assert_eq!(wm_render_note(h, 0, 0, 48_000.0), 0);
+            assert!(wm_audio_ptr(h).is_null());
+        }
+    }
+
+    #[test]
+    fn frame_length_matches_the_header_counts() {
+        unsafe {
+            let h = wm_create(800.0, 600.0, 12, 3, 0);
+            wm_set_style(h, 0);
+            wm_set_speed(h, 3.0);
+            for _ in 0..120 {
+                wm_step(h, 1.0 / 30.0);
+                let f = frame(h);
+                let n = |i: usize| f[i] as usize;
+                let expect = HEADER_LEN
+                    + n(POINT_COUNT) * POINT_STRIDE
+                    + n(EVENT_COUNT) * EVENT_STRIDE
+                    + n(SWEEP_COUNT) * SWEEP_STRIDE
+                    + n(CHORD_COUNT) * CHORD_STRIDE
+                    + n(RIPPLE_COUNT) * RIPPLE_STRIDE;
+                assert_eq!(f.len(), expect);
+                assert_eq!(n(POINT_COUNT), 12);
+                assert!((0.0..std::f32::consts::TAU + 1e-5).contains(&f[ANGLE]));
+                assert!(f.iter().all(|x| x.is_finite()));
+            }
+            wm_destroy(h);
+        }
+    }
+
+    #[test]
+    fn bad_arguments_do_not_corrupt_the_instance() {
+        unsafe {
+            // NaN / infinite / zero sizes and absurd counts must not hang or poison the state.
+            let h = wm_create(f32::NAN, f32::INFINITY, 0, 1, 77);
+            wm_resize(h, f32::NAN, f32::INFINITY);
+            wm_resize(h, 640.0, 480.0);
+            wm_reset(h, u32::MAX, 5, 9); // clamped to MAX_POINTS
+            wm_set_speed(h, f32::NAN);
+            wm_set_trail_seconds(h, f32::NEG_INFINITY);
+            wm_set_max_sounds_per_sec(h, f32::NAN);
+            wm_set_clockwise(h, 0);
+            assert_eq!(wm_step(h, f32::NAN), 0);
+            wm_set_style(h, u32::MAX);
+            assert!(wm_style_json(h, u32::MAX).is_null());
+            assert_eq!(wm_add_point(h, f32::NAN, 1.0), -4); // already full: MAX_POINTS
+            let f = frame(h);
+            assert_eq!(f[WIDTH], 640.0);
+            assert_eq!(f[POINT_COUNT] as usize, windmill_core::MAX_POINTS);
+            assert!(f.iter().all(|x| x.is_finite()));
+            wm_destroy(h);
+        }
+    }
+
+    #[test]
+    fn add_point_codes_style_json_and_audio() {
+        unsafe {
+            let h = wm_create(800.0, 600.0, 5, 2, 0);
+            assert_eq!(wm_add_point(h, -5.0, 10.0), -1);
+            let f = frame(h);
+            let (x, y) = (f[HEADER_LEN], f[HEADER_LEN + 1]);
+            assert_eq!(wm_add_point(h, x + 1.0, y), -2);
+            assert_eq!(wm_add_point(h, 400.5, 300.25), 5);
+            assert_eq!(frame(h)[POINT_COUNT], 6.0);
+
+            for i in 0..wm_style_count() {
+                let p = wm_style_json(h, i);
+                assert!(!p.is_null());
+                let bytes = std::slice::from_raw_parts(p, wm_text_len(h) as usize);
+                let text = std::str::from_utf8(bytes).unwrap();
+                assert!(text.starts_with('{') && text.ends_with('}'));
+            }
+
+            let n = wm_render_note(h, 1, wm_note_count() + 5, 44_100.0);
+            assert!(n > 0);
+            let s = std::slice::from_raw_parts(wm_audio_ptr(h), n as usize);
+            assert!(s.iter().all(|x| x.is_finite() && x.abs() <= 0.7 + 1e-6));
+            assert_eq!(wm_layout_version(), layout::VERSION);
+            wm_destroy(h);
+        }
+    }
+
+    #[test]
+    fn header_declares_every_export() {
+        // Keep windmill.h in sync with the exported functions.
+        let header = include_str!("../windmill.h");
+        let source = include_str!("lib.rs");
+        let mut exported: Vec<&str> = source
+            .lines()
+            .filter_map(|l| l.split("extern \"C\" fn ").nth(1))
+            .filter_map(|l| l.split('(').next())
+            .collect();
+        exported.sort_unstable();
+        assert!(exported.len() >= 20);
+        for name in exported {
+            assert!(header.contains(&format!("{name}(")), "{name} missing in windmill.h");
+        }
+    }
+}
