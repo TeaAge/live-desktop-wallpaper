@@ -596,6 +596,12 @@ mod tests {
         ask(MENU_PATH, MENU, "AboutToShow", vec![Value::I32(0)]);
         assert!(matches!(inbox.take()[..], [Command::Recheck]));
         drop(tray);
-        assert!(!host.bus("NameHasOwner", vec![Value::str(&item)]).unwrap().body.contains(&Value::Bool(true)), "the icon is gone");
+        // The bus notices the closed connection a moment later.
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut owned = || host.bus("NameHasOwner", vec![Value::str(&item)]).unwrap().body.contains(&Value::Bool(true));
+        while owned() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!owned(), "the icon is gone");
     }
 }
