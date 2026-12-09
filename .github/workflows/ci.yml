@@ -17,10 +17,13 @@ jobs:
         with:
           targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
-      - name: X server for the X11 tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+      - name: X server and software OpenGL for the Linux tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri
       - name: Tests
         run: cargo test --workspace --locked
+        env:
+          # The tests that need OpenGL fail instead of being skipped.
+          WINDMILL_REQUIRE_GL: "1"
       - name: Type-check the Windows code
         run: cargo check --workspace --all-targets --locked --target x86_64-pc-windows-gnu
   build:
