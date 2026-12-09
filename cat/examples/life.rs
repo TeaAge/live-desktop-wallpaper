@@ -2,8 +2,13 @@
 //!
 //! cargo run --release -p windmill-cat --example life -- out.gif [scenario]
 //! Scenarios: play (feather, treat, petting, ball, picked up), laser, mouse, box, day (text
-//! timeline). With SHOT=3,9.5 the frames at those seconds are also written as PNG next to `out`.
+//! timeline), sleep (she settles down for a long sleep; a pointer wakes her), moves (a table:
+//! how much each personality moves and sleeps; no GIF). CHARACTER=faul|ruhig|neugierig|
+//! verspielt|wild|zufall picks the personality, COAT and SEED the cat, LOOK=fell the drawn
+//! cat instead of the pixel one. With SHOT=3,9.5 the frames at those seconds are also written as PNG next to `out`.
+use windmill_cat::brain::Kind;
 use windmill_cat::math::*;
+use windmill_cat::mood::Character;
 use windmill_cat::raster::Image;
 use windmill_cat::rng::Rng;
 use windmill_cat::sim::{Cat, Event, Input, Settings};
@@ -91,14 +96,76 @@ fn cursor(frame: &mut [u8], p: V2, down: bool) {
     }
 }
 
+/// Eight hours at the computer (mouse, typing, breaks in turn, ten minutes each) on a full HD
+/// screen with two windows, eight cats: moving seconds, trips and sleep of one of them.
+fn eight_hours(character: Character, seed: u64) -> (f64, u32, f64) {
+    let d = Desk {
+        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
+        windows: vec![
+            Window { id: 1, rect: Rect::new(200.0, 700.0, 900.0, 1040.0), foreground: false, caption: 31.0, still: 500.0 },
+            Window { id: 2, rect: Rect::new(1000.0, 300.0, 1700.0, 900.0), foreground: true, caption: 31.0, still: 20.0 },
+        ],
+    };
+    let dt = 0.05;
+    let mut cat = Cat::new(Settings { seed, character, ..Settings::default() }, &d, None, 1_700_000_000.0);
+    let mut input = Input { now: 1_700_000_000.0, hour: 9.0, day: 1, cursor: v2(800.0, 500.0), ..Default::default() };
+    let mut r = Rng::new(5 + seed);
+    let (mut moving, mut trips, mut asleep) = (0.0, 0, 0.0);
+    let mut still = 100.0f32;
+    for i in 0..(8.0 * 3600.0 / dt) as usize {
+        let t = i as f32 * dt;
+        input.now += dt as f64;
+        input.hour = 9.0 + t / 3600.0;
+        match (t / 600.0) as u32 % 3 {
+            0 => {
+                input.cursor = input.cursor + v2(r.range(-6.0, 6.0), r.range(-4.0, 4.0));
+                input.cursor = v2(input.cursor.x.clamp(0.0, 1919.0), input.cursor.y.clamp(0.0, 1079.0));
+                (input.idle, input.keys) = (0.0, 100.0);
+            }
+            1 => (input.idle, input.keys) = (0.0, 0.5),
+            _ => (input.idle, input.keys) = (input.idle + dt, 1000.0),
+        }
+        cat.update(dt, &input);
+        if cat.body.busy_moving() {
+            moving += dt as f64;
+            trips += (still > 2.0) as u32;
+            still = 0.0;
+        } else {
+            still += dt;
+        }
+        if cat.is_asleep() {
+            asleep += dt as f64;
+        }
+    }
+    (moving, trips, asleep)
+}
+
+fn moves() {
+    println!("personality   moving s/h   trips/h   asleep min/h");
+    for character in Character::ALL {
+        let runs: Vec<_> = std::thread::scope(|s| {
+            let threads: Vec<_> = (1..=8).map(|seed| s.spawn(move || eight_hours(character, seed))).collect();
+            threads.into_iter().map(|t| t.join().expect("simulation")).collect()
+        });
+        let h = 8.0 * runs.len() as f64;
+        let sum = runs.iter().fold((0.0, 0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+        println!("{:<12}{:>11.1}{:>10.1}{:>15.1}", character.name(), sum.0 / h, sum.1 as f64 / h, sum.2 / h / 60.0);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("life.gif".into());
     let scenario = args.get(2).cloned().unwrap_or("play".into());
     let coat = std::env::var("COAT").ok().and_then(|s| s.parse().ok()).unwrap_or(0usize);
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7u64);
+    if scenario == "moves" {
+        return moves();
+    }
     let d = desk();
-    let settings = Settings { coat, seed, ..Settings::default() };
+    let character = Character::parse(&std::env::var("CHARACTER").unwrap_or_default());
+    let pixel = std::env::var("LOOK").map_or(true, |v| v != "fell");
+    let settings = Settings { coat, seed, character, pixel, ..Settings::default() };
     let now0 = 1_750_000_000.0;
     let mut cat = Cat::new(settings, &d, None, now0);
     let bg = background(&d);
@@ -111,6 +178,7 @@ fn main() {
     let total = match scenario.as_str() {
         "day" => 3600.0 * 3.0,
         "laser" => 40.0,
+        "sleep" => 70.0,
         "mouse" | "box" => 60.0,
         _ => 75.0,
     };
@@ -194,6 +262,17 @@ fn main() {
                 if at(71.0) {
                     input.button = false;
                     cat.event(Event::Release(input.cursor), &input);
+                }
+            }
+            "sleep" => {
+                input.cursor = v2(20.0, 20.0);
+                if at(1.0) {
+                    cat.suggest(Kind::Sleep);
+                }
+                if (50.0..53.0).contains(&t) {
+                    // The pointer brushes over her.
+                    let s = cat.placement().scale;
+                    input.cursor = v2(cat.pos().x + (t * 5.0).sin() * 4.0 * s, cat.pos().y - 6.0 * s);
                 }
             }
             "laser" => {

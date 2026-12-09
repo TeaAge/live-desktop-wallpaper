@@ -1,6 +1,7 @@
 //! The tray menu: what it lists and what each entry does. A port of `show_menu`, `scene_menu`,
 //! `command` and `status_line` of the Windows `app.rs`, with the same command ids.
 
+use windmill_cat::mood::Character;
 use windmill_core::STYLES;
 
 use super::State;
@@ -35,6 +36,7 @@ const ID_CAT: i32 = 608;
 const ID_FIT: i32 = 610;
 const ID_MONITORS: i32 = 620;
 const ID_DESIGN: i32 = 630;
+const ID_CHARACTER: i32 = 640;
 const ID_QUIT: i32 = 699;
 const ID_SCENE: i32 = 1000;
 const MAX_SCENES: usize = 900;
@@ -57,6 +59,7 @@ const SUB_FPS: i32 = 2012;
 const SUB_RESEED: i32 = 2013;
 const SUB_CYCLE: i32 = 2014;
 const SUB_DESIGN: i32 = 2015;
+const SUB_CHARACTER: i32 = 2016;
 const SUB_PER_MONITOR: i32 = 2100;
 const LABEL_STATUS: i32 = 3000;
 const LABEL_EXPERIMENTAL: i32 = 3100;
@@ -140,6 +143,8 @@ pub struct Facts<'a> {
     pub entries: &'a [library::Entry],
     pub autostart: bool,
     pub cat: bool,
+    /// The cat's personality, from `katze.ini`.
+    pub character: Character,
     /// Minutes after local midnight, for the schedule.
     pub minute: u32,
 }
@@ -260,6 +265,19 @@ pub fn build(f: &Facts) -> (Item, Scenes) {
     }
     root.submenu(design);
     root.check(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), f.cat);
+    let mut character = Menu::new(SUB_CHARACTER, tr("Charakter der Katze", "The cat's personality"));
+    for (i, k) in Character::ALL.iter().enumerate() {
+        let name = match k {
+            Character::Lazy => tr("Faul (schläft viel)", "Lazy (sleeps a lot)"),
+            Character::Calm => tr("Ruhig", "Calm"),
+            Character::Curious => tr("Neugierig", "Curious"),
+            Character::Playful => tr("Verspielt", "Playful"),
+            Character::Lively => tr("Wild (viel unterwegs)", "Lively (on the move a lot)"),
+            Character::Random => tr("Zufällig (je Katze)", "Random (per cat)"),
+        };
+        character.radio(ID_CHARACTER + i as i32, name, f.character == *k);
+    }
+    root.submenu(character);
     root.separator();
     root.item(ID_SETTINGS, tr("Einstellungen …", "Settings …"));
     root.item(ID_QUIT, tr("Beenden", "Quit"));
@@ -343,6 +361,7 @@ pub enum Effect {
     Send(Command),
     Autostart,
     Cat,
+    Character(Character),
     Settings,
 }
 
@@ -357,6 +376,8 @@ pub fn command(id: i32, state: &State, scenes: &Scenes) -> Option<Effect> {
         Some(Effect::Send(Command::SetWallpaper { screen, value }))
     } else if let Some(k) = index(ID_FIT, 2) {
         edit(move |s| s.fit = k as u32)
+    } else if let Some(k) = index(ID_CHARACTER, Character::ALL.len()) {
+        Some(Effect::Character(Character::ALL[k]))
     } else if let Some(k) = index(ID_DESIGN, 3) {
         edit(move |s| s.design = k as u32)
     } else if let Some(k) = index(ID_MONITORS, 3) {
@@ -421,7 +442,7 @@ mod tests {
     }
 
     fn built(state: &State) -> (Item, Scenes) {
-        build(&Facts { state, entries: &entries(), autostart: true, cat: false, minute: 0 })
+        build(&Facts { state, entries: &entries(), autostart: true, cat: false, character: Character::Calm, minute: 0 })
     }
 
     fn labels(item: &Item) -> Vec<&str> {
@@ -438,7 +459,7 @@ mod tests {
         let (root, _) = built(&state());
         assert_eq!(
             labels(&root),
-            ["Windmühle", "Klassisch · Wachsen: 3 %", "-", "Hintergrund", "Anpassung", "-", "Windmühle", "-", "Ton\tStrg+Alt+M", "Pause\tStrg+Alt+P", "Ruhen, wenn verdeckt", "Mit dem System starten", "Design", "Katze auf dem Desktop", "-", "Einstellungen …", "Beenden"]
+            ["Windmühle", "Klassisch · Wachsen: 3 %", "-", "Hintergrund", "Anpassung", "-", "Windmühle", "-", "Ton\tStrg+Alt+M", "Pause\tStrg+Alt+P", "Ruhen, wenn verdeckt", "Mit dem System starten", "Design", "Katze auf dem Desktop", "Charakter der Katze", "-", "Einstellungen …", "Beenden"]
         );
         assert!(!root.children[0].enabled && !root.children[1].enabled);
         assert_eq!(

@@ -272,7 +272,7 @@ pub fn urges(c: &Ctx, since: &dyn Fn(Kind) -> f32) -> Vec<(Kind, f32)> {
     let work = c.s.user == User::Working;
     let mut v = Vec::new();
     if !map.houses.is_empty() && since(Kind::House) > 900.0 {
-        v.push((Kind::House, 0.3 + (1.0 - n.energy) * 0.6 + (1.0 - me.bold) * 0.25 + if work { 0.1 } else { 0.0 }));
+        v.push((Kind::House, 0.4 + (1.0 - n.energy) * 0.6 + (1.0 - me.bold) * 0.25 + if work { 0.1 } else { 0.0 }));
     }
     if !map.posts.is_empty() && since(Kind::Scratch) > 600.0 {
         v.push((Kind::Scratch, 0.25 + n.groom * 0.25 + n.energy * 0.2 + me.playful * 0.2));

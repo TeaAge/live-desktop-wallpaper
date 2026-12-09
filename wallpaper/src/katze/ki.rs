@@ -860,7 +860,7 @@ impl Ki {
              - her needs: energy {e:.2}, wants to play {p:.2}, wants attention {a:.2} (0..1)\n\
              - affection for her human {aff:.0}/100, offended: {offended}, last played {played}\n\
              Decide how she feels and what she'd like to do in the next 20 minutes.\n\
-             Answer only with JSON: {{\"mood\": \"one word in {lang}\", \"weights\": {{\"rest\": 1.0, \"nap\": 1.0, \"groom\": 1.0, \"explore\": 1.0, \"watch\": 1.0, \"watchwork\": 1.0, \"invite\": 1.0, \"hunt\": 1.0, \"zoomies\": 1.0, \"chatter\": 1.0}}, \"thought\": \"\"}}\n\
+             Answer only with JSON: {{\"mood\": \"one word in {lang}\", \"weights\": {{\"rest\": 1.0, \"nap\": 1.0, \"sleep\": 1.0, \"groom\": 1.0, \"explore\": 1.0, \"watch\": 1.0, \"watchwork\": 1.0, \"invite\": 1.0, \"hunt\": 1.0, \"zoomies\": 1.0, \"chatter\": 1.0}}, \"thought\": \"\"}}\n\
              Weights from 0.5 (much less) to 1.6 (much more), 1.0 = as usual.\n\
              \"thought\" is usually empty. If it fits, at most 60 characters in {lang}: a kind, playful cat thought. Never a reproach, never guilt, never about the content of her human's work.",
             name = self.cfg.name,
@@ -977,7 +977,7 @@ impl Ki {
             let list: Vec<(Kind, f32)> = ws
                 .iter()
                 .filter_map(|(k, x)| Some((Kind::from_name(k)?, x.num()? as f32)))
-                .filter(|(k, _)| matches!(k, Kind::Rest | Kind::Nap | Kind::Groom | Kind::Explore | Kind::Watch | Kind::WatchWork | Kind::Invite | Kind::Hunt | Kind::Zoomies | Kind::Chatter))
+                .filter(|(k, _)| matches!(k, Kind::Rest | Kind::Nap | Kind::Sleep | Kind::Groom | Kind::Explore | Kind::Watch | Kind::WatchWork | Kind::Invite | Kind::Hunt | Kind::Zoomies | Kind::Chatter))
                 .map(|(k, x)| (k, x.clamp(0.5, 1.6)))
                 .collect();
             if !list.is_empty() {

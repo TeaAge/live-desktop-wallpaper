@@ -25,7 +25,7 @@ use crate::win32::*;
 use windmill_cat::brain::Kind;
 use windmill_cat::coat::COATS;
 use windmill_cat::math::v2;
-use windmill_cat::mood::{Sensitivity, Stage, TREATS_PER_DAY};
+use windmill_cat::mood::{Character, Sensitivity, Stage, TREATS_PER_DAY};
 use windmill_cat::raster::Image;
 use windmill_cat::sim::{Cat, Event, Input, Reply, Settings};
 use windmill_cat::toys::ToyKind;
@@ -66,6 +66,7 @@ const ID_HIDE: u32 = 22;
 const ID_SIZE: u32 = 100;
 const ID_COAT: u32 = 120;
 const ID_SENS: u32 = 140;
+const ID_CHARACTER: u32 = 150;
 const ID_SOUND_PLAY: u32 = 160;
 const ID_SOUND_ALWAYS: u32 = 161;
 const ID_QUALITY: u32 = 170;
@@ -493,7 +494,7 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         return tr("schläft im Körbchen", "is asleep in her basket");
     }
     if asleep {
-        return tr("schläft", "is asleep");
+        return if kind == Kind::Sleep { tr("schläft tief", "is fast asleep") } else { tr("schläft", "is asleep") };
     }
     match kind {
         Kind::Rest => tr("ruht sich aus", "is resting"),
@@ -549,6 +550,19 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Scratch => tr("kratzt am Kratzbaum", "is scratching the post"),
         Kind::Perch => tr("sitzt hoch oben", "is sitting up high"),
         Kind::Happy => tr("freut sich", "is happy"),
+        Kind::Sleep => tr("legt sich schlafen", "is settling down to sleep"),
+    }
+}
+
+/// The menu entry for a personality, German and English.
+fn character_label(c: Character) -> (&'static str, &'static str) {
+    match c {
+        Character::Lazy => ("Faul (schläft viel)", "Lazy (sleeps a lot)"),
+        Character::Calm => ("Ruhig", "Calm"),
+        Character::Curious => ("Neugierig", "Curious"),
+        Character::Playful => ("Verspielt", "Playful"),
+        Character::Lively => ("Wild (viel unterwegs)", "Lively (on the move a lot)"),
+        Character::Random => ("Zufällig (je Katze)", "Random (per cat)"),
     }
 }
 
@@ -562,6 +576,7 @@ fn cat_settings(c: &Config) -> Settings {
         size: c.size,
         coat: c.coat % COATS.len(),
         seed: c.seed,
+        character: Character::parse(&c.character),
         sensitivity: Sensitivity::parse(&c.sensitivity),
         sounds: c.sounds,
         play_sounds: c.play_sounds,
@@ -659,6 +674,8 @@ impl Companion {
             cfg.sounds = template.sounds;
             cfg.save(&path).map_err(|e| e.to_string())?;
         }
+        // The personality chosen in the menu is for all of them.
+        cfg.character = template.character.clone();
         let memory_path = dir.join(format!("katze-{slot}-gedaechtnis.txt"));
         let memory = std::fs::read_to_string(&memory_path).ok();
         let cat = Cat::new(cat_settings(&cfg), &Self::scale_desk(desk, template.size, cfg.size), memory.as_deref(), now);
@@ -1735,6 +1752,15 @@ impl App {
         if self.cfg.companions != old.companions {
             self.refresh_companions();
         }
+        if self.cfg.character != old.character {
+            for c in &mut self.companions {
+                c.cfg.character = self.cfg.character.clone();
+                c.cat.settings.character = Character::parse(&self.cfg.character);
+            }
+            if let Some(v) = self.visitor.as_mut() {
+                v.cat.settings.character = Character::parse(&self.cfg.character);
+            }
+        }
         if self.cfg.size != old.size || self.cfg.primary_only != old.primary_only {
             self.watch.size = self.cfg.size;
             self.watch.primary_only = self.cfg.primary_only;
@@ -2001,6 +2027,13 @@ impl App {
             coat.item(ID_COAT + i as u32, tr(co.name_de, co.name_en), c.coat % COATS.len() == i, true);
         }
         set.submenu(tr("Fell", "Coat"), coat);
+        let character = Menu::new();
+        let chosen = Character::parse(&c.character);
+        for (i, k) in Character::ALL.iter().enumerate() {
+            let (de, en) = character_label(*k);
+            character.item(ID_CHARACTER + i as u32, tr(de, en), chosen == *k, true);
+        }
+        set.submenu(tr("Charakter", "Personality"), character);
         let sens = Menu::new();
         for (i, (de, en)) in [("Nie beleidigt", "Never offended"), ("Gelassen", "Relaxed"), ("Normal", "Normal"), ("Diva", "Diva")].iter().enumerate() {
             sens.item(ID_SENS + i as u32, tr(de, en), c.sensitivity == SENSITIVITIES[i], true);
@@ -2156,6 +2189,10 @@ impl App {
             }
             x if (ID_COAT..ID_COAT + COATS.len() as u32).contains(&x) => {
                 c.coat = (x - ID_COAT) as usize;
+                self.apply(c, true);
+            }
+            x if (ID_CHARACTER..ID_CHARACTER + Character::ALL.len() as u32).contains(&x) => {
+                c.character = Character::ALL[(x - ID_CHARACTER) as usize].name().to_string();
                 self.apply(c, true);
             }
             x if (ID_SENS..ID_SENS + 4).contains(&x) => {

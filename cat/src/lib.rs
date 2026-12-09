@@ -28,6 +28,7 @@ pub mod raster;
 pub mod rig;
 pub mod rng;
 pub mod sim;
+pub mod sleep;
 pub mod slide;
 pub mod encounter;
 pub mod group;

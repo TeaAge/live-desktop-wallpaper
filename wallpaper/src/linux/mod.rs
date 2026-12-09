@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windmill_cat::math::v2;
-use windmill_cat::mood::Sensitivity;
+use windmill_cat::mood::{Character, Sensitivity};
 use windmill_cat::sim::{Cat, Event, Input, Settings};
 use windmill_cat::coat::COATS;
 
@@ -203,6 +203,7 @@ fn cat_settings(c: &Config) -> Settings {
         size: c.size,
         coat: c.coat % COATS.len(),
         seed: c.seed,
+        character: Character::parse(&c.character),
         sensitivity: Sensitivity::parse(&c.sensitivity),
         sounds: c.sounds,
         play_sounds: c.play_sounds,
@@ -248,6 +249,8 @@ fn cat_main() -> Result<(), String> {
     let mut last_sense = Instant::now();
     let mut last_save = Instant::now();
     let mut last_raise = Instant::now();
+    let changed_at = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut cfg_stamp = changed_at(&cfg_path);
     let mut last_key = 1e9f32;
     let mut was_down = false;
     let mut pressing = false;
@@ -296,6 +299,12 @@ fn cat_main() -> Result<(), String> {
         if last_raise.elapsed() >= Duration::from_secs(2) {
             last_raise = Instant::now();
             sprite.raise(&x);
+            // The tray writes her personality into katze.ini.
+            let stamp = changed_at(&cfg_path);
+            if stamp != cfg_stamp {
+                cfg_stamp = stamp;
+                cat.settings.character = Character::parse(&Config::load(&cfg_path).character);
+            }
         }
         x.flush();
 
