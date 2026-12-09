@@ -28,7 +28,7 @@ mod slide;
 mod sprite;
 
 #[cfg(windows)]
-pub use host::{call, game_in_front, is_embedded_here, open_menu, run, run_embedded, running, set_wanted, start, stop, take_note, uninstall, wanted, ARG};
+pub use host::{call, dismiss, game_in_front, is_embedded_here, open_menu, run, run_embedded, running, set_wanted, start, stop, take_note, uninstall, wanted, ARG};
 
 /// The tray icon: a cat's head in her coat colour, with ears and two eyes.
 /// `size`×`size` pixels, BGRA with straight alpha (like the windmill icon).

@@ -365,6 +365,14 @@ pub fn stop() -> bool {
     running() == 0
 }
 
+/// Ask the running cat to go, without waiting for her.
+pub fn dismiss() {
+    let h = running();
+    if h != 0 {
+        unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
+    }
+}
+
 /// Remove what the cat set up outside the settings folder (her autostart entry).
 pub fn uninstall() {
     stop();
@@ -1197,6 +1205,8 @@ impl App {
             self.input.fullscreen = self.fullscreen;
             self.input.away = self.away || self.display_off;
             self.check_config_file();
+            // Switched off while she was still starting, or in the file by hand.
+            self.quit |= !self.cfg.enabled;
             let stamp = settings::stamp(&settings::path());
             if stamp != self.theme_stamp {
                 self.theme_stamp = stamp;
@@ -1208,12 +1218,15 @@ impl App {
         let due = if visible { since > Duration::from_secs(1) || self.desk_dirty && since > Duration::from_millis(30) } else { since > Duration::from_secs(5) };
         if due {
             let desk = self.watch.sense(self.input.now);
-            self.cat.set_desk(&desk);
-            for c in &mut self.companions {
-                c.cat.set_desk(&Companion::scale_desk(&desk, self.cfg.size, c.cfg.size));
-            }
-            if let Some(v) = self.visitor.as_mut() {
-                v.cat.set_desk(&desk);
+            // Without a single monitor the world would be inside out: keep the last one.
+            if !desk.monitors.is_empty() {
+                self.cat.set_desk(&desk);
+                for c in &mut self.companions {
+                    c.cat.set_desk(&Companion::scale_desk(&desk, self.cfg.size, c.cfg.size));
+                }
+                if let Some(v) = self.visitor.as_mut() {
+                    v.cat.set_desk(&desk);
+                }
             }
             self.last_sense = Instant::now();
             self.desk_dirty = false;
@@ -2204,11 +2217,12 @@ impl App {
                 }
             }
             x if (ID_DESIGN..ID_DESIGN + 3).contains(&x) => {
-                // The same `design` key the wallpaper uses; both processes watch the file.
+                // The same `design` key the wallpaper uses; it has to be told to read it again.
                 let path = settings::path();
                 let mut s = settings::Settings::load(&path);
                 s.design = x - ID_DESIGN;
                 let _ = s.save(&path);
+                crate::install::reload_settings();
                 self.theme_stamp = settings::stamp(&path);
                 self.refresh_theme();
             }
