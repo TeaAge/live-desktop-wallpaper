@@ -281,7 +281,6 @@ pub fn run() -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<(Pick, Result<Option<PathBuf>, String>)>();
     let mut look = system_look();
     let mut launcher = Launcher::new(Env { monitors, refresh });
-    launcher.ask_language();
 
     conn.map_window(win).map_err(failed)?;
     let mut screen = Screen { conn, win, gc, canvas: Canvas::new(w, h), text, scale, dark_bar: None, bytes: Vec::new() };

@@ -127,11 +127,9 @@ Clicking „Starten“ (Start) copies the program to `%LOCALAPPDATA%\Programs\Wi
 menu entry, configures Windmühle to start with Windows (optional), and launches it immediately.
 Dropping a file onto the executable immediately sets it as the wallpaper.
 
-On a fresh install the program first asks for the language (German or English, preselected from
-the Windows display language). The choice is saved in the settings and used for the settings
-window, the tray menu, the update and uninstall dialogs, the Start menu entry and the
-“Apps & Features” entry. Changing the language later in the settings window updates the Start
-menu entry and the “Apps & Features” entry too.
+The program speaks the language Windows is set to: German on a German system, else English. It
+does not ask. The language can be changed in the settings window, which also updates the Start
+menu entry and the “Apps & Features” entry.
 
 ![Settings window](docs/launcher.png)
 
@@ -425,13 +423,11 @@ Unabhängig davon lebt auf dem Desktop eine Katze (siehe [docs/KATZE.md](docs/KA
 englisch).
 
 **Installation:** `Windmuehle.exe` von den
-[Releases](https://github.com/TeaAge/windmill/releases/latest) herunterladen und starten. Beim
-ersten Start fragt das Programm nach der Sprache (Deutsch oder English, vorbelegt nach der
-Windows-Anzeigesprache). Ein Klick auf „Starten“ kopiert das Programm nach
+[Releases](https://github.com/TeaAge/windmill/releases/latest) herunterladen und starten. Das
+Programm nimmt die Sprache von Windows (Deutsch, sonst Englisch). Ein Klick auf „Starten“ kopiert das Programm nach
 `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen Startmenü-Eintrag an, richtet auf Wunsch den
-Autostart ein und startet die Windmühle sofort. Das geht ohne Administratorrechte. Die
-gewählte Sprache gilt auch für Update und Deinstallation sowie für den Startmenü- und den
-„Apps & Features“-Eintrag; in den Einstellungen lässt sie sich später ändern. Windows meldet
+Autostart ein und startet die Windmühle sofort. Das geht ohne Administratorrechte. In den
+Einstellungen lässt sich die Sprache ändern. Windows meldet
 bei neuen, unsignierten Programmen „Der Computer wurde durch Windows geschützt“: auf „Weitere
 Informationen“ und dann „Trotzdem ausführen“ klicken.
 
