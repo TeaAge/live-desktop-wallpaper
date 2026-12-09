@@ -448,7 +448,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// Local hour of the day and local day number.
-fn local_time() -> (f32, i64) {
+pub(super) fn local_time() -> (f32, i64) {
     let mut st = SYSTEMTIME::default();
     unsafe { GetLocalTime(&mut st) };
     let hour = st.wHour as f32 + st.wMinute as f32 / 60.0 + st.wSecond as f32 / 3600.0;
@@ -908,6 +908,7 @@ impl App {
 
         let now = unix_now();
         let mut watch = DeskWatch::new(cfg.size, cfg.primary_only);
+        watch.pixel = cfg.pixel;
         let desk = watch.sense(now);
         log(&format!("{} Monitor(e), {} Fenster", desk.monitors.len(), desk.windows.len()));
         let memory = std::fs::read_to_string(&mem_path).ok();
@@ -1735,8 +1736,9 @@ impl App {
         if self.cfg.companions != old.companions {
             self.refresh_companions();
         }
-        if self.cfg.size != old.size || self.cfg.primary_only != old.primary_only {
+        if self.cfg.size != old.size || self.cfg.primary_only != old.primary_only || self.cfg.pixel != old.pixel {
             self.watch.size = self.cfg.size;
+            self.watch.pixel = self.cfg.pixel;
             self.watch.primary_only = self.cfg.primary_only;
             self.desk_dirty = true;
             self.last_sense = Instant::now() - Duration::from_secs(2);

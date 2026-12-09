@@ -33,6 +33,8 @@ pub struct DeskWatch {
     seen: HashMap<isize, (RECT, f64)>,
     last_fg: HWND,
     pub size: f32,
+    /// The pixel look is on.
+    pub pixel: bool,
     pub primary_only: bool,
 }
 
@@ -79,7 +81,7 @@ pub fn program_name(hwnd: HWND) -> Option<String> {
 
 impl DeskWatch {
     pub fn new(size: f32, primary_only: bool) -> DeskWatch {
-        DeskWatch { dwm: dwm_get_window_attribute(), own_pid: unsafe { GetCurrentProcessId() }, seen: HashMap::new(), last_fg: 0, size, primary_only }
+        DeskWatch { dwm: dwm_get_window_attribute(), own_pid: unsafe { GetCurrentProcessId() }, seen: HashMap::new(), last_fg: 0, size, pixel: true, primary_only }
     }
 
     fn cloaked(&self, hwnd: HWND) -> bool {
@@ -136,6 +138,7 @@ impl DeskWatch {
         struct Ctx {
             list: Vec<(Monitor, bool)>,
             size: f32,
+            pixel: bool,
         }
         unsafe extern "system" fn add(mon: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
             let ctx = &mut *(lp as *mut Ctx);
@@ -143,11 +146,15 @@ impl DeskWatch {
             if GetMonitorInfoW(mon, &mut info) != 0 {
                 let dpi = monitor_dpi(mon) as f32;
                 let r = |r: RECT| Rect::new(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
-                ctx.list.push((Monitor { rect: r(info.rcMonitor), work: r(info.rcWork), scale: ctx.size * PX_PER_CM * dpi / 96.0 }, info.dwFlags & MONITORINFOF_PRIMARY != 0));
+                let rect = r(info.rcMonitor);
+                // The pixel look takes its size from the cat house wallpaper, so a cat is as
+                // big on a window as in the room; the drawn look follows the DPI setting.
+                let scale = if ctx.pixel { windmill_cat::sprites::pixel_scale(rect.h(), ctx.size) } else { ctx.size * PX_PER_CM * dpi / 96.0 };
+                ctx.list.push((Monitor { rect, work: r(info.rcWork), scale }, info.dwFlags & MONITORINFOF_PRIMARY != 0));
             }
             1
         }
-        let mut ctx = Ctx { list: Vec::new(), size: self.size };
+        let mut ctx = Ctx { list: Vec::new(), size: self.size, pixel: self.pixel };
         unsafe { EnumDisplayMonitors(0, std::ptr::null(), add, &mut ctx as *mut Ctx as LPARAM) };
         // Primary first, then left to right (the cat starts on the primary monitor).
         ctx.list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.rect.l.total_cmp(&b.0.rect.l)));

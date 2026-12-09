@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use windmill_cat::house::{walk_to_edge, HouseMemory};
-use windmill_cat::sprites::{tint_for, Clip, Sprites, Tint, CELL, FOOT};
+use windmill_cat::sprites::{ambient, daylight, light_hour, pixel_zoom, shadow_at, shadow_strength, tint_for, Act, Clip, Sprites, CELL, FOOT, HOUSE_COATS};
 
 use crate::house_protocol::{Intent, Mood, Request, Resident, RoomMap};
 
@@ -20,7 +20,6 @@ use crate::win32::{GetLocalTime, SYSTEMTIME};
 
 type Rgb = [u8; 3];
 
-const ROWS: f32 = 180.0;
 const WALK: f32 = 14.0;
 const RUN: f32 = 42.0;
 
@@ -103,7 +102,7 @@ fn light_at(x: i32, y: i32, room: &Room, hour: f32) -> [f32; 4] {
     let dy = (y - (room.floor - 30)) as f32;
     let d = (dx * dx / 4900.0 + dy * dy / 5000.0).sqrt();
     let glow = (1.0 - day) * (1.0 - d).max(0.0) * 0.45;
-    [(0.45 + 0.55 * day) * (1.0 - glow), glow * 255.0, glow * 214.0, glow * 150.0]
+    [ambient(hour) * (1.0 - glow), glow * 255.0, glow * 214.0, glow * 150.0]
 }
 
 fn apply_light(c: Rgb, light: [f32; 4]) -> Rgb {
@@ -463,13 +462,6 @@ impl Room {
     }
 }
 
-/// 0 at night, 1 in daylight, smooth at dawn and dusk.
-fn daylight(hour: f32) -> f32 {
-    let up = ((hour - 6.0) / 1.5).clamp(0.0, 1.0);
-    let down = ((20.5 - hour) / 1.5).clamp(0.0, 1.0);
-    up.min(down)
-}
-
 fn sky(hour: f32, t: f32) -> Rgb {
     let day = mix([110, 170, 222], [176, 214, 236], t);
     let night = mix([14, 18, 40], [34, 40, 72], t);
@@ -573,8 +565,8 @@ pub struct CatHouse {
 impl CatHouse {
     pub fn new(area: Area) -> Result<CatHouse, String> {
         let mut looks = Vec::new();
-        for cat in 0..6 {
-            looks.push(Sprites::load(Tint { cat, hue: 0.0, mul: [1.0; 3] })?);
+        for coat in HOUSE_COATS {
+            looks.push(Sprites::for_coat(coat)?);
         }
         // The pack's little "meow" bubble: three frames of 16×16.
         let (mw, mh, mpx) = windmill_cat::unpng::decode(include_bytes!("../../../cat/assets/petcats/Meow-VFX.png"))?;
@@ -620,7 +612,7 @@ impl CatHouse {
     }
 
     fn layout(&mut self, tw: u32, th: u32) {
-        let zoom = (th as f32 / ROWS).round().max(2.0);
+        let zoom = pixel_zoom(th as f32) as f32;
         let (w, h) = ((tw as f32 / zoom).ceil() as i32, (th as f32 / zoom).ceil() as i32);
         if self.room.as_ref().is_some_and(|r| (r.w, r.h) == (w, h)) && self.zoom == zoom {
             return;
@@ -1178,39 +1170,34 @@ impl CatHouse {
         }
     }
 
-    /// The strip and frame for a cat's state.
+    /// The strip and frame for a cat's state, timed like the desktop cat's.
     fn frame_of(&self, p: &Pet) -> (Clip, usize) {
         let sp = Self::sprites_for(self.guest.as_ref(), &self.looks, p);
-        let f = |clip: Clip, fps: f32, t: f32| (clip, (t * fps) as usize % sp.len(clip).max(1));
-        match p.st {
-            St::Idle(_) => f(Clip::Idle, 7.0, p.t),
-            St::Sit(_) => (Clip::Sitting, 0),
-            St::LieDown => (Clip::Laying, ((p.t * 11.0) as usize).min(sp.len(Clip::Laying) - 1)),
-            St::GetUp => {
-                let n = sp.len(Clip::Laying);
-                (Clip::Laying, n - 1 - ((p.t * 12.0) as usize).min(n - 1))
-            }
-            St::Lie(_, true) => (if (p.t * 0.7) as u32 % 2 == 0 { Clip::Sleep1 } else { Clip::Sleep2 }, 0),
-            St::Lie(_, false) => (Clip::Laying, sp.len(Clip::Laying) - 1),
-            St::Groom(_) => match ((p.t / 2.0) as u32) % 3 {
-                0 => f(Clip::Lick1, 8.0, p.t),
-                1 => f(Clip::Lick2, 8.0, p.t),
-                _ => f(Clip::Itch, 9.0, p.t),
-            },
-            St::Stretch => (Clip::Stretching, ((p.t * 9.0) as usize).min(sp.len(Clip::Stretching) - 1)),
-            St::Welcome | St::Scratch => f(Clip::Stretching, 12.0, p.t),
-            St::Greet => f(Clip::Idle, 4.0, p.t),
-            St::Meow => f(Clip::Meow, 8.0, p.t),
-            St::Walk { run: true, .. } => f(Clip::Run, 14.0, p.t),
-            St::Walk { .. } | St::Enter(_) | St::Emerge(_) => f(Clip::Walk, 10.0, p.t),
-            St::Jump { .. } => (Clip::Run, 3),
-            St::Inside(_) => (Clip::Idle, 0),
-        }
+        let cycle = |clip: Clip, fps: f32| (clip, (p.t * fps) as usize % sp.len(clip).max(1));
+        let act = match p.st {
+            St::Idle(_) => Act::Idle,
+            St::Sit(_) => Act::Sit,
+            St::LieDown => Act::LieDown,
+            St::GetUp => Act::GetUp,
+            St::Lie(_, true) => Act::Sleep,
+            St::Lie(_, false) => Act::Lie,
+            St::Groom(_) => Act::Groom,
+            St::Stretch => Act::Stretch,
+            St::Welcome => return cycle(Clip::Stretching, 12.0),
+            St::Scratch => Act::Scratch,
+            St::Greet => return cycle(Clip::Idle, 4.0),
+            St::Meow => Act::Meow,
+            St::Walk { run: true, .. } => Act::Run(RUN),
+            St::Walk { .. } | St::Enter(_) | St::Emerge(_) => Act::Walk(WALK),
+            St::Jump { .. } => Act::Air,
+            St::Inside(_) => return (Clip::Idle, 0),
+        };
+        sp.show(act, p.t)
     }
 
     fn draw(&mut self, hour: f32) {
         let Some(room) = self.room.as_ref() else { return };
-        let key = (room.w, room.h, (hour * 4.0) as i32);
+        let key = (room.w, room.h, (light_hour(hour) * 4.0) as i32);
         if self.bg.is_none() || self.bg_key != key {
             let hour = key.2 as f32 / 4.0;
             self.lighting = Rc::new((0..room.h).flat_map(|y| (0..room.w).map(move |x| light_at(x, y, room, hour))).collect());
@@ -1240,7 +1227,7 @@ impl CatHouse {
             }
         }
         // Shadows lie on the room before any cat is drawn, even when two cats overlap.
-        let shadow_strength = 0.12 + 0.14 * (1.0 - daylight(hour));
+        let strength = shadow_strength(hour);
         for &i in &order {
             let p = &self.pets[i];
             if p.behind.is_some() || matches!(p.st, St::Jump { .. }) {
@@ -1249,15 +1236,15 @@ impl CatHouse {
             let (sx, sy) = (p.x.round() as i32, p.y.round() as i32);
             for dy in -1i32..=1 {
                 for dx in -8i32..=8 {
-                    let d = (dx as f32 / 8.0).powi(2) + (dy as f32 / 2.0).powi(2);
+                    let weight = shadow_at(dx, dy);
                     let (x, y) = (sx + dx, sy + dy);
                     let on_surface = p.level.map_or(y >= room.floor, |lv| {
                         let platform = &room.levels[lv];
                         x >= platform.x0 && x < platform.x1 && y >= platform.y && y < platform.y + 4
                     });
-                    if d < 1.0 && on_surface && x >= 0 && y >= 0 && x < room.w && y < room.h {
+                    if weight > 0.0 && on_surface && x >= 0 && y >= 0 && x < room.w && y < room.h {
                         let index = (y as usize * self.canvas.w + x as usize) * 4;
-                        let shade = 1.0 - (1.0 - d) * shadow_strength;
+                        let shade = 1.0 - weight * strength;
                         for value in &mut self.canvas.px[index..index + 3] {
                             *value = (*value as f32 * shade) as u8;
                         }
@@ -1378,6 +1365,7 @@ impl Scene for CatHouse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windmill_cat::sprites::{compose_lit, pixel_scale, zoom_for_scale, Light};
 
     /// Canvas pixels a walking cat covers with her foot point at (x, y).
     fn walk_pixels(sp: &Sprites, frame: usize, x: i32, y: i32, left: bool) -> Vec<(i32, i32)> {
@@ -1507,6 +1495,122 @@ mod tests {
         }
         assert!(seen_on_floor, "the resident left through the doorway");
         assert!(s.resident().is_none());
+    }
+
+    /// A room on a 1080p monitor with only the cat of pack look `look` in it, standing or
+    /// sitting well away from the lamp.
+    fn lone_cat(coat: Option<usize>, look: usize, st: St) -> CatHouse {
+        let mut s = CatHouse::new(Area { w: 1920, h: 1080, scale: 1.0, hwnd: 0 }).unwrap();
+        if let Some(coat) = coat {
+            assert!(s.exchange_guest(Some(Request { ticket: 1, room: 1, intent: Intent::Enter, coat, ..Request::default() }), true));
+        }
+        for p in &mut s.pets {
+            p.st = St::Inside(1000.0);
+            p.behind = None;
+            p.level = None;
+            if p.look == look {
+                (p.st, p.x, p.y, p.left, p.t) = (st, 120.0, 160.0, false, 0.0);
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn a_coat_looks_the_same_in_the_room_and_on_the_desktop() {
+        // Every resident (her own coat) and every coat the desktop cat can bring along.
+        let residents = HOUSE_COATS.iter().map(|&coat| (None, coat));
+        let guests = (0..windmill_cat::coat::COATS.len()).map(|coat| (Some(coat), coat));
+        for (guest, coat) in residents.chain(guests) {
+            let mut s = lone_cat(guest, tint_for(coat).cat, St::Sit(1000.0));
+            assert_eq!(s.zoom as usize, zoom_for_scale(pixel_scale(1080.0, 1.0)), "pixel size");
+            let sprites = Sprites::for_coat(coat).unwrap();
+            for hour in [12.0, 23.0] {
+                s.draw(hour);
+                let mut desk = Vec::new();
+                let (w, h, _) = compose_lit(sprites.frame(Clip::Sitting, 0), 1, false, 0, Light::at(hour, true), &mut desk);
+                let mut bare = Canvas::new(s.canvas.w, s.canvas.h);
+                bare.px.copy_from_slice(&s.bg.as_ref().unwrap().px);
+                for &(i, color) in &s.fronts {
+                    bare.px[i..i + 3].copy_from_slice(&color);
+                }
+                // Find where the composed picture lies on the room picture.
+                let mut plain = Vec::new();
+                let (_, _, foot) = compose_lit(sprites.frame(Clip::Sitting, 0), 1, false, 0, Light::at(hour, true), &mut plain);
+                let (ox, oy) = (120 - (foot.0), 160 - foot.1);
+                for y in 0..h {
+                    for x in 0..w {
+                        let p = &desk[(y * w + x) * 4..][..4];
+                        let i = ((oy + y as i32) as usize * s.canvas.w + (ox + x as i32) as usize) * 4;
+                        let under = &bare.px[i..i + 3];
+                        for c in 0..3 {
+                            let seen = (p[2 - c] as u32 + under[c] as u32 * (255 - p[3] as u32) / 255).min(255) as i32;
+                            let room = i32::from(s.canvas.px[i + c]);
+                            let tolerance = if p[3] == 255 { 0 } else { 2 };
+                            assert!((seen - room).abs() <= tolerance, "coat {coat} guest {guest:?} hour {hour} at {x},{y}: {seen} / {room}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// With `WM_CATHOUSE_PNG=<folder>` set, writes house cats and desktop cats of the same coats
+    /// side by side (by day above, at night below), at 1080p.
+    #[test]
+    fn side_by_side_picture() {
+        use windmill_cat::sim::{Cat, Input, Settings};
+        use windmill_cat::world::{Desk, Monitor, Rect};
+        let Ok(dir) = std::env::var("WM_CATHOUSE_PNG") else { return };
+        let (zoom, x0, y0, cw, ch) = (6usize, 4usize, 126usize, 228usize, 46usize);
+        let (w, h) = (cw * zoom, 2 * ch * zoom);
+        let mut out = vec![255u8; w * h * 4];
+        let desk = Desk {
+            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: pixel_scale(1080.0, 1.0) }],
+            windows: Vec::new(),
+        };
+        // Pairs: the house cat, then the desktop cat of the same coat.
+        let coats = [HOUSE_COATS[0], HOUSE_COATS[5], HOUSE_COATS[1]];
+        for (row, hour) in [12.0f32, 23.0].into_iter().enumerate() {
+            let mut s = lone_cat(None, tint_for(coats[0]).cat, St::Idle(1000.0));
+            for p in &mut s.pets {
+                if let Some(k) = coats.iter().position(|&c| tint_for(c).cat == p.look) {
+                    (p.st, p.x, p.y, p.left, p.t) = (St::Sit(1000.0), 34.0 + 72.0 * k as f32, 162.0, false, 0.0);
+                }
+            }
+            s.draw(hour);
+            for y in 0..ch * zoom {
+                for x in 0..w {
+                    let i = ((y0 + y / zoom) * s.canvas.w + x0 + x / zoom) * 4;
+                    out[((row * ch * zoom + y) * w + x) * 4..][..3].copy_from_slice(&s.canvas.px[i..i + 3]);
+                }
+            }
+            for (k, &coat) in coats.iter().enumerate() {
+                let mut cat = Cat::new(Settings { coat, ..Settings::default() }, &desk, None, 1_700_000_000.0);
+                let mut input = Input { now: 1_700_000_000.0, hour, day: 1, keys: 1e4, idle: 5.0, ..Default::default() };
+                for _ in 0..90 {
+                    input.now += 1.0 / 30.0;
+                    cat.update(1.0 / 30.0, &input);
+                }
+                let pos = cat.pos();
+                let (img, at) = cat.render().expect("desktop cat");
+                let foot = (((34 + 72 * k + 36 - x0) * zoom) as i32, ((row * ch + 162 - y0) * zoom) as i32);
+                let (ox, oy) = (foot.0 + at.0 - pos.x.round() as i32, foot.1 + at.1 - pos.y.round() as i32);
+                for y in 0..img.h {
+                    for x in 0..img.w {
+                        let p = &img.px[(y * img.w + x) * 4..][..4];
+                        let (tx, ty) = (ox + x as i32, oy + y as i32);
+                        if p[3] == 0 || tx < 0 || ty < 0 || tx as usize >= w || ty as usize >= h {
+                            continue;
+                        }
+                        let d = &mut out[(ty as usize * w + tx as usize) * 4..][..3];
+                        for c in 0..3 {
+                            d[c] = (p[2 - c] as u32 + d[c] as u32 * (255 - p[3] as u32) / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::write(format!("{dir}/cats-side-by-side.png"), windmill_cat::png::encode_rgba(w, h, &out)).unwrap();
     }
 
     #[test]

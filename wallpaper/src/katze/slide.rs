@@ -126,6 +126,9 @@ impl SlideHost {
         }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
         a.slide.draw(sp, a.zoom, a.width, a.mon.h() as usize, &mut self.img);
+        // As dark as the other cats at this hour.
+        let light = windmill_cat::sprites::Light::at(super::host::local_time().0, false);
+        windmill_cat::sprites::dim(&mut self.img.px, light.ambient);
         let at = (a.x - a.width as i32 / 2, a.mon.t as i32);
         self.sprite.show(&self.img, at, 1.0);
         // Another always-on-top window (a fullscreen player) may have come up since.
@@ -149,9 +152,9 @@ impl SlideHost {
             }
         }
         let rng: &mut Rng = self.sched.rng();
-        // One random monitor per visit; its own scale handles different DPI.
+        // One random monitor per visit; its own scale sets the size.
         let mon = &desk.monitors[rng.below(desk.monitors.len())];
-        let zoom = ((mon.scale / 0.45).round() as usize).clamp(2, 12);
+        let zoom = windmill_cat::sprites::zoom_for_scale(mon.scale);
         let r = mon.rect;
         let x = (r.l + r.w() * rng.range(0.08, 0.92)) as i32;
         let (_, cat_h) = Slide::cat_size(&self.sprites.as_ref().unwrap().1, zoom);
