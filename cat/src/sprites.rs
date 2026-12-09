@@ -476,63 +476,61 @@ pub fn dreaming(f: &Frame, d: &crate::sleep::Dream) -> Frame {
     Frame { px }
 }
 
+/// Her sitting side-on with straight front legs, a frame of the pack's lying-down animation:
+/// the picture a paw can be lifted from.
+pub const SIDE_SIT: (Clip, usize) = (Clip::Laying, 4);
+
 /// A forepaw reaching forward (the pack faces right here): `k` from 0 (just lifted) to 1 (all
-/// the way out), ending `lift` pack pixels above the shoulder (below it if negative). The pack
-/// has no such picture, so the paw is drawn onto the sitting frame in the cat's own colours.
+/// the way out), aimed up (`lift` > 0) or down (`lift` < 0). The pack has no such picture, so in
+/// [`SIDE_SIT`] her front leg comes off the ground and is drawn again, stretched out, in its
+/// own colours and without an outline, like the rest of her.
 pub fn paw(f: &Frame, k: f32, lift: f32) -> Frame {
     let n = CELL as i32;
     let mut px = f.px.clone();
-    let at = |x: i32, y: i32| &f.px[((y * n + x) * 4) as usize..][..4];
-    let (mut x0, mut y0, mut x1, mut y1) = (n, n, -1, -1);
-    // Her colours, with how bright each is.
-    let mut colours: Vec<(u32, [u8; 4], u32)> = Vec::new();
-    for y in 0..n {
-        for x in 0..n {
-            let c = at(x, y);
-            if c[3] == 0 {
-                continue;
-            }
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-            let c = [c[0], c[1], c[2], c[3]];
-            let light = c[0] as u32 * 3 + c[1] as u32 * 6 + c[2] as u32;
-            match colours.iter_mut().find(|e| e.1 == c) {
-                Some(e) => e.2 += 1,
-                None => colours.push((light, c, 1)),
-            }
-        }
-    }
-    let Some(&(_, fur, _)) = colours.iter().max_by_key(|e| e.2) else { return Frame { px } };
-    // The paw itself is the lightest colour she has plenty of.
-    let pad = colours.iter().filter(|e| e.2 >= 6).max_by_key(|e| e.0).map(|e| e.1).unwrap_or(fur);
-    let edge = [fur[0] / 3, fur[1] / 3, fur[2] / 3, 255];
-    let k = k.clamp(0.0, 1.0);
-    let root = ((x0 + x1) / 2 + 3, y0 + (y1 - y0) * 5 / 8);
-    let reach = 4.0 + 8.0 * k;
-    let tip = (root.0 + reach.round() as i32, root.1 - (lift * k).round() as i32);
+    let at = |x: i32, y: i32| {
+        let i = ((y * n + x) * 4) as usize;
+        [f.px[i], f.px[i + 1], f.px[i + 2], f.px[i + 3]]
+    };
+    let opaque = |x: i32, y: i32| at(x, y)[3] > 0;
+    let Some(ground) = (8..n).rev().find(|&y| (0..n).any(|x| opaque(x, y))) else { return Frame { px } };
+    // The front leg: the right-most pixels just above the ground, two wide.
+    let Some(front) = (1..n).rev().find(|&x| opaque(x, ground - 1)) else { return Frame { px } };
+    let back = if opaque(front - 1, ground - 1) { front - 1 } else { front };
+    let fur = at(front, ground - 1);
+    let toes = if opaque(front, ground) { at(front, ground) } else { fur };
+    let shade = [(fur[0] as u32 * 4 / 5) as u8, (fur[1] as u32 * 4 / 5) as u8, (fur[2] as u32 * 4 / 5) as u8, 255];
+    let pad = [toes[0].saturating_add(28), toes[1].saturating_add(24), toes[2].saturating_add(20), 255];
+
     let mut dot = |x: i32, y: i32, c: [u8; 4]| {
         if x >= 0 && y >= 0 && x < n && y < n {
             px[((y * n + x) * 4) as usize..][..4].copy_from_slice(&c);
         }
     };
-    let steps = (tip.0 - root.0).max(1);
-    for i in 0..=steps {
-        let x = root.0 + i;
-        let y = root.1 + (tip.1 - root.1) * i / steps;
-        dot(x, y - 1, edge);
-        dot(x, y, fur);
-        dot(x, y + 1, fur);
-        dot(x, y + 2, edge);
-    }
-    // A round paw at the end.
-    for dy in -2..=3i32 {
-        for dx in 0..=3i32 {
-            let corner = (dy == -2 || dy == 3) && (dx == 0 || dx == 3);
-            if corner {
-                continue;
-            }
-            let rim = dy == -2 || dy == 3 || dx == 3;
-            dot(tip.0 + dx, tip.1 + dy, if rim { edge } else { pad });
+    // Off the ground; the other front leg still holds her up.
+    for y in ground - 3..=ground {
+        for x in back..=front {
+            dot(x, y, [0; 4]);
         }
+    }
+    let k = k.clamp(0.0, 1.0);
+    let shoulder = (front, ground - 5);
+    let long = 2 + (3.0 * k).round() as i32;
+    let rise = (lift.clamp(-8.0, 12.0) * 0.4 * (0.5 + 0.5 * k)).round() as i32;
+    // A slight curve from the shoulder to the paw, two thick and without gaps.
+    let mut last = shoulder.1;
+    for i in 0..=long {
+        let along = (i as f32 / long as f32).powf(1.4);
+        let y = shoulder.1 - (rise as f32 * along).round() as i32;
+        for yy in y.min(last)..=y.max(last) {
+            dot(shoulder.0 + i, yy, fur);
+        }
+        dot(shoulder.0 + i, y.max(last) + 1, shade);
+        last = y;
+    }
+    // A small round paw at the end.
+    let tip = shoulder.0 + long + 1;
+    for (dx, dy) in [(0, -1), (0, 0), (0, 1), (1, -1), (1, 0)] {
+        dot(tip + dx, last + dy, pad);
     }
     Frame { px }
 }
