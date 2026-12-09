@@ -1270,8 +1270,10 @@ impl Cat {
                 let zoom = self.sprite_zoom();
                 let left = self.body.dir < 0.0;
                 let dreaming = self.dream.map(|d| crate::sprites::dreaming(sp.frame(pick.clip, pick.frame), &d));
-                // The paw goes onto the sitting picture only, and only once it is clearly out.
-                let pawing = self.paw.filter(|p| p.0 > 0.12 && pick.clip == crate::sprites::Clip::Sitting).map(|p| crate::sprites::paw(sp.frame(pick.clip, pick.frame), p.0, p.1));
+                // A paw comes out only while she sits and once it is clearly meant; she turns
+                // side-on for it.
+                let (clip, i) = crate::sprites::SIDE_SIT;
+                let pawing = self.paw.filter(|p| p.0 > 0.12 && pick.clip == crate::sprites::Clip::Sitting).map(|p| crate::sprites::paw(sp.frame(clip, i), p.0, p.1));
                 let drooping = (self.droop > 0.1).then(|| crate::sprites::droop(sp.frame(pick.clip, pick.frame), self.droop));
                 let frame = dreaming.as_ref().or(pawing.as_ref()).or(drooping.as_ref()).unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
                 let (w, h, foot) = crate::sprites::compose_lit(frame, zoom, left, pick.turn, self.light, &mut self.img.px);
