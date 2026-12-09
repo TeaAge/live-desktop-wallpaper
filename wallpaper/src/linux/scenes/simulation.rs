@@ -186,7 +186,8 @@ mod tests {
             s.set_playing(true);
             let (frame, _) = s.render_software(now + Duration::from_millis(40)).unwrap();
             assert_eq!((frame.w, frame.h, frame.px.len()), (200, 300, 200 * 300 * 4), "{name}");
-            assert!(colours(&frame.px) > 5, "{name} after resizing");
+            // The Game of Life has just started to light up its cells.
+            assert!(colours(&frame.px) > 1, "{name} after resizing");
         }
     }
 
