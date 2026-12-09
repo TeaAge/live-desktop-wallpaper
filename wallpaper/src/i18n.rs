@@ -28,7 +28,7 @@ pub fn setting_for_langid(langid: u16) -> u32 {
     }
 }
 
-/// The language setting that fits the Windows display language (for the installer's choice).
+/// The language setting that fits the Windows display language.
 #[cfg(windows)]
 pub fn system_setting() -> u32 {
     setting_for_langid(unsafe { crate::win32::GetUserDefaultUILanguage() })

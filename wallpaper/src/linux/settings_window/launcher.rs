@@ -70,7 +70,6 @@ const TAG_NOTE: u32 = 0;
 const TAG_PAGE_DEFAULTS: u32 = 1;
 const TAG_DEFAULTS: u32 = 2;
 const TAG_UNINSTALL: u32 = 3;
-const TAG_LANGUAGE: u32 = 4;
 const TAG_REMOVED: u32 = 5;
 const TAG_MONITORS: u32 = 6;
 const TAG_PREVIEW: u32 = 7;
@@ -514,26 +513,6 @@ impl Launcher {
     /// The `design` setting as chosen in the window.
     pub fn design(&self) -> u32 {
         self.ui.sel(self.c.design) as u32
-    }
-
-    /// Fresh install (not installed yet, no settings file): ask once for German or English.
-    pub fn ask_language(&mut self) {
-        if std::env::var_os("WINDMILL_INI").is_some() || install::is_installed() || settings::path().exists() {
-            return;
-        }
-        let rect = Rect::new((WIDTH - 420) / 2, 220, 420, 170);
-        let at = |x: i32| Rect::new(rect.x + x, rect.bottom() - 46, 130, 30);
-        self.ui.open_modal(Modal {
-            rect,
-            title: "Windmühle".into(),
-            text: "Welche Sprache soll die Windmühle verwenden?\nWhich language should the wallpaper use?".into(),
-            buttons: vec![(at(140), "Deutsch".into()), (at(274), "English".into())],
-            picture: None,
-            input: None,
-            focus: usize::from(crate::i18n::english()),
-            cancel: usize::from(crate::i18n::english()),
-            tag: TAG_LANGUAGE,
-        });
     }
 
     /// A note with "OK".
@@ -1864,14 +1843,6 @@ impl Launcher {
                 Err(e) => self.error(&e),
             },
             (TAG_REMOVED, _) => self.quit = true,
-            (TAG_LANGUAGE, _) => {
-                let language = if button == 0 { 1 } else { 2 };
-                crate::i18n::set_language(language);
-                let _ = Settings { language, ..Settings::default() }.save(&settings::path());
-                // Build the window again in that language.
-                let env = Env { monitors: std::mem::take(&mut self.env.monitors), refresh: self.env.refresh };
-                *self = Launcher::new(env);
-            }
             (TAG_MONITORS, n) if n < self.monitors() => self.choose_target(n + 1),
             (TAG_PREVIEW, _) => self.preview = None,
             _ => {}
