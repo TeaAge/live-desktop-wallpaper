@@ -1,5 +1,16 @@
 //! Renders a scripted animation as a GIF: cargo run -p windmill-cat --example film -- out.gif [script]
+//!
+//! Scripts: walk, trot, run, stalk, idle, turn (the drawn cat, posed by hand), and
+//! `screen:NAME` for what she does with windows, desktop icons and the pointer (peekover,
+//! hangedge, slidedown, scratchframe, tapclose, ride, hopoff, wonder, snifficon, pawicon,
+//! siticon, stalkicon, batbin, stalkpointer, chasepointer, rubpointer, awaitpointer, swat):
+//! the real cat on a pretend desktop, in the pixel look (LOOK=fell for the drawn one).
+//! An `out` ending in .png gives a contact sheet instead of a GIF.
 use windmill_cat::anim::{Animator, Drive, EarMode, Gait, TailMode};
+use windmill_cat::brain::Kind;
+use windmill_cat::pointer::{Facts, Hand, Paw};
+use windmill_cat::sim::{Cat, Input, Settings};
+use windmill_cat::world::{Desk, Icon, Monitor, Rect, Surface, Window};
 use windmill_cat::coat::COATS;
 use windmill_cat::math::*;
 use windmill_cat::model::{self, Placement};
@@ -10,6 +21,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let out = args.get(1).cloned().unwrap_or("film.gif".into());
     let script = args.get(2).cloned().unwrap_or("walk".into());
+    if let Some(name) = script.strip_prefix("screen:") {
+        screen(&out, Kind::from_name(name).expect("unknown activity"));
+        return;
+    }
     let coat = std::env::var("COAT").ok().and_then(|s| s.parse().ok()).unwrap_or(0usize);
     let scale = std::env::var("SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(2.4f32);
     let (w, h) = (std::env::var("W").ok().and_then(|s| s.parse().ok()).unwrap_or(480usize), 200usize);
@@ -109,6 +124,171 @@ fn main() {
         std::fs::write(&out, windmill_cat::png::encode_rgba(sw, sh, &sheet)).unwrap();
     } else {
         std::fs::write(&out, windmill_cat::gif::encode(w, h, &frames, (100.0 / fps) as u16)).unwrap();
+    }
+    eprintln!("{} frames", frames.len());
+}
+
+const FLOOR: f32 = 1040.0;
+const VIEW: (usize, usize) = (420, 260);
+
+/// One screen with a window on the taskbar.
+fn desk() -> Desk {
+    Desk {
+        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, FLOOR), scale: 2.4 }],
+        windows: vec![Window { id: 1, rect: Rect::new(600.0, 700.0, 1300.0, FLOOR), foreground: false, caption: 31.0, still: 100.0 }],
+    }
+}
+
+fn fill(frame: &mut [u8], at: (f32, f32), r: Rect, c: [u8; 3]) {
+    let (w, h) = VIEW;
+    for y in (r.t - at.1).max(0.0) as usize..((r.b - at.1).max(0.0) as usize).min(h) {
+        for x in (r.l - at.0).max(0.0) as usize..((r.r - at.0).max(0.0) as usize).min(w) {
+            frame[(y * w + x) * 4..][..3].copy_from_slice(&c);
+        }
+    }
+}
+
+/// Perform one of her activities and film it.
+fn screen(out: &str, kind: Kind) {
+    use Kind::*;
+    let pointer_kind = matches!(kind, StalkPointer | ChasePointer | RubPointer | AwaitPointer);
+    let on_window = matches!(kind, PeekOver | HangEdge | SlideDown | TapClose | Ride | HopOff | Wonder);
+    let start = if kind == TapClose { 1050.0 } else if on_window { 850.0 } else if pointer_kind { 1750.0 } else { 480.0 };
+    let cursor = if pointer_kind {
+        v2(1560.0, 1000.0)
+    } else if kind == Swat {
+        v2(545.0, 1005.0)
+    } else {
+        v2(1850.0, 120.0)
+    };
+    let mut input = Input { now: 1_700_000_000.0, hour: 13.0, day: 1, cursor, keys: 1000.0, idle: 20.0, ..Default::default() };
+    let pixel = std::env::var("LOOK").map(|v| v != "fell").unwrap_or(true);
+    let coat = std::env::var("COAT").ok().and_then(|s| s.parse().ok()).unwrap_or(2usize);
+    let mut d = desk();
+    let icons = [
+        Icon { id: 1, rect: Rect::new(150.0, 940.0, 225.0, FLOOR - 4.0), bin: false },
+        Icon { id: 2, rect: Rect::new(320.0, 820.0, 395.0, 920.0), bin: true },
+    ];
+    let mut cat = Cat::new(Settings { seed: 7, coat, pixel, ..Settings::default() }, &d, None, input.now);
+    cat.set_icons(&icons);
+    cat.body.pos = v2(start, if on_window { 700.0 } else { FLOOR });
+    cat.body.surface = Some(if on_window { Surface::Window(1) } else { Surface::Floor });
+    cat.needs.energy = 0.8;
+    let dt = 1.0 / 20.0;
+    let step = |cat: &mut Cat, input: &mut Input| {
+        input.now += dt as f64;
+        cat.update(dt, input);
+    };
+    for _ in 0..20 {
+        step(&mut cat, &mut input);
+    }
+    cat.suggest(kind);
+    let mut paw = Paw::default();
+    let mut frames = Vec::new();
+    let mut seen = false;
+    let mut cam = cat.pos();
+    for i in 0..(60.0 / dt) as usize {
+        if kind == Ride && i > 10 && i < 70 && i % 4 == 0 {
+            d.windows[0].rect.l -= 12.0;
+            d.windows[0].rect.r -= 12.0;
+            cat.set_desk(&d);
+        }
+        if kind == ChasePointer && i < 100 {
+            input.cursor.x -= 4.0;
+        }
+        step(&mut cat, &mut input);
+        // Her swat, carried out as the Windows host would when everything allows it.
+        let hand = Hand { pointer: (input.cursor.x as i32, input.cursor.y as i32), button: false, since_key: 1000.0, scale: 1.0 };
+        if let Some(n) = cat.take_nudge() {
+            let fine = Facts {
+                enabled: true,
+                button: false,
+                speed: 0.0,
+                slow_for: 9.0,
+                since_key: 1000.0,
+                fullscreen: false,
+                interruptible: true,
+                remote: false,
+                on_air: false,
+                pointer_free: true,
+                assistive: false,
+                explainable: true,
+                since_push: None,
+                reacted: false,
+            };
+            let _ = paw.strike(input.now, n, &hand, d.monitors[0].rect, fine);
+        }
+        if let Some(p) = paw.tick(input.now, dt, &hand) {
+            input.cursor = v2(p.0 as f32, p.1 as f32);
+        }
+        let now = cat.activity() == kind;
+        seen |= now;
+        if !seen {
+            cam = cat.pos();
+            continue;
+        }
+        if !now {
+            break;
+        }
+        cam = cam.lerp(cat.pos(), 0.15);
+        let at = ((cam.x - VIEW.0 as f32 * 0.5).round(), (cam.y - VIEW.1 as f32 * 0.65).round().min(1080.0 - VIEW.1 as f32));
+        let mut frame = vec![0u8; VIEW.0 * VIEW.1 * 4];
+        for px in frame.chunks_exact_mut(4) {
+            px.copy_from_slice(&[226, 228, 234, 255]);
+        }
+        for i in &cat.world().icons {
+            let c = i.rect.center();
+            fill(&mut frame, at, Rect::new(c.x - 24.0, i.rect.t + 6.0, c.x + 24.0, i.rect.t + 54.0), if i.bin { [120, 150, 170] } else { [230, 180, 70] });
+            fill(&mut frame, at, Rect::new(c.x - 30.0, i.rect.t + 62.0, c.x + 30.0, i.rect.t + 72.0), [90, 90, 100]);
+        }
+        for w in &cat.world().desk.windows {
+            fill(&mut frame, at, w.rect, [250, 250, 252]);
+            fill(&mut frame, at, Rect::new(w.rect.l, w.rect.t, w.rect.r, w.rect.t + w.caption), [170, 190, 220]);
+            let x = w.rect.r - w.caption * 0.75;
+            fill(&mut frame, at, Rect::new(x - 12.0, w.rect.t + 6.0, x + 12.0, w.rect.t + 25.0), [200, 70, 60]);
+        }
+        fill(&mut frame, at, Rect::new(-1e4, FLOOR, 1e4, 1080.0), [200, 203, 212]);
+        if let Some((img, p)) = cat.render() {
+            for yy in 0..img.h {
+                for xx in 0..img.w {
+                    let (sx, sy) = (p.0 + xx as i32 - at.0 as i32, p.1 + yy as i32 - at.1 as i32);
+                    if sx < 0 || sy < 0 || sx >= VIEW.0 as i32 || sy >= VIEW.1 as i32 {
+                        continue;
+                    }
+                    let s = &img.px[(yy * img.w + xx) * 4..][..4];
+                    let a = s[3] as u32;
+                    let o = &mut frame[(sy as usize * VIEW.0 + sx as usize) * 4..][..4];
+                    for c in 0..3 {
+                        o[c] = (s[2 - c] as u32 + o[c] as u32 * (255 - a) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        // The pointer.
+        for row in 0..18 {
+            let c = input.cursor + v2(0.0, row as f32);
+            fill(&mut frame, at, Rect::new(c.x, c.y, c.x + 2.0 + (row as f32 * 0.65).min(11.0), c.y + 1.0), [20, 20, 20]);
+        }
+        frames.push(frame);
+    }
+    assert!(!frames.is_empty(), "she never did it");
+    if out.ends_with(".png") {
+        // Contact sheet: twelve moments spread over it.
+        let n = 12.min(frames.len());
+        let (w, h, cols) = (VIEW.0, VIEW.1, 4);
+        let rows = n.div_ceil(cols);
+        let mut sheet = vec![0u8; w * cols * h * rows * 4];
+        for i in 0..n {
+            let f = &frames[(i * (frames.len() - 1)) / (n - 1).max(1)];
+            let (cx, cy) = ((i % cols) * w, (i / cols) * h);
+            for y in 0..h - 2 {
+                let dst = ((cy + y) * w * cols + cx) * 4;
+                sheet[dst..dst + (w - 2) * 4].copy_from_slice(&f[y * w * 4..(y * w + w - 2) * 4]);
+            }
+        }
+        std::fs::write(out, windmill_cat::png::encode_rgba(w * cols, h * rows, &sheet)).unwrap();
+    } else {
+        std::fs::write(out, windmill_cat::gif::encode(VIEW.0, VIEW.1, &frames, 5)).unwrap();
     }
     eprintln!("{} frames", frames.len());
 }

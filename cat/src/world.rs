@@ -61,6 +61,17 @@ pub struct Window {
     pub still: f32,
 }
 
+/// A desktop icon. She only ever looks at them: icons are never moved, renamed or opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Icon {
+    /// Stable while the icon stays where it is.
+    pub id: u32,
+    /// The picture and its label.
+    pub rect: Rect,
+    /// The recycle bin.
+    pub bin: bool,
+}
+
 /// What the operating system tells about the desktop. Windows are in z-order, topmost first.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Desk {
@@ -76,6 +87,8 @@ pub enum Surface {
     Window(u64),
     /// A ledge or level of a scene (a cat-themed wallpaper), by the scene's own id.
     Scene(u32),
+    /// The ledge at the foot of a desktop icon; it only exists while she is interested in it.
+    Icon(u32),
 }
 
 /// A horizontal stretch the cat can stand on.
@@ -132,6 +145,8 @@ pub struct World {
     pub headroom_cm: f32,
     /// Bounding box of all monitors.
     pub bounds: Rect,
+    /// The desktop icons that no window covers.
+    pub icons: Vec<Icon>,
 }
 
 impl World {
@@ -210,7 +225,45 @@ impl World {
         if let Some(scene) = scene {
             platforms.extend(scene.platforms(desk, headroom_cm));
         }
-        World { desk: desk.clone(), platforms, headroom_cm, bounds }
+        World { desk: desk.clone(), platforms, headroom_cm, bounds, icons: Vec::new() }
+    }
+
+    /// Show her the desktop icons: only those that are free to see.
+    pub fn set_icons(&mut self, icons: &[Icon]) {
+        self.icons = icons.iter().filter(|i| self.monitor_at(i.rect.center()).is_some() && !self.covered(&i.rect, usize::MAX)).copied().collect();
+    }
+
+    /// The free icon with this id.
+    pub fn icon(&self, id: u32) -> Option<&Icon> {
+        self.icons.iter().find(|i| i.id == id)
+    }
+
+    /// Where she stands to be next to an icon: the level of its foot, and the surface already
+    /// there, if one is close enough (otherwise [`World::add_perch`] makes one).
+    pub fn level_by(&self, icon: &Icon) -> (f32, Option<usize>) {
+        let s = self.scale_at(icon.rect.center());
+        let x = icon.rect.center().x;
+        let there = self
+            .platforms
+            .iter()
+            .position(|p| !matches!(p.surface, Surface::Icon(_)) && x >= p.x0 && x <= p.x1 && (p.y - icon.rect.b).abs() <= 12.0 * s);
+        match there {
+            Some(i) => (self.platforms[i].y, Some(i)),
+            None => (icon.rect.b, None),
+        }
+    }
+
+    /// A little ledge at the foot of an icon, wide enough to stand beside it.
+    pub fn add_perch(&mut self, id: u32) {
+        let Some(icon) = self.icon(id).copied() else { return };
+        if self.level_by(&icon).1.is_some() {
+            return;
+        }
+        let Some(monitor) = self.monitor_at(icon.rect.center()) else { return };
+        let m = &self.desk.monitors[monitor];
+        let wide = 30.0 * m.scale;
+        let (x0, x1) = ((icon.rect.l - wide).max(m.rect.l), (icon.rect.r + wide).min(m.rect.r));
+        self.platforms.push(Platform { y: icon.rect.b, x0, x1, surface: Surface::Icon(id), monitor, z: usize::MAX, still: 1e6, busy: false });
     }
 
     pub fn monitor_at(&self, p: V2) -> Option<usize> {

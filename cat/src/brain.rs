@@ -77,6 +77,10 @@ pub struct Senses {
     pub head: V3,
     /// A window that appeared or moved a moment ago.
     pub news: Option<(u64, V2)>,
+    /// A mouse button is down.
+    pub button: bool,
+    /// How fast the window under her is being moved, cm/s (0: not at all).
+    pub drag: f32,
 }
 
 /// Things an activity sends out.
@@ -97,6 +101,20 @@ pub struct Out {
     pub shelter: Option<Shelter>,
     /// She is deep asleep.
     pub dream: Option<Dream>,
+    /// Draw her this far from where she stands (pixels): hanging over an edge, leaning.
+    pub shift: V2,
+    /// Pixel look: the picture turned a quarter this frame (see `sprites::Pick`).
+    pub turn: Option<i8>,
+    /// Pixel look: a forepaw reaching out, 0..1, and how many pack pixels up (or down).
+    pub paw: Option<(f32, f32)>,
+    /// Pixel look: her head hanging down over an edge, 0..1.
+    pub droop: f32,
+    /// Clicks go through her this frame (she is over something the person may want).
+    pub untouchable: bool,
+    /// The desktop icon she is busy with: it needs a ledge to stand on.
+    pub perch: Option<u32>,
+    /// Her paw met the pointer.
+    pub nudge: Option<crate::pointer::Nudge>,
 }
 
 pub struct Ctx<'a> {
@@ -254,9 +272,46 @@ pub enum Kind {
     Happy,
     /// A long deep sleep.
     Sleep,
+    // With the things on the screen (see `interact`).
+    /// Peeks down over a title bar.
+    PeekOver,
+    /// Hangs from a window's edge and pulls herself up.
+    HangEdge,
+    /// Slides down a window's side.
+    SlideDown,
+    /// Scratches a window frame.
+    ScratchFrame,
+    /// Pats at a close button (never clicks it).
+    TapClose,
+    /// Holds on while her window is dragged.
+    Ride,
+    /// Jumps off a window that moves too fast, and looks annoyed.
+    HopOff,
+    /// Stares after a window that was closed or maximised.
+    Wonder,
+    /// Sniffs a desktop icon.
+    SniffIcon,
+    /// Paws at a desktop icon.
+    PawIcon,
+    /// Sits on a desktop icon, sometimes dozes off there.
+    SitIcon,
+    /// Stalks a desktop icon and pounces on it.
+    StalkIcon,
+    /// Bats at the recycle bin.
+    BatBin,
+    /// Creeps up on the pointer and pounces.
+    StalkPointer,
+    /// Trots after the pointer.
+    ChasePointer,
+    /// Rubs her side along the pointer.
+    RubPointer,
+    /// Sits by the pointer waiting to be noticed, then turns away.
+    AwaitPointer,
+    /// Swipes at the pointer.
+    Swat,
 }
 
-pub const KINDS: usize = 54;
+pub const KINDS: usize = 72;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -314,6 +369,24 @@ impl Kind {
         Kind::Perch,
         Kind::Happy,
         Kind::Sleep,
+        Kind::PeekOver,
+        Kind::HangEdge,
+        Kind::SlideDown,
+        Kind::ScratchFrame,
+        Kind::TapClose,
+        Kind::Ride,
+        Kind::HopOff,
+        Kind::Wonder,
+        Kind::SniffIcon,
+        Kind::PawIcon,
+        Kind::SitIcon,
+        Kind::StalkIcon,
+        Kind::BatBin,
+        Kind::StalkPointer,
+        Kind::ChasePointer,
+        Kind::RubPointer,
+        Kind::AwaitPointer,
+        Kind::Swat,
     ];
 
     pub const GESTURES: [Kind; 21] = [
@@ -397,6 +470,24 @@ impl Kind {
             Kind::Perch => "perch",
             Kind::Happy => "happy",
             Kind::Sleep => "sleep",
+            Kind::PeekOver => "peekover",
+            Kind::HangEdge => "hangedge",
+            Kind::SlideDown => "slidedown",
+            Kind::ScratchFrame => "scratchframe",
+            Kind::TapClose => "tapclose",
+            Kind::Ride => "ride",
+            Kind::HopOff => "hopoff",
+            Kind::Wonder => "wonder",
+            Kind::SniffIcon => "snifficon",
+            Kind::PawIcon => "pawicon",
+            Kind::SitIcon => "siticon",
+            Kind::StalkIcon => "stalkicon",
+            Kind::BatBin => "batbin",
+            Kind::StalkPointer => "stalkpointer",
+            Kind::ChasePointer => "chasepointer",
+            Kind::RubPointer => "rubpointer",
+            Kind::AwaitPointer => "awaitpointer",
+            Kind::Swat => "swat",
         }
     }
 
@@ -1742,13 +1833,13 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
 /// she stays put. (The furniture of a cat scene has its own long pauses.)
 fn sets_off(k: Kind) -> bool {
-    matches!(k, Kind::Explore | Kind::Zoomies | Kind::Poke | Kind::Hunt)
+    matches!(k, Kind::Explore | Kind::Zoomies | Kind::Poke | Kind::Hunt) || crate::interact::walks(k)
 }
 
 fn kind_index(k: Kind) -> usize {
@@ -1830,7 +1921,12 @@ impl Brain {
                 // that happens can still get her out of one.
                 let resting = cur == Kind::Rest;
                 let (best, score) = self.best(c, resting);
-                let holds = self.score_of(c, cur) * if resting { 0.55 } else { 1.0 };
+                let holds = match cur {
+                    // What she has begun with a window, an icon or the pointer she sees
+                    // through: only something big gets her off it.
+                    k if crate::interact::is_one(k) => 1.1,
+                    _ => self.score_of(c, cur) * if resting { 0.55 } else { 1.0 },
+                };
                 // Only switch for something clearly more pressing.
                 if best != cur && score > holds + 0.45 {
                     let a = self.make(c, best);
@@ -1893,6 +1989,7 @@ impl Brain {
         }
         v.extend(crate::social::urges(c, now));
         v.extend(crate::scene::urges(c, &|k| self.since(k, now)));
+        v.extend(crate::interact::urges(c, &|k| self.since(k, now)));
         if c.body.on_ground() && !c.body.busy_moving() {
             let platform = c.body.platform(c.w).map(|i| &c.w.platforms[i]);
             let narrow = platform.is_some_and(|p| p.width() < 65.0 * c.scale());
@@ -2073,6 +2170,11 @@ impl Brain {
             Kind::House | Kind::Scratch | Kind::Perch | Kind::Happy => match crate::scene::make(c, k) {
                 Some(a) => a,
                 // Nothing like that in the scene (any more), or no way there.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
+            k if k as usize >= Kind::PeekOver as usize => match crate::interact::make(c, k) {
+                Some(a) => a,
+                // Nothing like that here (any more).
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
             },
             Kind::Startle => Box::new(Startle::new(c.rng)),

@@ -227,21 +227,46 @@ impl DeskWatch {
         if self.covers_monitor() { Screen::Fullscreen } else { Screen::Desktop }
     }
 
+    /// Is the window in front a fullscreen one?
     fn covers_monitor(&self) -> bool {
-        unsafe {
-            let fg = GetForegroundWindow();
-            if fg == 0 {
-                return false;
+        let fg = unsafe { GetForegroundWindow() };
+        fg != 0 && Self::fills_a_screen(fg)
+    }
+
+    /// Is any screen filled by something that can be seen, in front or not: a fullscreen
+    /// program or video, a game, a slideshow? Click-through overlays (graphics drivers keep
+    /// such windows around all the time) and the shell's own windows do not count.
+    pub fn anything_fills_a_screen(&self) -> bool {
+        struct Ctx<'a> {
+            watch: &'a DeskWatch,
+            found: bool,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+            let ctx = &mut *(lp as *mut Ctx);
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || ctx.watch.cloaked(hwnd) {
+                return 1;
             }
-            let class = class_name(fg);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let overlay = ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) != 0 && ex & WS_EX_APPWINDOW == 0;
+            ctx.found = !overlay && DeskWatch::fills_a_screen(hwnd);
+            i32::from(!ctx.found)
+        }
+        let mut ctx = Ctx { watch: self, found: false };
+        unsafe { EnumWindows(each, &mut ctx as *mut Ctx as LPARAM) };
+        ctx.found
+    }
+
+    fn fills_a_screen(hwnd: HWND) -> bool {
+        unsafe {
+            let class = class_name(hwnd);
             if SHELL_CLASSES.contains(&class.as_str()) {
                 return false;
             }
             let mut r = RECT::default();
-            if GetWindowRect(fg, &mut r) == 0 {
+            if GetWindowRect(hwnd, &mut r) == 0 {
                 return false;
             }
-            let mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
             if mon == 0 {
                 return false;
             }
@@ -252,7 +277,7 @@ impl DeskWatch {
             let m = info.rcMonitor;
             // Maximised windows stop at the taskbar; only a window over the whole monitor
             // (caption-less) counts.
-            let style = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
             r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && style & WS_CAPTION_ONLY != WS_CAPTION_ONLY
         }
     }

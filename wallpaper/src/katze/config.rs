@@ -47,6 +47,11 @@ pub struct Config {
     pub primary_only: bool,
     pub hide_from_capture: bool,
     pub hotkey: bool,
+    /// Her paw may push the real mouse pointer a little, now and then (stored as
+    /// "zeiger_schubsen"). The rules for when are in `windmill_cat::pointer`.
+    pub push_pointer: bool,
+    /// The person has been told what that was, the first time it happened ("zeiger_erklaert").
+    pub push_explained: bool,
     // ---- AI, everything off by default -------------------------------------------------------
     /// Stage 1: a local language model (Ollama) sees only metadata.
     pub ai_local: bool,
@@ -91,6 +96,8 @@ impl Default for Config {
             primary_only: false,
             hide_from_capture: false,
             hotkey: true,
+            push_pointer: true,
+            push_explained: false,
             ai_local: false,
             ai_local_model: "auto".into(),
             ai_local_url: "http://127.0.0.1:11434".into(),
@@ -169,6 +176,9 @@ impl Config {
                 "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
                 "aufnahmen" => c.hide_from_capture = v.eq_ignore_ascii_case("verstecken"),
                 "tastenkuerzel" => c.hotkey = on(v),
+                // Anything that is not clearly "yes" leaves the pointer alone.
+                "zeiger_schubsen" => c.push_pointer = on(v),
+                "zeiger_erklaert" => c.push_explained = on(v),
                 "ki_lokal" => c.ai_local = on(v),
                 "ki_lokal_modell" => c.ai_local_model = v.to_string(),
                 "ki_lokal_adresse" => c.ai_local_url = v.trim_end_matches('/').to_string(),
@@ -219,6 +229,8 @@ impl Config {
         kv("monitore", if self.primary_only { "haupt" } else { "alle" });
         kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
         kv("tastenkuerzel", word(self.hotkey));
+        kv("zeiger_schubsen", word(self.push_pointer));
+        kv("zeiger_erklaert", word(self.push_explained));
         kv("ki_lokal", word(self.ai_local));
         kv("ki_lokal_modell", &self.ai_local_model);
         kv("ki_lokal_adresse", &self.ai_local_url);
@@ -314,6 +326,19 @@ mod tests {
         let back = Config::parse(&c.to_text());
         assert_eq!((back.slide, back.slide_frequency, back.slide_fullscreen), (false, 2, true));
         assert_eq!(Config::parse("rutschhaeufigkeit=-3").slide_frequency, 1);
+    }
+
+    #[test]
+    fn the_pointer_push_is_on_until_switched_off() {
+        let d = Config::parse("name=Minka");
+        assert!(d.push_pointer && !d.push_explained);
+        let c = Config::parse("zeiger_schubsen=aus
+zeiger_erklaert=an");
+        assert!(!c.push_pointer && c.push_explained);
+        let back = Config::parse(&c.to_text());
+        assert!(!back.push_pointer && back.push_explained);
+        assert!(!Config::parse("zeiger_schubsen=nein").push_pointer);
+        assert!(!Config::parse("zeiger_schubsen=vielleicht").push_pointer, "in doubt: off");
     }
 
     #[test]
