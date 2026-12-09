@@ -493,8 +493,8 @@ struct App {
     next_cat_check: Instant,
     /// She could not start: not tried again until somebody asks for her.
     cat_failed: bool,
-    /// A new version waits to be installed by itself (once no game is in front).
-    auto_install: bool,
+    /// When a new version is to be installed by itself (it also waits for games to end).
+    auto_install: Option<Instant>,
     /// The running download was not asked for: no message boxes about it.
     downloading_quietly: bool,
     /// Screens that wanted to draw but whose swap chain was still busy.
@@ -691,7 +691,7 @@ impl App {
             cat_thread: None,
             next_cat_check: now + Duration::from_secs(2),
             cat_failed: false,
-            auto_install: false,
+            auto_install: None,
             downloading_quietly: false,
             blocked: Vec::new(),
             counts: [0; 4],
@@ -1989,7 +1989,10 @@ impl App {
             Err(e) => {
                 log(&format!("Update fehlgeschlagen: {e}"));
                 self.update_tray();
-                if !quietly {
+                if quietly {
+                    // Most likely the network: try again in an hour.
+                    self.auto_install = Some(Instant::now() + Duration::from_secs(3600));
+                } else {
                     message_box(&format!("{}\n{e}", tr("Das Update ging nicht:", "The update failed:")), true);
                 }
             }
@@ -2279,7 +2282,7 @@ impl App {
                         log(&format!("Neue Version verfügbar: {}", u.version));
                         self.update_tray();
                         if self.installs_by_itself(&u) {
-                            self.auto_install = true;
+                            self.auto_install = Some(Instant::now());
                             self.next_cat_check = Instant::now();
                         } else if update::should_notify(&self.settings.update_notified, &u.version) {
                             self.settings.update_notified = u.version.clone();
@@ -2321,8 +2324,8 @@ impl App {
             return;
         }
         if crate::katze::running() != 0 {
-            // A cat in a process of her own makes way; ours starts at the next look.
-            crate::katze::stop();
+            // A cat in a process of her own makes way; ours starts at a later look.
+            crate::katze::dismiss();
             return;
         }
         match std::thread::Builder::new().name("katze".into()).spawn(crate::katze::run_embedded) {
@@ -2353,9 +2356,10 @@ impl App {
         if now >= self.next_cat_check {
             self.next_cat_check = now + Duration::from_secs(2);
             self.keep_cat();
-            if self.auto_install && !self.downloading && !crate::katze::game_in_front() {
-                self.auto_install = false;
-                if let Some(info) = self.update.lock().ok().and_then(|u| u.clone()) {
+            if self.auto_install.is_some_and(|at| now >= at) && !self.downloading && !crate::katze::game_in_front() {
+                self.auto_install = None;
+                // Asked again: it may have been switched off while waiting.
+                if let Some(info) = self.update.lock().ok().and_then(|u| u.clone()).filter(|u| self.installs_by_itself(u)) {
                     self.balloon(tr("Windmühle", "Windmill"), &format!("{} {}", tr("Neue Version wird installiert:", "Installing the new version:"), info.version), true);
                     self.download_update(info, true);
                 }

@@ -1825,6 +1825,10 @@ fn soft_clamp(x: f32, lo: f32, hi: f32, soft: f32) -> f32 {
 /// Slower than the physics' natural pace, so the wallpaper stays calm.
 const TIME_SCALE: f32 = 0.85;
 
+/// Distances are `f32`: far out a step rounds away and she would run on the spot, so the course
+/// starts over long before that (after about a day of running).
+const START_OVER_AT: f32 = 4.0e6;
+
 impl Parkour {
     /// With the user's options (speed, theme, seed) from the settings.
     pub fn new(area: Area, settings: &Settings) -> Parkour {
@@ -1890,6 +1894,15 @@ impl Parkour {
         s
     }
 
+    /// The same course from the beginning, with the user's options kept.
+    fn start_over(&mut self) {
+        let (w, h) = self.size;
+        let mut fresh = Parkour::with_seed(w, h, self.seed);
+        (fresh.pace_mul, fresh.locked_theme) = (self.pace_mul, self.locked_theme);
+        (fresh.playing, fresh.last) = (self.playing, self.last);
+        *self = fresh;
+    }
+
     fn ahead(&self) -> f32 {
         self.canvas.w as f32 + 240.0
     }
@@ -1915,6 +1928,9 @@ impl Parkour {
 
     /// Advance the whole thing by `dt` seconds of wall-clock time.
     pub fn update(&mut self, dt: f32) {
+        if self.runner.x > START_OVER_AT {
+            self.start_over();
+        }
         let dt = (dt * TIME_SCALE * self.pace_mul).min(0.1);
         let ahead = self.ahead();
         self.world.advance(self.runner.x, ahead, ahead);
@@ -2608,6 +2624,16 @@ mod tests {
     fn max_reach(dh: f32) -> Option<f32> {
         let disc = LONG.vy * LONG.vy - 2.0 * GRAV * dh;
         (disc >= 0.0).then(|| LONG.vx * (LONG.vy + disc.sqrt()) / GRAV)
+    }
+
+    #[test]
+    fn a_very_long_run_starts_over() {
+        let mut p = Parkour::with_seed(640, 360, 7);
+        p.pace_mul = 1.4;
+        p.runner.x = START_OVER_AT + 1.0;
+        p.update(1.0 / 60.0);
+        assert!(p.runner.x < 10_000.0, "{}", p.runner.x);
+        assert_eq!(p.pace_mul, 1.4);
     }
 
     #[test]
