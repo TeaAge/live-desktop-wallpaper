@@ -19,7 +19,11 @@ mod dragon;
 #[cfg(windows)]
 mod ffi;
 #[cfg(windows)]
+mod hand;
+#[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod icons;
 #[cfg(windows)]
 mod ki;
 #[cfg(windows)]

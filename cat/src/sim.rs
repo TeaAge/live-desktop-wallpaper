@@ -3,7 +3,9 @@
 
 use crate::anim::{Animator, Drive, EarMode};
 use crate::body::{Body, Motion};
-use crate::brain::{Act, Brain, Ctx, Kind, Out, Part, Senses, Startle, User};
+use crate::brain::{Act, Brain, Ctx, Kind, Nap, Out, Part, Senses, Startle, User};
+use crate::interact::{self, Happened, HopOff, Ride, Swat, Wonder};
+use crate::pointer::Nudge;
 use crate::sleep::{Dream, Rouse};
 use crate::coat::COATS;
 use crate::house::HouseMemory;
@@ -19,7 +21,7 @@ use crate::scene::{Habits, SceneMap, Shelter};
 use crate::social::{AnimalId, Bonds, Gesture, Peer, NOTICE_RANGE};
 use crate::toys::{Toy, ToyKind};
 use crate::voice::{synth, Call, Purr};
-use crate::world::{Desk, Surface, World};
+use crate::world::{Desk, Icon, Rect, Surface, World};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -98,6 +100,15 @@ pub enum Reply {
     Ignored,
 }
 
+/// The pointer going round her.
+#[derive(Default)]
+struct Circling {
+    /// Radians gone round so far.
+    angle: f32,
+    last: Option<f32>,
+    idle: f32,
+}
+
 pub struct Cat {
     pub settings: Settings,
     an: Anatomy,
@@ -168,6 +179,29 @@ pub struct Cat {
     gesture: Gesture,
     /// Deep asleep: what her sleep looks like this frame.
     dream: Option<Dream>,
+    // The things on the screen (see `interact`).
+    /// Desktop icons as the host last read them.
+    icons: Vec<Icon>,
+    /// The icons that have a ledge to stand on just now.
+    perches: Vec<u32>,
+    /// When the desktop was last looked at.
+    desk_at: f64,
+    /// How fast the window under her was just moved (cm/s), and for how long that counts.
+    drag: (f32, f32),
+    moved: bool,
+    /// A window was closed or maximised a moment ago.
+    happened: Option<(Happened, f32)>,
+    /// When she was last clicked on: again and again is annoying.
+    pokes: Vec<f64>,
+    circling: Circling,
+    /// How this frame is drawn differently: moved, turned, a paw out; clicks passing through.
+    shift: V2,
+    turn: Option<i8>,
+    paw: Option<(f32, f32)>,
+    droop: f32,
+    untouchable: bool,
+    /// Her paw met the pointer this frame.
+    nudge: Option<Nudge>,
     // The scene of a cat-themed wallpaper (see `scene`), if one is shown.
     scene: Option<SceneMap>,
     habits: Habits,
@@ -208,6 +242,20 @@ impl Cat {
         let sk = Skeleton::build(&pose, &an);
         Cat {
             social_command: None,
+            icons: Vec::new(),
+            perches: Vec::new(),
+            desk_at: now,
+            drag: (0.0, 0.0),
+            moved: false,
+            happened: None,
+            pokes: Vec::new(),
+            circling: Circling::default(),
+            shift: v2(0.0, 0.0),
+            turn: None,
+            paw: None,
+            droop: 0.0,
+            untouchable: false,
+            nudge: None,
             purr: Purr::new(settings.seed as u32),
             settings,
             an,
@@ -296,7 +344,7 @@ impl Cat {
             return;
         }
         let appeared = self.scene.is_none() && scene.is_some();
-        let new = World::build_with(&self.world.desk, headroom(&self.settings), scene.as_ref());
+        let new = self.build_world(&self.world.desk, scene.as_ref());
         self.body.rehome(&self.world, &new);
         self.graph = Graph::build(&new, Default::default());
         self.world = new;
@@ -389,10 +437,13 @@ impl Cat {
 
     /// The desktop changed (windows moved, opened, closed; monitors).
     pub fn set_desk(&mut self, desk: &Desk) {
+        let since_look = (self.time - self.desk_at) as f32;
+        self.desk_at = self.time;
         if *desk == self.world.desk {
             return;
         }
-        let new = World::build_with(desk, headroom(&self.settings), self.scene.as_ref());
+        self.notice_windows(desk, since_look);
+        let new = self.build_world(desk, self.scene.as_ref());
         // A window pushed onto her while she sleeps, or the one under her dragged about: that
         // wakes her.
         let s = self.body.scale.x;
@@ -416,6 +467,69 @@ impl Cat {
         self.body.rehome(&self.world, &new);
         self.graph = Graph::build(&new, Default::default());
         self.world = new;
+    }
+
+    /// Was the window under her moved, or one closed or maximised?
+    fn notice_windows(&mut self, desk: &Desk, since_look: f32) {
+        let old = &self.world.desk;
+        let s = self.body.scale.x;
+        if let Some(Surface::Window(id)) = self.body.surface {
+            let before = old.windows.iter().find(|w| w.id == id);
+            let after = desk.windows.iter().find(|w| w.id == id);
+            if let (Some(a), Some(b)) = (before, after) {
+                let by = v2(b.rect.l - a.rect.l, b.rect.t - a.rect.t).len() / s;
+                if by > 2.0 {
+                    self.drag = (by / since_look.clamp(0.1, 1.0), 1.2);
+                    self.moved = true;
+                }
+            }
+        }
+        let big = |d: &Desk, r: &Rect| d.monitors.iter().any(|m| m.work.contains(r.center()) && r.w() > m.work.w() * 0.98 && r.h() > m.work.h() * 0.95);
+        let near = |p: V2| (p - self.body.pos).len() / s < 600.0;
+        for w in &desk.windows {
+            let was = old.windows.iter().find(|o| o.id == w.id);
+            if big(desk, &w.rect) && was.is_some_and(|o| !big(old, &o.rect)) && near(w.rect.center()) {
+                self.happened = Some((Happened::Maximised(w.rect.center()), 4.0));
+            }
+        }
+        for w in &old.windows {
+            let gone = !desk.windows.iter().any(|n| n.id == w.id);
+            // The one under her is another matter: she falls.
+            if gone && self.body.surface != Some(Surface::Window(w.id)) && near(w.rect.center()) {
+                self.happened = Some((Happened::Closed(w.rect.center()), 4.0));
+            }
+        }
+    }
+
+    /// The world she walks in: the desktop, a scene's surfaces, the icons and their ledges.
+    fn build_world(&self, desk: &Desk, scene: Option<&SceneMap>) -> World {
+        let mut w = World::build_with(desk, headroom(&self.settings), scene);
+        w.set_icons(&self.icons);
+        for &p in &self.perches {
+            w.add_perch(p);
+        }
+        w
+    }
+
+    fn rebuild_world(&mut self) {
+        let new = self.build_world(&self.world.desk, self.scene.as_ref());
+        self.body.rehome(&self.world, &new);
+        self.graph = Graph::build(&new, Default::default());
+        self.world = new;
+    }
+
+    /// Where the desktop icons are. She only looks at them.
+    pub fn set_icons(&mut self, icons: &[Icon]) {
+        if self.icons != icons {
+            self.icons = icons.to_vec();
+            self.rebuild_world();
+        }
+    }
+
+    /// Her paw just met the pointer and she would like to push it. Whether it moves is up to
+    /// the host (see [`crate::pointer`]).
+    pub fn take_nudge(&mut self) -> Option<Nudge> {
+        self.nudge.take()
     }
 
     pub fn event(&mut self, e: Event, input: &Input) -> Reply {
@@ -499,6 +613,9 @@ impl Cat {
     }
 
     fn clicked(&mut self, input: &Input) -> Reply {
+        if self.poked_too_often(input) {
+            return Reply::Ok;
+        }
         if self.playing() {
             return Reply::Ok;
         }
@@ -517,6 +634,106 @@ impl Cat {
         let fav = self.mood.favourite();
         let kind = if self.rng.chance(0.55) { [ToyKind::Feather, ToyKind::Laser, ToyKind::Ball][fav] } else { ToyKind::Feather };
         self.start_play(kind, input)
+    }
+
+    /// Three clicks on her within a few seconds: she swipes at the pointer. A deep sleeper
+    /// is only woken, the usual gentle way.
+    fn poked_too_often(&mut self, input: &Input) -> bool {
+        if self.brain.act.kind() == Kind::Sleep {
+            self.pokes.clear();
+            return false;
+        }
+        self.pokes.retain(|t| input.now - t < 6.0);
+        self.pokes.push(input.now);
+        if self.pokes.len() < 3 {
+            return false;
+        }
+        self.pokes.clear();
+        self.mood.annoyed(7.0, self.settings.sensitivity);
+        self.end_play();
+        self.inviting = false;
+        let a = Box::new(Swat::new(&mut self.rng, true, None));
+        self.set_act(a, input.now);
+        true
+    }
+
+    /// The pointer going round and round a napping cat: after two rounds she has had enough,
+    /// swipes at it and goes back to sleep. A deep sleeper never notices.
+    fn watch_circling(&mut self, dt: f32, input: &Input) {
+        let kind = self.brain.act.kind();
+        let napping = kind == Kind::Nap && self.asleep;
+        let c = &mut self.circling;
+        // Once it has begun it counts on, even when it wakes her.
+        if !(napping || c.angle != 0.0 && matches!(kind, Kind::Nap | Kind::Petted)) {
+            *c = Circling::default();
+            return;
+        }
+        let s = self.body.scale.x;
+        let rel = input.cursor - (self.body.pos - v2(0.0, 12.0 * s));
+        let r = rel.len() / s;
+        if r > 3.0 && r < 90.0 && self.cursor_speed > 25.0 && !input.button {
+            let a = rel.y.atan2(rel.x);
+            if let Some(last) = c.last {
+                c.angle += wrap(a - last);
+            }
+            c.last = Some(a);
+            c.idle = 0.0;
+        } else {
+            c.last = None;
+            c.idle += dt;
+            if c.idle > 1.5 {
+                c.angle = 0.0;
+            }
+        }
+        if c.angle.abs() > 2.0 * TAU && self.brain.since(Kind::Swat, input.now) > 120.0 && self.body.on_ground() {
+            *c = Circling::default();
+            self.mood.annoyed(3.0, self.settings.sensitivity);
+            let nap = Box::new(Nap::new(&mut self.rng, &self.needs, &self.me, &self.mood));
+            let a = Box::new(Swat::new(&mut self.rng, true, Some(nap)));
+            self.set_act(a, input.now);
+            self.stroke = 0.0;
+        }
+    }
+
+    /// Her window is dragged about, or one was closed or maximised: she reacts, if awake and
+    /// not busy with something else.
+    fn react_to_windows(&mut self, dt: f32, input: &Input) {
+        let kind = self.brain.act.kind();
+        let moved = std::mem::take(&mut self.moved);
+        let free = self.body.on_ground()
+            && !self.dragging
+            && !self.playing()
+            && !self.asleep
+            && !matches!(kind, Kind::Sleep | Kind::Nap | Kind::Petted | Kind::Held | Kind::Startle | Kind::Eat | Kind::InBox | Kind::Swat);
+        if moved && free && !matches!(kind, Kind::Ride | Kind::HopOff) {
+            if let Some(Surface::Window(id)) = self.body.surface {
+                if self.drag.0 <= interact::TOO_FAST {
+                    let a = Box::new(Ride::new(id));
+                    self.set_act(a, input.now);
+                } else if self.brain.since(Kind::HopOff, input.now) > 30.0 {
+                    let a = Box::new(HopOff::new(id));
+                    self.set_act(a, input.now);
+                }
+            }
+        }
+        self.drag.1 -= dt;
+        if self.drag.1 <= 0.0 {
+            self.drag = (0.0, 0.0);
+        }
+        if let Some((what, left)) = self.happened {
+            // Not every window that closes is news.
+            let often = 360.0 / self.me.activity.max(0.3);
+            let free = free && self.brain.act.calm() && !self.body.busy_moving() && input.keys >= 2.0;
+            if free && self.brain.since(Kind::Wonder, input.now) > often {
+                self.happened = None;
+                let a = Box::new(Wonder::new(&mut self.rng, what));
+                self.set_act(a, input.now);
+            } else if left <= dt {
+                self.happened = None;
+            } else {
+                self.happened = Some((what, left - dt));
+            }
+        }
     }
 
     fn start_play(&mut self, kind: ToyKind, input: &Input) -> Reply {
@@ -599,6 +816,7 @@ impl Cat {
     pub fn update(&mut self, dt: f32, input: &Input) {
         let dt = dt.clamp(0.0, 0.25);
         self.time = input.now;
+        self.nudge = None;
         self.apply_character();
         // Not visible: nothing to draw, she just sleeps (and time is counted as sleep).
         let invisible = input.fullscreen || input.away || self.hidden;
@@ -681,6 +899,8 @@ impl Cat {
             let a = Box::new(Startle::new(&mut self.rng));
             self.set_act(a, input.now);
         }
+        self.watch_circling(dt, input);
+        self.react_to_windows(dt, input);
         let kind_now = self.brain.act.kind();
         // Stroked while deep asleep: she opens her eyes first, then enjoys it.
         let stirring = self.brain.act.ignores_stroke();
@@ -800,6 +1020,13 @@ impl Cat {
         self.last_call = last_call;
         self.gesture = out.gesture;
         self.shelter = out.shelter;
+        self.shift = out.shift;
+        self.turn = out.turn;
+        self.paw = out.paw;
+        self.droop = out.droop;
+        self.untouchable = out.untouchable;
+        self.nudge = out.nudge;
+        self.keep_perches(out.perch);
         if out.play_over {
             self.end_play();
         }
@@ -851,6 +1078,23 @@ impl Cat {
         }
     }
 
+    /// Ledges at icons exist while she wants one, stands on it or is still on the way.
+    fn keep_perches(&mut self, wanted: Option<u32>) {
+        let mut keep: Vec<u32> = wanted.into_iter().collect();
+        if !self.body.on_ground() || self.body.busy_moving() {
+            keep.extend(self.perches.iter().copied());
+        }
+        if let Some(Surface::Icon(id)) = self.body.surface {
+            keep.push(id);
+        }
+        keep.sort_unstable();
+        keep.dedup();
+        if keep != self.perches {
+            self.perches = keep;
+            self.rebuild_world();
+        }
+    }
+
     /// Sprite pixels per screen pixel... the other way round: how much a pack pixel is
     /// enlarged. The pack draws a cat about 22 pixels long for her ~50 cm.
     fn sprite_zoom(&self) -> usize {
@@ -884,12 +1128,18 @@ impl Cat {
             },
             held: self.body.held(),
         };
-        self.light = Light::at(hour, !show.air && show.climb.is_none() && !show.held);
+        // No shadow when there is nothing under her feet.
+        let hanging = self.shift.y > 6.0 * self.pl.scale || self.turn.is_some();
+        self.light = Light::at(hour, !show.air && show.climb.is_none() && !show.held && !hanging);
         if !self.room_light {
             self.light.ambient = 1.0;
         }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
-        self.pick = Some(self.animator.update(dt, &show, sp));
+        let mut pick = self.animator.update(dt, &show, sp);
+        if let Some(turn) = self.turn {
+            pick.turn = turn;
+        }
+        self.pick = Some(pick);
     }
 
     fn senses(&self, input: &Input, user: User) -> Senses {
@@ -915,6 +1165,8 @@ impl Cat {
             camera: camera_dir(&r),
             head: self.sk.head,
             news: self.news.map(|n| (n.0, n.1)),
+            button: input.button,
+            drag: self.drag.0,
         }
     }
 
@@ -978,7 +1230,7 @@ impl Cat {
         // While typing, she never catches a click; resting the pointer on her makes her
         // clickable for petting, picking up and starting play.
         let working = input.keys < 2.0 && !self.dragging && self.press.is_none();
-        (self.dragging || self.press.is_some() || self.inviting || self.playing() || (self.cursor_still > 0.25 || self.stroke > 0.1)) && !working
+        (self.dragging || self.press.is_some() || self.inviting || self.playing() || (self.cursor_still > 0.25 || self.stroke > 0.1)) && !working && !self.untouchable
     }
 
     /// Draw her. Returns the image and its top-left screen position, or `None` when hidden.
@@ -1018,11 +1270,15 @@ impl Cat {
                 let zoom = self.sprite_zoom();
                 let left = self.body.dir < 0.0;
                 let dreaming = self.dream.map(|d| crate::sprites::dreaming(sp.frame(pick.clip, pick.frame), &d));
-                let frame = dreaming.as_ref().unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
+                // The paw goes onto the sitting picture only, and only once it is clearly out.
+                let pawing = self.paw.filter(|p| p.0 > 0.12 && pick.clip == crate::sprites::Clip::Sitting).map(|p| crate::sprites::paw(sp.frame(pick.clip, pick.frame), p.0, p.1));
+                let drooping = (self.droop > 0.1).then(|| crate::sprites::droop(sp.frame(pick.clip, pick.frame), self.droop));
+                let frame = dreaming.as_ref().or(pawing.as_ref()).or(drooping.as_ref()).unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
                 let (w, h, foot) = crate::sprites::compose_lit(frame, zoom, left, pick.turn, self.light, &mut self.img.px);
                 self.img.w = w;
                 self.img.h = h;
-                self.img_at = (self.body.pos.x.round() as i32 - foot.0, self.body.pos.y.round() as i32 - foot.1);
+                let at = self.body.pos + self.shift;
+                self.img_at = (at.x.round() as i32 - foot.0, at.y.round() as i32 - foot.1);
                 let side = if left { -1 } else { 1 };
                 self.add_zzz(foot.0 + side * 7 * zoom as i32);
                 return Some(());
@@ -1038,9 +1294,10 @@ impl Cat {
             return None;
         }
         self.raster.render(&scene, &mut self.img, w, h);
-        self.img_at = (lo.x as i32, lo.y as i32);
         let head = project(&self.pl, &view_rot(&self.pl), self.sk.head).0;
-        self.add_zzz(head.x as i32 - self.img_at.0);
+        let head_x = head.x as i32 - lo.x as i32;
+        self.img_at = ((lo.x + self.shift.x).round() as i32, (lo.y + self.shift.y).round() as i32);
+        self.add_zzz(head_x);
         Some(())
     }
 
@@ -1057,7 +1314,9 @@ impl Cat {
         // Pixel art changes its picture about ten times a second; only moving across the screen
         // needs more.
         if self.settings.pixel {
-            return if self.fade < 1.0 || self.dragging || !self.body.on_ground() || self.body.busy_moving() {
+            // A paw swipe is quick, and the pointer moves with it.
+            let swiping = self.brain.act.kind() == Kind::Swat;
+            return if self.fade < 1.0 || self.dragging || !self.body.on_ground() || self.body.busy_moving() || swiping {
                 30.0
             } else if self.dream.is_some() {
                 // Deep asleep: hardly anything changes.

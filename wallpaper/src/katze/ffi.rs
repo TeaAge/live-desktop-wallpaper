@@ -131,6 +131,50 @@ pub const DC_HASDEFID: usize = 0x534B;
 pub const QUNS_BUSY: i32 = 2;
 pub const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
 pub const QUNS_PRESENTATION_MODE: i32 = 4;
+pub const QUNS_ACCEPTS_NOTIFICATIONS: i32 = 5;
+
+// ---- the mouse pointer: whether her paw may touch it -----------------------------------------
+
+#[repr(C)]
+pub struct CURSORINFO {
+    pub cbSize: u32,
+    pub flags: u32,
+    pub hCursor: isize,
+    pub ptScreenPos: POINT,
+}
+
+#[repr(C)]
+pub struct GUITHREADINFO {
+    pub cbSize: u32,
+    pub flags: u32,
+    pub hwndActive: HWND,
+    pub hwndFocus: HWND,
+    pub hwndCapture: HWND,
+    pub hwndMenuOwner: HWND,
+    pub hwndMoveSize: HWND,
+    pub hwndCaret: HWND,
+    pub rcCaret: RECT,
+}
+
+#[repr(C)]
+pub struct MOUSEKEYS {
+    pub cbSize: u32,
+    pub dwFlags: u32,
+    pub iMaxSpeed: u32,
+    pub iTimeToMaxSpeed: u32,
+    pub iCtrlSpeed: u32,
+    pub dwReserved1: u32,
+    pub dwReserved2: u32,
+}
+
+/// Only this: shown, and not suppressed for touch or pen.
+pub const CURSOR_SHOWING: u32 = 1;
+/// GUITHREADINFO flags: moving or sizing a window (2), in a menu (4, 8, 16).
+pub const GUI_BUSY_WITH_THE_MOUSE: u32 = 0x2 | 0x4 | 0x8 | 0x10;
+pub const SM_REMOTECONTROL: i32 = 0x2001;
+pub const SPI_GETMOUSEKEYS: u32 = 0x0036;
+pub const SPI_GETSCREENREADER: u32 = 0x0046;
+pub const MKF_MOUSEKEYSON: u32 = 0x1;
 
 #[link(name = "user32")]
 extern "system" {
@@ -147,6 +191,11 @@ extern "system" {
     ) -> BOOL;
     pub fn GetLastInputInfo(info: *mut LASTINPUTINFO) -> BOOL;
     pub fn GetCapture() -> HWND;
+    pub fn SetCursorPos(x: i32, y: i32) -> BOOL;
+    pub fn GetCursorInfo(info: *mut CURSORINFO) -> BOOL;
+    pub fn GetClipCursor(rect: *mut RECT) -> BOOL;
+    pub fn GetGUIThreadInfo(thread: u32, info: *mut GUITHREADINFO) -> BOOL;
+    pub fn ClientToScreen(hwnd: HWND, point: *mut POINT) -> BOOL;
     pub fn SetWindowDisplayAffinity(hwnd: HWND, affinity: u32) -> BOOL;
     pub fn GetTickCount() -> u32;
     pub fn DrawTextW(hdc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: u32) -> i32;
@@ -163,6 +212,7 @@ extern "system" {
 #[link(name = "shell32")]
 extern "system" {
     pub fn SHQueryUserNotificationState(state: *mut i32) -> i32;
+    pub fn SHGetSpecialFolderLocation(hwnd: HWND, folder: i32, pidl: *mut *mut c_void) -> i32;
     pub fn ShellExecuteW(hwnd: HWND, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
 }
 
@@ -188,9 +238,24 @@ extern "system" {
     ) -> BOOL;
 }
 
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegEnumKeyExW(
+        key: HKEY,
+        index: u32,
+        name: *mut u16,
+        name_len: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_len: *mut u32,
+        last_written: *mut u64,
+    ) -> i32;
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     pub fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    pub fn GetSystemTimeAsFileTime(time: *mut u64);
 }
 
 /// WinHTTP for the local AI stages: straight to this PC, no proxy, no redirects.
