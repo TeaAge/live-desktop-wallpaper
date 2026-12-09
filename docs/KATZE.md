@@ -21,6 +21,19 @@ own and selects the matching strip; sprites are enlarged without smoothing. Each
 menu is one of the six cats with slightly shifted colors. Set `aussehen=fell` in `katze.ini`
 to restore the rendered, furred cat.
 
+### The same cats as in the cat house
+
+The desktop cat and the cats of the [cat house](#the-cat-house) wallpaper are drawn alike
+(`cat/src/sprites.rs`): the same coats, the same frames at the same speed and the same shadow.
+While the cat house wallpaper is running, she is also dimmed in the evening and at night as the
+room is. The six house cats wear the red tabby, black, Siamese, tabby-and-white, calico and gray
+tabby coats from the menu.
+
+Their size can still differ: the room's pixels depend on the height of the monitor, hers on the
+Windows display scaling and `groesse`.
+
+![In each pair a cat of the house and the desktop cat of the same coat, by day and at night](cats-match.png)
+
 ## Visitors
 
 Every 25 to 70 minutes, another cat from the pack visits for a few minutes with its own
@@ -117,12 +130,19 @@ toy, along with her proportions and coat pattern. All of this comes from a rando
 
 ## What she does
 
+Most of the time she stays where she is: she sits, loafs, looks around, washes or sleeps.
+Walking is the exception, and after each trip she stays put for a while.
+
 Each second, she weighs what she wants most (utility AI). Her choices are shaped by needs
 that change slowly through the day (energy, desire to play, desire for attention), her
 personality, time of day, and what is happening on screen:
 
 - doze and sleep, preferably on the taskbar, at the edge, or on a window that has been still
   for a while; she gets sleepier in the evening,
+- take a long deep sleep of many minutes: she sits, lies down and shuts her eyes, then
+  breathes slowly under drifting "z"s, flicks an ear or twitches a paw, and now and then
+  purrs or snores softly (silent with sound off). A call, a toy, a treat, the pointer moving
+  over her or a window pushed onto her wakes her, gradually: ears first, then eyes, then up,
 - groom, stretch, yawn, and look around,
 - small touches: nod off while sitting and jerk awake, wiggle her haunches before a pounce at the
   pointer, tap a paw impatiently when ignored, and scoot along the floor when she needs a wash,
@@ -146,6 +166,26 @@ herself.
 
 She **does not change anything**: she does not move windows, click anything, or read content.
 She only knows *when* a key was last pressed, never which key.
+
+### Personality
+
+Choose it in her menu under Settings → Personality (on Linux in the wallpaper's tray menu).
+It takes effect at once and keeps what she remembers. It applies to companions and visitors
+too.
+
+| Personality | `charakter` | Moving per hour | Trips per hour | Asleep, minutes per hour |
+|---|---|---|---|---|
+| Lazy | `faul` | 7 s | 1 | 37 |
+| Calm (default) | `ruhig` | 45 s | 6 | 10 |
+| Curious | `neugierig` | 102 s | 13 | 7 |
+| Playful | `verspielt` | 100 s | 15 | 7 |
+| Lively | `wild` | 119 s | 21 | 6 |
+| Random (per cat, from her seed) | `zufall` | 57 s on average | 7 | 9 |
+
+The numbers are averages over simulated hours at the computer on a full HD screen (before
+there were personalities, a cat moved 146 s and made 27 trips per hour)
+(`cargo run --release -p windmill-cat --example life -- x.gif moves`); playing with her
+comes on top.
 
 ## Playing with her
 
@@ -196,7 +236,7 @@ from the side where she is and is muted while another program plays audio.
 
 She is rendered in a small transparent window fitted around her (`UpdateLayeredWindow`), not
 across the whole screen. Pixel art uses just over 1% of one CPU core: 30 frames/s while moving,
-12 while sitting, and 6 while asleep. The rendered furred cat runs at up to 60 frames/s and
+12 while sitting, 6 while asleep, and 4 in deep sleep. The rendered furred cat runs at up to 60 frames/s and
 uses considerably more. She is invisible and does almost no work in fullscreen, with the
 screen locked or off, and during Remote Desktop.
 
@@ -212,6 +252,7 @@ Her icon's menu contains the main settings. They are stored in
 | `groesse` | `0.75`, `1`, `1.35`, `1.8` | small, normal, large, very large |
 | `fell` | `0` to `8` | brown tabby, gray tabby, red tabby, black, tuxedo, calico, Siamese, blue-gray, tabby and white |
 | `samen` | number | Her personality and appearance |
+| `charakter` | `faul`, `ruhig`, `neugierig`, `verspielt`, `wild`, `zufall` | Personality: how much she moves and sleeps; `ruhig` if missing |
 | `empfindlichkeit` | `aus`, `gelassen`, `normal`, `diva` | How easily she is offended |
 | `spieltoene` / `toene` | `an`, `aus` | Sound while playing / at other times too |
 | `lautstaerke` | `0` to `1` | Volume |

@@ -25,6 +25,8 @@ pub enum Call {
     Hmpf,
     /// Eating.
     Crunch,
+    /// A soft snore in deep sleep.
+    Snore,
 }
 
 /// Two-pole resonator (band-pass).
@@ -251,6 +253,26 @@ pub fn synth(call: Call, rng: &mut Rng, size: f32) -> Vec<f32> {
             normalize(&mut out, 0.15);
             out
         }
+        Call::Snore => {
+            // One breath in through a soft palate: low noise that flutters, swelling and fading.
+            let n = (rng.range(1.0, 1.5) * RATE) as usize;
+            let mut out = Vec::with_capacity(n);
+            let mut noise = rng.u32() | 1;
+            let mut r = Reso::default();
+            let flutter = rng.range(24.0, 32.0) * pitch;
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let secs = i as f32 / RATE;
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                let rattle = (0.5 + 0.5 * (secs * TAU * flutter).sin()).powi(2);
+                out.push(r.run(nz, 220.0 * pitch, 160.0) * rattle * env(t, 0.4, 0.45));
+            }
+            normalize(&mut out, 0.12);
+            out
+        }
     }
 }
 
@@ -362,7 +384,7 @@ mod tests {
     #[test]
     fn calls_are_clean_and_vary() {
         let mut r = Rng::new(3);
-        for c in [Call::Trill, Call::Meow, Call::MeowAsk, Call::MeowComplain, Call::MeowTiny, Call::Chatter, Call::Chirp, Call::Hmpf, Call::Crunch] {
+        for c in [Call::Trill, Call::Meow, Call::MeowAsk, Call::MeowComplain, Call::MeowTiny, Call::Chatter, Call::Chirp, Call::Hmpf, Call::Crunch, Call::Snore] {
             let a = synth(c, &mut r, 1.0);
             let b = synth(c, &mut r, 1.0);
             assert!(a.len() > 1000, "{c:?}");

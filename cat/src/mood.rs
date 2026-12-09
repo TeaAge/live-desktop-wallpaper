@@ -3,7 +3,7 @@
 
 use crate::rng::Rng;
 
-/// Fixed character traits, all 0..1, rolled once per cat.
+/// Character traits, all 0..1 unless noted: from the chosen [`Character`] and the cat's seed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Personality {
     /// Lazy … lively.
@@ -20,6 +20,10 @@ pub struct Personality {
     pub tolerance: f32,
     /// Fetches balls.
     pub fetch: f32,
+    /// How readily she gets up and goes somewhere (1 = calm; larger moves more often).
+    pub activity: f32,
+    /// How much she likes a long deep sleep (1 = calm; larger: more often and longer).
+    pub sleep: f32,
 }
 
 impl Personality {
@@ -34,7 +38,80 @@ impl Personality {
         let vocal = t();
         let tol = t();
         let fetch = t();
-        Personality { energy, curious, playful, cuddly, bold, vocal, tolerance: 25.0 + tol * 110.0, fetch: (fetch - 0.25).max(0.0) }
+        let (activity, sleep) = (0.4 + energy * 1.2, 1.5 - energy);
+        Personality { energy, curious, playful, cuddly, bold, vocal, tolerance: 25.0 + tol * 110.0, fetch: (fetch - 0.25).max(0.0), activity, sleep }
+    }
+}
+
+/// The personality the person picks for her.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Character {
+    /// Mostly sleeps, moves rarely.
+    Lazy,
+    /// Rests most of the time, moves now and then.
+    #[default]
+    Calm,
+    /// Explores more.
+    Curious,
+    /// Asks for play more often.
+    Playful,
+    /// Moves a lot, zoomies included.
+    Lively,
+    /// Whatever her seed rolled ([`Personality::roll`]).
+    Random,
+}
+
+impl Character {
+    pub const ALL: [Character; 6] = [Character::Lazy, Character::Calm, Character::Curious, Character::Playful, Character::Lively, Character::Random];
+
+    /// The word in the settings file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Character::Lazy => "faul",
+            Character::Calm => "ruhig",
+            Character::Curious => "neugierig",
+            Character::Playful => "verspielt",
+            Character::Lively => "wild",
+            Character::Random => "zufall",
+        }
+    }
+
+    /// From the settings file (German, or the English word); anything else is calm.
+    pub fn parse(s: &str) -> Character {
+        match s.trim().to_lowercase().as_str() {
+            "faul" | "lazy" => Character::Lazy,
+            "neugierig" | "curious" => Character::Curious,
+            "verspielt" | "playful" => Character::Playful,
+            "wild" | "lively" => Character::Lively,
+            "zufall" | "random" => Character::Random,
+            _ => Character::Calm,
+        }
+    }
+
+    /// Her traits with this character. Each cat keeps something of her own: boldness, how long
+    /// she likes being petted, fetching, and a little of every other trait.
+    pub fn personality(self, seed: u64) -> Personality {
+        let own = Personality::roll(seed);
+        // energy, curious, playful, cuddly, vocal, activity, sleep
+        let [energy, curious, playful, cuddly, vocal, activity, sleep] = match self {
+            Character::Lazy => [0.15, 0.25, 0.2, 0.5, 0.2, 0.45, 1.6],
+            Character::Calm => [0.4, 0.45, 0.45, 0.55, 0.35, 1.0, 1.0],
+            Character::Curious => [0.6, 0.9, 0.5, 0.45, 0.45, 1.7, 0.7],
+            Character::Playful => [0.65, 0.55, 0.9, 0.7, 0.55, 2.0, 0.65],
+            Character::Lively => [0.85, 0.7, 0.8, 0.5, 0.65, 2.8, 0.45],
+            Character::Random => return own,
+        };
+        let near = |base: f32, mine: f32| (base + (mine - 0.5) * 0.2).clamp(0.05, 0.95);
+        Personality {
+            energy: near(energy, own.energy),
+            curious: near(curious, own.curious),
+            playful: near(playful, own.playful),
+            cuddly: near(cuddly, own.cuddly),
+            vocal: near(vocal, own.vocal),
+            activity,
+            sleep,
+            ..own
+        }
     }
 }
 
@@ -394,6 +471,22 @@ impl Mood {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn characters_have_names_and_differ_in_activity() {
+        for c in Character::ALL {
+            assert_eq!(Character::parse(c.name()), c);
+        }
+        assert_eq!(Character::parse(""), Character::Calm);
+        assert_eq!(Character::parse("quatsch"), Character::Calm);
+        let of = |c: Character| c.personality(7);
+        assert!(of(Character::Lazy).activity < of(Character::Calm).activity);
+        assert!(of(Character::Calm).activity < of(Character::Curious).activity);
+        assert!(of(Character::Curious).activity < of(Character::Lively).activity);
+        assert!(of(Character::Lazy).sleep > of(Character::Lively).sleep);
+        assert_eq!(of(Character::Random), Personality::roll(7));
+        assert_ne!(Character::Calm.personality(1), Character::Calm.personality(2), "each cat keeps her own");
+    }
 
     #[test]
     fn stages_and_forgiving() {

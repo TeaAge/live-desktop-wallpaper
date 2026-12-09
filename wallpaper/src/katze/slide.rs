@@ -30,6 +30,8 @@ struct Active {
 }
 
 pub struct SlideHost {
+    /// The cat house wallpaper is running.
+    pub room_light: bool,
     sprite: Sprite,
     sched: Schedule,
     path: PathBuf,
@@ -49,7 +51,7 @@ impl SlideHost {
         let path = dir.join(FILE);
         let saved = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<f64>().ok());
         let sched = Schedule::new(seed, Frequency::from_index(freq), now, saved);
-        let host = SlideHost { sprite, sched, path, sprites: None, active: None, img: Image::default(), sound: Vec::new(), sound_pos: 0, last_raise: Instant::now() };
+        let host = SlideHost { sprite, sched, path, sprites: None, room_light: false, active: None, img: Image::default(), sound: Vec::new(), sound_pos: 0, last_raise: Instant::now() };
         host.save();
         Ok(host)
     }
@@ -126,6 +128,11 @@ impl SlideHost {
         }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
         a.slide.draw(sp, a.zoom, a.width, a.mon.h() as usize, &mut self.img);
+        // As dark as the other cats while the cat house is running.
+        if self.room_light {
+            let light = windmill_cat::sprites::Light::at(super::host::local_time().0, false);
+            windmill_cat::sprites::dim(&mut self.img.px, light.ambient);
+        }
         let at = (a.x - a.width as i32 / 2, a.mon.t as i32);
         self.sprite.show(&self.img, at, 1.0);
         // Another always-on-top window (a fullscreen player) may have come up since.

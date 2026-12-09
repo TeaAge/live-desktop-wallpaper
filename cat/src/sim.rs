@@ -4,11 +4,12 @@
 use crate::anim::{Animator, Drive, EarMode};
 use crate::body::{Body, Motion};
 use crate::brain::{Act, Brain, Ctx, Kind, Out, Part, Senses, Startle, User};
+use crate::sleep::{Dream, Rouse};
 use crate::coat::COATS;
 use crate::house::HouseMemory;
 use crate::math::*;
 use crate::model::{self, camera_dir, project, unproject, view_rot, Placement};
-use crate::mood::{Mood, Needs, Personality, Sensitivity, Stage};
+use crate::mood::{Character, Mood, Needs, Personality, Sensitivity, Stage};
 use crate::nav::Graph;
 use crate::play::{Eat, Held, InBox, Petted, Play};
 use crate::raster::{Image, Raster};
@@ -18,7 +19,7 @@ use crate::scene::{Habits, SceneMap, Shelter};
 use crate::social::{AnimalId, Bonds, Gesture, Peer, NOTICE_RANGE};
 use crate::toys::{Toy, ToyKind};
 use crate::voice::{synth, Call, Purr};
-use crate::world::{Desk, World};
+use crate::world::{Desk, Surface, World};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -27,6 +28,8 @@ pub struct Settings {
     pub coat: usize,
     /// Her individual seed: personality, markings, proportions.
     pub seed: u64,
+    /// The personality chosen for her. Changing it takes effect at the next update.
+    pub character: Character,
     pub sensitivity: Sensitivity,
     /// Sounds outside play (off by default: she stays in the background).
     pub sounds: bool,
@@ -40,7 +43,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: 1.0, coat: 0, seed: 1, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1, pixel: true }
+        Settings { size: 1.0, coat: 0, seed: 1, character: Character::Calm, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1, pixel: true }
     }
 }
 
@@ -108,6 +111,8 @@ pub struct Cat {
     pub house_memory: HouseMemory,
     pub needs: Needs,
     pub me: Personality,
+    /// The character `me` was made from.
+    character: Character,
     pub toys: Vec<Toy>,
     next_toy: u32,
     play_toy: Option<u32>,
@@ -142,6 +147,10 @@ pub struct Cat {
     sprites: Option<(usize, crate::sprites::Sprites)>,
     animator: crate::sprites::Animator,
     pick: Option<crate::sprites::Pick>,
+    /// The light on the pixel cat, as in the cat house.
+    light: crate::sprites::Light,
+    /// The cat house wallpaper is running: she is as dark at night as its cats.
+    pub room_light: bool,
     img_at: (i32, i32),
     pl: Placement,
     sk: Skeleton,
@@ -157,6 +166,8 @@ pub struct Cat {
     peers: Vec<Peer>,
     bonds: Bonds,
     gesture: Gesture,
+    /// Deep asleep: what her sleep looks like this frame.
+    dream: Option<Dream>,
     // The scene of a cat-themed wallpaper (see `scene`), if one is shown.
     scene: Option<SceneMap>,
     habits: Habits,
@@ -167,7 +178,8 @@ impl Cat {
     /// A new cat on `desk`, with remembered feelings from `memory` (the saved text).
     pub fn new(settings: Settings, desk: &Desk, memory: Option<&str>, now: f64) -> Cat {
         let mut rng = Rng::new(settings.seed ^ (now as u64).wrapping_mul(0x9E37));
-        let me = Personality::roll(settings.seed);
+        let character = settings.character;
+        let me = character.personality(settings.seed);
         let (mut mood, needs) = match memory {
             Some(t) => Mood::load(t),
             None => (Mood::default(), Needs::default()),
@@ -190,7 +202,8 @@ impl Cat {
         let an = anatomy(settings.seed);
         let pose = Pose::sit();
         let anim = Animator::new(pose, settings.seed as u32);
-        let brain = Brain::new(&mut rng);
+        let mut brain = Brain::new(&mut rng);
+        brain.arrived_at(now, &me);
         let pl = body.placement(&world);
         let sk = Skeleton::build(&pose, &an);
         Cat {
@@ -208,6 +221,7 @@ impl Cat {
             house_memory: memory.map_or_else(HouseMemory::default, HouseMemory::load),
             needs,
             me,
+            character,
             toys: Vec::new(),
             next_toy: 1,
             play_toy: None,
@@ -235,6 +249,8 @@ impl Cat {
             sprites: None,
             animator: Default::default(),
             pick: None,
+            light: Default::default(),
+            room_light: false,
             img_at: (0, 0),
             pl,
             sk,
@@ -247,6 +263,7 @@ impl Cat {
             peers: Vec::new(),
             bonds,
             gesture: Gesture::None,
+            dream: None,
             scene: None,
             habits,
             shelter: None,
@@ -376,6 +393,18 @@ impl Cat {
             return;
         }
         let new = World::build_with(desk, headroom(&self.settings), self.scene.as_ref());
+        // A window pushed onto her while she sleeps, or the one under her dragged about: that
+        // wakes her.
+        let s = self.body.scale.x;
+        let middle = self.body.pos - v2(0.0, 10.0 * s);
+        let disturbed = desk.windows.iter().any(|w| match self.world.desk.windows.iter().find(|o| o.id == w.id) {
+            Some(o) if o.rect == w.rect => false,
+            Some(_) if self.body.surface == Some(Surface::Window(w.id)) => true,
+            _ => middle.x > w.rect.l && middle.x < w.rect.r && middle.y > w.rect.t && middle.y < w.rect.b,
+        });
+        if disturbed {
+            self.brain.act.rouse(Rouse::Touched, &mut None);
+        }
         // A window that is new, or moved a lot: something to look at.
         for w in &desk.windows {
             match self.world.desk.windows.iter().find(|o| o.id == w.id) {
@@ -439,7 +468,7 @@ impl Cat {
                 }
                 let id = self.spawn(ToyKind::Treat, at);
                 self.end_play();
-                self.set_act(Box::new(Eat::new(id)), input.now);
+                self.wake_for(Box::new(Eat::new(id)), input.now);
                 Reply::Ok
             }
             Event::Call => {
@@ -476,6 +505,10 @@ impl Cat {
         if self.inviting {
             self.mood.invite_accepted();
         }
+        // Deep asleep: a click wakes her, slowly, and nothing more.
+        if self.brain.act.rouse(Rouse::Touched, &mut None) {
+            return Reply::Ok;
+        }
         if self.asleep && self.needs.energy < 0.3 {
             // Too sleepy: an ear flick, a look, back to sleep.
             self.anim.slow_blink();
@@ -501,7 +534,7 @@ impl Cat {
             let at = if (input.cursor - self.body.pos).len() < 500.0 * s / 2.4 { input.cursor } else { self.body.pos + v2(self.body.dir * 70.0 * s, -80.0 * s) };
             let id = self.spawn(kind, at);
             self.inviting = false;
-            self.set_act(Box::new(InBox::new(id)), input.now);
+            self.wake_for(Box::new(InBox::new(id)), input.now);
             return Reply::Ok;
         }
         let at = match kind {
@@ -521,7 +554,7 @@ impl Cat {
         if self.inviting {
             self.inviting = false;
         }
-        self.set_act(Box::new(Play::new(id, kind)), input.now);
+        self.wake_for(Box::new(Play::new(id, kind)), input.now);
         Reply::Ok
     }
 
@@ -552,16 +585,28 @@ impl Cat {
         self.brain.set(a, now);
     }
 
+    /// Start `a`, waking her first (quickly) if she is deep asleep.
+    fn wake_for(&mut self, a: Box<dyn Act>, now: f64) {
+        let mut next = Some(a);
+        if !self.brain.act.rouse(Rouse::Toy, &mut next) {
+            if let Some(a) = next {
+                self.set_act(a, now);
+            }
+        }
+    }
+
     /// Advance the simulation by `dt` seconds.
     pub fn update(&mut self, dt: f32, input: &Input) {
         let dt = dt.clamp(0.0, 0.25);
         self.time = input.now;
+        self.apply_character();
         // Not visible: nothing to draw, she just sleeps (and time is counted as sleep).
         let invisible = input.fullscreen || input.away || self.hidden;
         self.fade = approach(self.fade, if invisible { 0.0 } else { 1.0 }, dt * 2.5);
         if invisible && self.fade <= 0.0 {
             self.paused = true;
             self.gesture = Gesture::None;
+            self.dream = None;
             self.needs.tick(dt, &self.me, true, 0.0, input.hour);
             self.purr_level = 0.0;
             if self.playing() {
@@ -637,7 +682,9 @@ impl Cat {
             self.set_act(a, input.now);
         }
         let kind_now = self.brain.act.kind();
-        if self.stroke > 0.35 && !matches!(kind_now, Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle) && self.body.on_ground() {
+        // Stroked while deep asleep: she opens her eyes first, then enjoys it.
+        let stirring = self.brain.act.ignores_stroke();
+        if self.stroke > 0.35 && !stirring && !matches!(kind_now, Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle) && self.body.on_ground() {
             if self.inviting {
                 self.mood.invite_accepted();
                 self.inviting = false;
@@ -759,8 +806,12 @@ impl Cat {
         self.inviting = out.inviting;
         self.lively = out.lively.max(if self.body.busy_moving() { 0.6 } else { 0.0 });
         self.purr_level = out.purr;
+        self.dream = out.dream;
         for call in out.calls {
-            self.animator.meow();
+            // A snore does not open the mouth.
+            if call != Call::Snore {
+                self.animator.meow();
+            }
             let samples = synth(call, &mut self.rng, self.settings.size);
             self.calls.push((samples, 0));
         }
@@ -796,7 +847,7 @@ impl Cat {
         self.pl = self.body.placement(&self.world);
         self.sk = Skeleton::build(&self.pose, &self.an);
         if self.settings.pixel {
-            self.choose_sprite(dt);
+            self.choose_sprite(dt, input.hour);
         }
     }
 
@@ -806,11 +857,11 @@ impl Cat {
         ((self.pl.scale / 0.45).round() as usize).clamp(2, 12)
     }
 
-    fn choose_sprite(&mut self, dt: f32) {
+    fn choose_sprite(&mut self, dt: f32, hour: f32) {
         use crate::body::Motion;
-        use crate::sprites::{posture, tint_for, Show, Sprites};
+        use crate::sprites::{posture, Light, Show, Sprites};
         if self.sprites.as_ref().is_none_or(|(c, _)| *c != self.settings.coat) {
-            match Sprites::load(tint_for(self.settings.coat)) {
+            match Sprites::for_coat(self.settings.coat) {
                 Ok(sp) => self.sprites = Some((self.settings.coat, sp)),
                 Err(_) => {
                     self.settings.pixel = false;
@@ -823,6 +874,7 @@ impl Cat {
             posture: posture(&self.pose),
             kind: self.brain.act.kind(),
             asleep: self.asleep,
+            deep: self.dream.is_some(),
             speed: self.body.speed.abs() * self.pl.scale / zoom,
             gait: self.body.gait,
             air: matches!(self.body.motion, Motion::Air { .. }),
@@ -832,6 +884,10 @@ impl Cat {
             },
             held: self.body.held(),
         };
+        self.light = Light::at(hour, !show.air && show.climb.is_none() && !show.held);
+        if !self.room_light {
+            self.light.ambient = 1.0;
+        }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
         self.pick = Some(self.animator.update(dt, &show, sp));
     }
@@ -941,6 +997,18 @@ impl Cat {
         Some((&self.img, self.img_at))
     }
 
+    /// The "z"s above a deep sleeper, whose head is at `head_x` in the picture.
+    fn add_zzz(&mut self, head_x: i32) {
+        if let Some(d) = self.dream {
+            // They drift from the head back over her.
+            let towards = if self.body.dir < 0.0 { 1 } else { -1 };
+            let zoom = self.sprite_zoom();
+            let rows = crate::sprites::zzz(&mut self.img.px, self.img.w, zoom, head_x, towards, d.t);
+            self.img.h += rows;
+            self.img_at.1 -= rows as i32;
+        }
+    }
+
     fn render_cat(&mut self) -> Option<()> {
         if self.fade <= 0.0 {
             return None;
@@ -949,10 +1017,14 @@ impl Cat {
             if let (Some((_, sp)), Some(pick)) = (self.sprites.as_ref(), self.pick) {
                 let zoom = self.sprite_zoom();
                 let left = self.body.dir < 0.0;
-                let (w, h, foot) = crate::sprites::compose(sp.frame(pick.clip, pick.frame), zoom, left, pick.turn, &mut self.img.px);
+                let dreaming = self.dream.map(|d| crate::sprites::dreaming(sp.frame(pick.clip, pick.frame), &d));
+                let frame = dreaming.as_ref().unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
+                let (w, h, foot) = crate::sprites::compose_lit(frame, zoom, left, pick.turn, self.light, &mut self.img.px);
                 self.img.w = w;
                 self.img.h = h;
                 self.img_at = (self.body.pos.x.round() as i32 - foot.0, self.body.pos.y.round() as i32 - foot.1);
+                let side = if left { -1 } else { 1 };
+                self.add_zzz(foot.0 + side * 7 * zoom as i32);
                 return Some(());
             }
         }
@@ -967,6 +1039,8 @@ impl Cat {
         }
         self.raster.render(&scene, &mut self.img, w, h);
         self.img_at = (lo.x as i32, lo.y as i32);
+        let head = project(&self.pl, &view_rot(&self.pl), self.sk.head).0;
+        self.add_zzz(head.x as i32 - self.img_at.0);
         Some(())
     }
 
@@ -985,6 +1059,9 @@ impl Cat {
         if self.settings.pixel {
             return if self.fade < 1.0 || self.dragging || !self.body.on_ground() || self.body.busy_moving() {
                 30.0
+            } else if self.dream.is_some() {
+                // Deep asleep: hardly anything changes.
+                4.0
             } else if self.asleep {
                 6.0
             } else {
@@ -996,6 +1073,8 @@ impl Cat {
         let q = self.settings.quality.min(2) as usize;
         if self.fade < 1.0 || self.lively > 0.5 || self.dragging || !self.body.on_ground() || self.body.busy_moving() {
             [30.0, 60.0, 60.0][q]
+        } else if self.dream.is_some() {
+            [8.0, 10.0, 10.0][q]
         } else if self.asleep {
             [10.0, 15.0, 15.0][q]
         } else {
@@ -1026,6 +1105,15 @@ impl Cat {
         self.body.pos
     }
 
+    /// Take over a newly chosen character; mood, needs and memory stay.
+    fn apply_character(&mut self) {
+        if self.settings.character != self.character {
+            self.character = self.settings.character;
+            self.me = self.character.personality(self.settings.seed);
+            self.brain.new_character(&self.me);
+        }
+    }
+
     fn decay_bias(&mut self, dt: f32) {
         let k = (-dt / 900.0).exp();
         for b in self.brain.bias.iter_mut() {
@@ -1037,7 +1125,9 @@ impl Cat {
     pub fn update_in_house(&mut self, dt: f32, input: &Input, asleep: bool) {
         let dt = dt.clamp(0.0, 0.25);
         self.time = input.now;
+        self.apply_character();
         self.asleep = asleep;
+        self.dream = None;
         self.purr_level = 0.0;
         self.needs.tick(dt, &self.me, asleep, 0.0, input.hour);
         if !input.away && input.idle < 300.0 {
@@ -1076,7 +1166,7 @@ impl Cat {
 
     /// Snapshot for the host's shared social group; stable IDs belong to the host.
     pub fn social_view(&self, id: u64) -> crate::encounter::AnimalView {
-        let busy = matches!(self.activity(), Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle | Kind::Recover);
+        let busy = matches!(self.activity(), Kind::Petted | Kind::Held | Kind::Play | Kind::Eat | Kind::InBox | Kind::Startle | Kind::Recover | Kind::Sleep);
         crate::encounter::AnimalView {
             id, pos: self.body.pos, surface: self.body.surface, scale: self.body.scale.x,
             ready: !self.hidden && !self.paused && !self.dragging && self.body.on_ground() && !busy,
@@ -1090,6 +1180,10 @@ impl Cat {
         let changed = self.social_command.map_or(true, |(action, target)| action != signal.action || (target - signal.target).len() > 25.0);
         if !changed { return; }
         self.social_command = Some((signal.action, signal.target));
+        // Having just been somewhere, she stays where she is (but still makes room).
+        if self.brain.staying() && matches!(signal.action, SocialAction::Approach | SocialAction::Chase) {
+            return;
+        }
         match signal.action {
             SocialAction::Approach | SocialAction::Chase | SocialAction::Avoid => {
                 let Some(surface) = self.body.surface else { return };
@@ -1563,5 +1657,126 @@ mod tests {
         for k in [Kind::Knead, Kind::Mote, Kind::SlowBlink, Kind::Wiggle, Kind::Tap, Kind::Scoot] {
             assert!(!kinds.contains(&k), "{k:?}");
         }
+    }
+
+    /// Seconds per hour she is on the move, over a few cats and afternoons at the computer.
+    fn moving_per_hour(character: Character) -> f32 {
+        let (hours, dt) = (4.0f32, 0.05f32);
+        let mut moving = 0.0;
+        for seed in 1..=3 {
+            let mut cat = Cat::new(Settings { seed, character, ..Settings::default() }, &desk(), None, 1_700_000_000.0);
+            let mut input = Input { now: 1_700_000_000.0, hour: 13.0, day: 1, cursor: v2(900.0, 100.0), keys: 1000.0, idle: 20.0, ..Default::default() };
+            for _ in 0..(hours * 3600.0 / dt) as usize {
+                input.now += dt as f64;
+                cat.update(dt, &input);
+                if cat.body.busy_moving() {
+                    moving += dt;
+                }
+            }
+        }
+        moving / (hours * 3.0)
+    }
+
+    #[test]
+    fn personalities_differ_in_how_much_she_moves() {
+        let [lazy, calm, lively] = [Character::Lazy, Character::Calm, Character::Lively].map(moving_per_hour);
+        assert!(lazy < calm * 0.6 && calm * 1.6 < lively, "lazy {lazy}, calm {calm}, lively {lively} s/h");
+        // Moving is the exception for the cat she is by default: under two minutes an hour.
+        assert!(calm < 90.0, "calm {calm} s/h");
+        assert!(lively < 300.0, "lively {lively} s/h");
+    }
+
+    /// Send her to sleep and wait until she is fast asleep.
+    fn fast_asleep() -> (Cat, Input) {
+        let (mut cat, mut input) = calm_cat(0.6);
+        input.cursor = v2(20.0, 20.0);
+        let _ = watch(&mut cat, &mut input, 3.0, |_, _| {});
+        cat.suggest(Kind::Sleep);
+        let _ = watch(&mut cat, &mut input, 40.0, |_, _| {});
+        assert!(cat.activity() == Kind::Sleep && cat.is_asleep(), "{:?}", cat.activity());
+        (cat, input)
+    }
+
+    /// Step until she is no longer in the long sleep: seconds her eyes stayed shut, seconds
+    /// until she was up, and what she did then.
+    fn wake_up(cat: &mut Cat, input: &mut Input, mut each: impl FnMut(&mut Cat, &mut Input)) -> (f32, f32, Kind) {
+        let dt = 1.0 / 20.0;
+        let (mut shut, mut t) = (0.0, 0.0);
+        while cat.activity() == Kind::Sleep {
+            input.now += dt as f64;
+            each(cat, input);
+            cat.update(dt, input);
+            t += dt;
+            if cat.is_asleep() {
+                shut += dt;
+            }
+            assert!(t < 20.0, "she does not wake");
+        }
+        (shut, t, cat.activity())
+    }
+
+    #[test]
+    fn she_sleeps_deeply_for_a_long_time_and_wakes_by_herself() {
+        let (mut cat, mut input) = calm_cat(0.4);
+        input.cursor = v2(20.0, 20.0);
+        let dt = 0.1;
+        let (mut run, mut longest, mut woke) = (0.0f32, 0.0f32, false);
+        let (mut spot, mut crept) = (None, 0.0f32);
+        for _ in 0..(5.0 * 3600.0 / dt) as usize {
+            input.now += dt as f64;
+            cat.update(dt, &input);
+            if cat.activity() == Kind::Sleep && cat.is_asleep() {
+                run += dt;
+                crept = crept.max((cat.pos() - *spot.get_or_insert(cat.pos())).len());
+                assert!(cat.fps() <= 12.0, "{} frames/s", cat.fps());
+            } else {
+                woke |= longest > 0.0 && cat.activity() != Kind::Sleep && !cat.is_asleep();
+                run = 0.0;
+                spot = None;
+            }
+            longest = longest.max(run);
+        }
+        assert!(longest > 5.0 * 60.0, "longest sleep {longest} s");
+        assert!(woke, "she never woke up again");
+        assert!(crept < 1.0, "moved {crept} px in her sleep");
+    }
+
+    #[test]
+    fn she_wakes_gradually() {
+        // Called: ears and eyes first, then she comes.
+        let (mut cat, mut input) = fast_asleep();
+        assert_eq!(cat.event(Event::Call, &input), Reply::Ok);
+        let (shut, up, then) = wake_up(&mut cat, &mut input, |_, _| {});
+        assert!(shut > 0.5 && up > 2.0, "eyes shut {shut} s, up after {up} s");
+        assert_ne!(then, Kind::Rest, "she forgot that she was called");
+        // A toy wakes her quicker.
+        let (mut cat, mut input) = fast_asleep();
+        cat.event(Event::Play(ToyKind::Ball), &input);
+        let (_, quick, then) = wake_up(&mut cat, &mut input, |_, _| {});
+        assert!(quick > 0.5 && quick < up, "{quick} s");
+        assert_eq!(then, Kind::Play);
+        // The pointer brushing over her: slowest, with a stretch at the end.
+        let (mut cat, mut input) = fast_asleep();
+        cat.render();
+        let mut t = 0.0f32;
+        let (shut, up, then) = wake_up(&mut cat, &mut input, |c, i| {
+            t += 0.05;
+            let s = c.placement().scale;
+            i.cursor = if t < 2.0 { c.pos() + v2((t * 7.0).sin() * 3.0 * s, -4.0 * s) } else { v2(20.0, 20.0) };
+            c.render();
+        });
+        assert!(shut > 1.0 && up > 5.0, "eyes shut {shut} s, up after {up} s");
+        assert_eq!(then, Kind::Stretch);
+    }
+
+    #[test]
+    fn a_new_personality_counts_at_once_and_she_remembers() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        let _ = watch(&mut cat, &mut input, 3.0, |_, _| {});
+        let (before, affection) = (cat.me.activity, cat.mood.affection);
+        cat.settings.character = Character::Lively;
+        let _ = watch(&mut cat, &mut input, 0.1, |_, _| {});
+        assert!(cat.me.activity > before * 2.0);
+        assert!((cat.mood.affection - affection).abs() < 0.1);
     }
 }

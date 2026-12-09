@@ -2,6 +2,10 @@
 //! according to what she does. The simulation (where she is, what she wants, how fast she
 //! goes) stays the same; only the picture comes from the pack. Every coat picks one of the
 //! six pack cats and shifts its colours a little.
+//!
+//! The desktop cat and the cats of the cat house wallpaper are the same animals, so everything
+//! that decides how they look lives here and both use it: the coats, which frame shows what and
+//! how fast, the dimming at night and the shadow.
 
 use crate::anim::Gait;
 use crate::brain::Kind;
@@ -91,6 +95,94 @@ pub fn tint_for(coat: usize) -> Tint {
     }
 }
 
+/// The coat each pack cat wears as a resident of the cat house: the house cats are cats you
+/// can also have on the desktop.
+pub const HOUSE_COATS: [usize; 6] = [2, 3, 6, 8, 5, 1];
+
+// ---- light and shadow ------------------------------------------------------------------------
+
+/// 0 at night, 1 in daylight, smooth at dawn and dusk (`hour` 0..24).
+pub fn daylight(hour: f32) -> f32 {
+    let up = ((hour - 6.0) / 1.5).clamp(0.0, 1.0);
+    let down = ((20.5 - hour) / 1.5).clamp(0.0, 1.0);
+    up.min(down)
+}
+
+/// How bright things are at `hour` (away from the room's lamp): 0.45 at night, 1 by day.
+pub fn ambient(hour: f32) -> f32 {
+    0.45 + 0.55 * daylight(hour)
+}
+
+/// The light changes in steps of a quarter of an hour.
+pub fn light_hour(hour: f32) -> f32 {
+    (hour * 4.0).floor() / 4.0
+}
+
+/// How dark the middle of a cat's shadow is (0..1); stronger at night.
+pub fn shadow_strength(hour: f32) -> f32 {
+    0.12 + 0.14 * (1.0 - daylight(hour))
+}
+
+/// The shadow under a cat: its weight (0..1) `dx`, `dy` pack pixels from her foot point.
+pub fn shadow_at(dx: i32, dy: i32) -> f32 {
+    (1.0 - (dx as f32 / 8.0).powi(2) - (dy as f32 / 2.0).powi(2)).max(0.0)
+}
+
+/// Dim premultiplied pixels to `light` (0..1), leaving their transparency.
+pub fn dim(px: &mut [u8], light: f32) {
+    for p in px.chunks_exact_mut(4) {
+        for c in &mut p[..3] {
+            *c = (*c as f32 * light) as u8;
+        }
+    }
+}
+
+/// The light on a composed cat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    /// Brightness of the fur, 0..1.
+    pub ambient: f32,
+    /// Strength of the shadow under her, 0 for none (in the air, on a wall, held).
+    pub shadow: f32,
+}
+
+impl Light {
+    /// The picture as it is.
+    pub const PLAIN: Light = Light { ambient: 1.0, shadow: 0.0 };
+
+    pub fn at(hour: f32, standing: bool) -> Light {
+        Light { ambient: ambient(light_hour(hour)), shadow: if standing { shadow_strength(hour) } else { 0.0 } }
+    }
+}
+
+impl Default for Light {
+    fn default() -> Light {
+        Light::PLAIN
+    }
+}
+
+// ---- frames ------------------------------------------------------------------------------------
+
+/// The things the desktop cat and the house cats both do. `Sprites::show` gives the frame, so
+/// both move alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Idle,
+    Sit,
+    LieDown,
+    GetUp,
+    Lie,
+    Sleep,
+    Groom,
+    Stretch,
+    Scratch,
+    Meow,
+    /// At this many pack pixels per second.
+    Walk(f32),
+    Run(f32),
+    Air,
+}
+
 pub struct Frame {
     /// Straight RGBA, 50×50.
     pub px: Vec<u8>,
@@ -129,6 +221,40 @@ impl Sprites {
             clips.push(frames);
         }
         Ok(Sprites { clips })
+    }
+
+    /// The pack cat of a coat (see `coat::COATS`), in her colours.
+    pub fn for_coat(coat: usize) -> Result<Sprites, String> {
+        Sprites::load(tint_for(coat))
+    }
+
+    /// Strip and frame `t` seconds into `act`.
+    pub fn show(&self, act: Act, t: f32) -> (Clip, usize) {
+        let cycle = |clip: Clip, fps: f32| (clip, (t * fps) as usize % self.len(clip).max(1));
+        let once = |clip: Clip, fps: f32| ((t * fps) as usize).min(self.len(clip) - 1);
+        match act {
+            Act::Idle => cycle(Clip::Idle, 7.0),
+            Act::Sit => (Clip::Sitting, 0),
+            Act::LieDown => (Clip::Laying, once(Clip::Laying, 12.0)),
+            Act::GetUp => (Clip::Laying, self.len(Clip::Laying) - 1 - once(Clip::Laying, 12.0)),
+            Act::Lie => (Clip::Laying, self.len(Clip::Laying) - 1),
+            // Breathing: the two sleeping pictures, slowly.
+            Act::Sleep => (if (t * 0.8) as u32 % 2 == 0 { Clip::Sleep1 } else { Clip::Sleep2 }, 0),
+            // Rounds of licking, now and then a scratch behind the ear.
+            Act::Groom => match (t / 2.2) as u32 % 4 {
+                0 | 2 => cycle(Clip::Lick1, 8.0),
+                1 => cycle(Clip::Lick2, 8.0),
+                _ => cycle(Clip::Itch, 8.0),
+            },
+            Act::Stretch => (Clip::Stretching, once(Clip::Stretching, 9.0)),
+            // Up against the post: the stretching strip, over and over.
+            Act::Scratch => cycle(Clip::Stretching, 8.0),
+            Act::Meow => cycle(Clip::Meow, 9.0),
+            Act::Walk(speed) => cycle(Clip::Walk, (speed / 1.4).clamp(5.0, 12.0)),
+            Act::Run(speed) => cycle(Clip::Run, (speed / 3.0).clamp(9.0, 18.0)),
+            // The stretched-out frame of the run.
+            Act::Air => (Clip::Run, 3),
+        }
     }
 
     pub fn frame(&self, clip: Clip, i: usize) -> &Frame {
@@ -190,6 +316,8 @@ pub struct Show {
     pub posture: Posture,
     pub kind: Kind,
     pub asleep: bool,
+    /// In the long deep sleep: curled up, and still.
+    pub deep: bool,
     /// Moving along the ground, in sprite pixels per second.
     pub speed: f32,
     pub gait: Gait,
@@ -215,7 +343,6 @@ pub struct Animator {
     laying: f32,
     lying: bool,
     meow: f32,
-    groom_round: u32,
 }
 
 impl Animator {
@@ -240,23 +367,19 @@ impl Animator {
             let (c, f) = pick(Clip::Walk, 10.0, self.t);
             (c, f, if up { -1 } else { 1 })
         } else if s.air {
-            // The stretched-out frame of the run.
-            (Clip::Run, 3, 0)
+            let (c, f) = sp.show(Act::Air, 0.0);
+            (c, f, 0)
         } else if s.speed > 4.0 {
-            if matches!(s.gait, Gait::Trot | Gait::Run) {
-                let (c, f) = pick(Clip::Run, (s.speed / 4.5).clamp(9.0, 18.0), self.t);
-                (c, f, 0)
-            } else {
-                let (c, f) = pick(Clip::Walk, (s.speed / 2.6).clamp(5.0, 12.0), self.t);
-                (c, f, 0)
-            }
+            let run = matches!(s.gait, Gait::Trot | Gait::Run);
+            let (c, f) = sp.show(if run { Act::Run(s.speed) } else { Act::Walk(s.speed) }, self.t);
+            (c, f, 0)
         } else if self.laying != 0.0 && self.laying.abs() * 12.0 < sp.len(Clip::Laying) as f32 {
-            let n = sp.len(Clip::Laying);
-            let i = (self.laying.abs() * 12.0) as usize;
+            let act = if self.laying > 0.0 { Act::LieDown } else { Act::GetUp };
+            let (c, f) = sp.show(act, self.laying.abs());
             self.laying += dt * self.laying.signum();
-            (Clip::Laying, if self.laying > 0.0 { i } else { n - 1 - i.min(n - 1) }, 0)
+            (c, f, 0)
         } else if self.meow > 0.0 {
-            let (c, f) = pick(Clip::Meow, 9.0, 0.55 - self.meow);
+            let (c, f) = sp.show(Act::Meow, 0.55 - self.meow);
             (c, f, 0)
         } else if let Some((clip, fps)) = match s.kind {
             Kind::Rake | Kind::BunnyKick | Kind::RollInvite => Some((Clip::Stretching, 8.0)),
@@ -276,40 +399,21 @@ impl Animator {
             let turn = if s.kind == Kind::Peek { -1 } else { 0 };
             (clip, frame, turn)
         } else {
-            match s.posture {
-                Posture::Lie if s.asleep => {
-                    // Breathing: the two sleeping pictures, slowly.
-                    (if (self.t * 0.8) as u32 % 2 == 0 { Clip::Sleep1 } else { Clip::Sleep2 }, 0, 0)
-                }
-                Posture::Lie => (Clip::Laying, sp.len(Clip::Laying) - 1, 0),
-                Posture::Stretch => {
-                    let n = sp.len(Clip::Stretching);
-                    (Clip::Stretching, ((self.t * 9.0) as usize).min(n - 1), 0)
-                }
-                Posture::Sit if s.kind == Kind::Groom => {
-                    // Rounds of licking, now and then a scratch behind the ear.
-                    let round = (self.t / 2.2) as u32;
-                    if round != self.groom_round {
-                        self.groom_round = round;
-                    }
-                    let clip = match round % 4 {
-                        0 | 2 => Clip::Lick1,
-                        1 => Clip::Lick2,
-                        _ => Clip::Itch,
-                    };
-                    let (c, f) = pick(clip, 8.0, self.t);
-                    (c, f, 0)
-                }
-                Posture::Sit => (Clip::Sitting, 0, 0),
-                Posture::Stand if s.kind == Kind::Scratch => {
-                    // Up against the post: the stretching strip, over and over.
-                    let (c, f) = pick(Clip::Stretching, 5.0, self.t);
-                    (c, f, 0)
-                }
-                Posture::Stand => {
-                    let (c, f) = pick(Clip::Idle, 7.0, self.t);
-                    (c, f, 0)
-                }
+            if matches!(s.posture, Posture::Lie) && s.deep {
+                // Deep asleep she lies quite still.
+                (Clip::Sleep2, 0, 0)
+            } else {
+                let act = match s.posture {
+                    Posture::Lie if s.asleep => Act::Sleep,
+                    Posture::Lie => Act::Lie,
+                    Posture::Stretch => Act::Stretch,
+                    Posture::Sit if s.kind == Kind::Groom => Act::Groom,
+                    Posture::Sit => Act::Sit,
+                    Posture::Stand if s.kind == Kind::Scratch => Act::Scratch,
+                    Posture::Stand => Act::Idle,
+                };
+                let (clip, frame) = sp.show(act, self.t);
+                (clip, frame, 0)
             }
         };
         if self.clip != Some(clip) {
@@ -323,10 +427,103 @@ impl Animator {
     }
 }
 
+/// The sleeping picture with a little life in it: the back rises with the breath, an ear
+/// flicks, a paw twitches. The pack's cat faces right here, so the head is on the right.
+pub fn dreaming(f: &Frame, d: &crate::sleep::Dream) -> Frame {
+    let n = CELL;
+    let opaque = |x: usize, y: usize| f.px[(y * n + x) * 4 + 3] > 0;
+    let (mut x0, mut y0, mut x1, mut y1) = (n, n, 0, 0);
+    for y in 0..n {
+        for x in 0..n {
+            if opaque(x, y) {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+    }
+    let mut px = f.px.clone();
+    if x0 > x1 || y0 == 0 || x1 + 1 >= n {
+        return Frame { px };
+    }
+    let head = x1 - (x1 - x0) * 2 / 5;
+    let mut copy = |from: (usize, usize), to: (usize, usize)| {
+        let (a, b) = ((from.1 * n + from.0) * 4, (to.1 * n + to.0) * 4);
+        px[b..b + 4].copy_from_slice(&f.px[a..a + 4]);
+    };
+    if d.inhale {
+        for x in x0..head {
+            for y in y0..=(y0 + y1) / 2 {
+                if opaque(x, y) {
+                    copy((x, y), (x, y - 1));
+                }
+            }
+        }
+    }
+    if d.ear {
+        // The tips of the ears tip back by a pixel.
+        for y in y0..(y0 + 2).min(y1) {
+            for x in head..=x1 + 1 {
+                copy((x, y), (x - 1, y));
+            }
+        }
+    }
+    if d.paw && opaque(x1, y1) {
+        copy((x1, y1), (x1 + 1, y1));
+    }
+    Frame { px }
+}
+
+/// Little "z"s drifting up from a sleeping cat: grows the picture (premultiplied BGRA, `w`
+/// wide) upwards and draws into the new room, starting above `head_x` and drifting `towards`
+/// (±1). `block` is the size of one of their pixels. They are faint enough that clicks do not
+/// count on them. Returns the number of rows added at the top.
+pub fn zzz(px: &mut Vec<u8>, w: usize, block: usize, head_x: i32, towards: i32, t: f32) -> usize {
+    const GLYPH: [[u8; 4]; 4] = [[1, 1, 1, 1], [0, 0, 1, 0], [0, 1, 0, 0], [1, 1, 1, 1]];
+    let rows = 12 * block;
+    let mut grown = vec![0u8; rows * w * 4];
+    grown.extend_from_slice(px);
+    *px = grown;
+    let size = 4 * block;
+    if w < size + block {
+        return rows;
+    }
+    for i in 0..3 {
+        let k = (t / 7.5 + i as f32 / 3.0).fract();
+        let alpha = (std::f32::consts::PI * k).sin() * 140.0;
+        let x = (head_x + towards * (k * 5.0 * block as f32) as i32).clamp(0, (w - size - block) as i32) as usize;
+        let y = ((1.0 - k) * (rows - size) as f32) as usize;
+        // A dark copy behind, so that they show on a light window too.
+        for (off, rgb) in [((block / 3).max(1), [50u8, 44, 40]), (0, [255, 240, 232])] {
+            let bgra = [rgb[0], rgb[1], rgb[2], 255].map(|c| (c as f32 * alpha / 255.0) as u8);
+            for (gy, line) in GLYPH.iter().enumerate() {
+                for (gx, &on) in line.iter().enumerate() {
+                    if on == 0 {
+                        continue;
+                    }
+                    for dy in 0..block {
+                        for dx in 0..block {
+                            let (px_x, px_y) = (x + gx * block + dx + off, y + gy * block + dy + off);
+                            if px_x < w && px_y < rows {
+                                px[(px_y * w + px_x) * 4..][..4].copy_from_slice(&bgra);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
 /// Lay a frame into `out` (premultiplied BGRA, as the window wants it), `zoom` times enlarged
 /// without smoothing, mirrored when she faces left and turned as `turn` says. Returns the
 /// image size and where the foot point ended up in it.
 pub fn compose(f: &Frame, zoom: usize, left: bool, turn: i8, out: &mut Vec<u8>) -> (usize, usize, (i32, i32)) {
+    compose_lit(f, zoom, left, turn, Light::PLAIN, out)
+}
+
+/// Like `compose`, dimmed to the light of the hour and with the shadow under her, as the cat
+/// house draws its cats.
+pub fn compose_lit(f: &Frame, zoom: usize, left: bool, turn: i8, light: Light, out: &mut Vec<u8>) -> (usize, usize, (i32, i32)) {
     let n = CELL as i32;
     // `left` mirrors the finished picture, after the turn: mirroring the pack frame before it
     // is turned would swap head and tail and stand her on her head.
@@ -360,6 +557,17 @@ pub fn compose(f: &Frame, zoom: usize, left: bool, turn: i8, out: &mut Vec<u8>) 
             }
         }
     }
+    let shadow = |x: i32, y: i32| if light.shadow > 0.0 { shadow_at(x - foot.0, y - foot.1) * light.shadow } else { 0.0 };
+    for y in (foot.1 - 1).max(0)..=(foot.1 + 1).min(n - 1) {
+        for x in 0..n {
+            if shadow(x, y) > 0.0 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
     let (cw, ch) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
     let (w, h) = (cw * zoom, ch * zoom);
     out.clear();
@@ -368,10 +576,17 @@ pub fn compose(f: &Frame, zoom: usize, left: bool, turn: i8, out: &mut Vec<u8>) 
         for x in 0..cw {
             let (sx, sy) = src(x as i32 + x0, y as i32 + y0);
             let p = &f.px[((sy * n + sx) * 4) as usize..][..4];
-            if p[3] == 0 {
-                continue;
-            }
-            let bgra = [p[2], p[1], p[0], 255];
+            let bgra = if p[3] == 0 {
+                // Premultiplied black: it darkens whatever she stands on.
+                let a = (shadow(x as i32 + x0, y as i32 + y0) * 255.0).round() as u8;
+                if a == 0 {
+                    continue;
+                }
+                [0, 0, 0, a]
+            } else {
+                let lit = |c: u8| (c as f32 * light.ambient) as u8;
+                [lit(p[2]), lit(p[1]), lit(p[0]), 255]
+            };
             for yy in 0..zoom {
                 let row = ((y * zoom + yy) * w + x * zoom) * 4;
                 for xx in 0..zoom {
@@ -412,6 +627,31 @@ mod tests {
             assert_eq!(sp.len(Clip::Walk), 8);
             assert!(sp.len(Clip::Idle) >= 1);
         }
+    }
+
+    #[test]
+    fn every_house_resident_wears_a_coat_of_her_own_pack_cat() {
+        for (cat, &coat) in HOUSE_COATS.iter().enumerate() {
+            assert!(coat < crate::coat::COATS.len());
+            assert_eq!(tint_for(coat).cat, cat);
+        }
+    }
+
+    #[test]
+    fn night_dims_the_fur_and_a_standing_cat_casts_a_shadow() {
+        let sp = Sprites::for_coat(2).unwrap();
+        let (mut day, mut night) = (Vec::new(), Vec::new());
+        let (w, h, foot) = compose_lit(sp.frame(Clip::Sitting, 0), 1, false, 0, Light::at(12.0, false), &mut day);
+        let mut plain = Vec::new();
+        assert_eq!(compose(sp.frame(Clip::Sitting, 0), 1, false, 0, &mut plain), (w, h, foot));
+        assert_eq!(day, plain, "by day the colours are the pack's");
+        compose_lit(sp.frame(Clip::Sitting, 0), 1, false, 0, Light::at(23.0, false), &mut night);
+        let sum = |v: &[u8]| v.chunks_exact(4).map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])).sum::<u32>();
+        assert!(sum(&night) < sum(&day) / 2);
+        let mut shaded = Vec::new();
+        let (w, _, foot) = compose_lit(sp.frame(Clip::Sitting, 0), 1, false, 0, Light::at(12.0, true), &mut shaded);
+        let a = shaded[((foot.1 + 1) as usize * w + foot.0 as usize) * 4 + 3];
+        assert!(a > 0 && a < 128, "a faint shadow below her feet: {a}");
     }
 
     #[test]
