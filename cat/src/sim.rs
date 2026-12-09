@@ -144,6 +144,8 @@ pub struct Cat {
     pick: Option<crate::sprites::Pick>,
     /// The light on the pixel cat, as in the cat house.
     light: crate::sprites::Light,
+    /// The cat house wallpaper is running: she is as dark at night as its cats.
+    pub room_light: bool,
     img_at: (i32, i32),
     pl: Placement,
     sk: Skeleton,
@@ -238,6 +240,7 @@ impl Cat {
             animator: Default::default(),
             pick: None,
             light: Default::default(),
+            room_light: false,
             img_at: (0, 0),
             pl,
             sk,
@@ -803,9 +806,10 @@ impl Cat {
         }
     }
 
-    /// How much a pack pixel is enlarged.
+    /// Sprite pixels per screen pixel... the other way round: how much a pack pixel is
+    /// enlarged. The pack draws a cat about 22 pixels long for her ~50 cm.
     fn sprite_zoom(&self) -> usize {
-        crate::sprites::zoom_for_scale(self.pl.scale)
+        ((self.pl.scale / 0.45).round() as usize).clamp(2, 12)
     }
 
     fn choose_sprite(&mut self, dt: f32, hour: f32) {
@@ -835,6 +839,9 @@ impl Cat {
             held: self.body.held(),
         };
         self.light = Light::at(hour, !show.air && show.climb.is_none() && !show.held);
+        if !self.room_light {
+            self.light.ambient = 1.0;
+        }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
         self.pick = Some(self.animator.update(dt, &show, sp));
     }

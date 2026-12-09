@@ -1,22 +1,24 @@
 //! The same cat in both places, to compare: cargo run -p windmill-cat --example twins -- out.png
 //! One row per coat. In each half (day, night): left the cat as the cat house draws her, right
-//! the desktop cat of the same coat, on a 1080p monitor.
+//! the desktop cat of the same coat while the cat house runs, each at the size it has on a
+//! 1080p monitor at 100 % display scaling.
 
 use windmill_cat::coat::COATS;
 use windmill_cat::math::v2;
 use windmill_cat::png;
 use windmill_cat::sim::{Cat, Input, Settings};
-use windmill_cat::sprites::{ambient, pixel_scale, pixel_zoom, shadow_at, shadow_strength, Act, Sprites, CELL, FOOT};
+use windmill_cat::sprites::{ambient, shadow_at, shadow_strength, Act, Sprites, CELL, FOOT};
 use windmill_cat::world::{Desk, Monitor, Rect};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).unwrap_or_else(|| "twins.png".into());
-    let zoom = pixel_zoom(1080.0);
+    // The room's pack pixels on a 1080p monitor.
+    let zoom = 6usize;
     let (cw, ch) = (44 * zoom, 30 * zoom);
     let (w, h) = (cw * 4, ch * COATS.len());
     let mut rgba = vec![255u8; w * h * 4];
     let desk = Desk {
-        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: pixel_scale(1080.0, 1.0) }],
+        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
         windows: Vec::new(),
     };
     for coat in 0..COATS.len() {
@@ -54,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // The desktop cat, exactly as her window gets her.
             let mut cat = Cat::new(Settings { coat, ..Settings::default() }, &desk, None, 1_700_000_000.0);
+            cat.room_light = true;
             let mut input = Input { now: 1_700_000_000.0, hour, day: 1, cursor: v2(5.0, 5.0), keys: 1e4, idle: 5.0, ..Default::default() };
             for _ in 0..90 {
                 input.now += 1.0 / 30.0;

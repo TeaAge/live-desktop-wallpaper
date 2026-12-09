@@ -4,8 +4,8 @@
 //! six pack cats and shifts its colours a little.
 //!
 //! The desktop cat and the cats of the cat house wallpaper are the same animals, so everything
-//! that decides how they look lives here and both use it: the coats, the size of a pack pixel on
-//! screen, which frame shows what and how fast, the dimming at night and the shadow.
+//! that decides how they look lives here and both use it: the coats, which frame shows what and
+//! how fast, the dimming at night and the shadow.
 
 use crate::anim::Gait;
 use crate::brain::Kind;
@@ -98,30 +98,6 @@ pub fn tint_for(coat: usize) -> Tint {
 /// The coat each pack cat wears as a resident of the cat house: the house cats are cats you
 /// can also have on the desktop.
 pub const HOUSE_COATS: [usize; 6] = [2, 3, 6, 8, 5, 1];
-
-// ---- size on screen --------------------------------------------------------------------------
-
-/// The cat house fills a monitor with a picture about this many pack pixels high.
-const ROOM_ROWS: f32 = 180.0;
-/// A cat's scale (screen pixels per cm of cat) per screen pixel of a pack pixel: the pack
-/// draws a cat about 22 pixels long for her ~50 cm.
-const SCALE_PER_ZOOM: f32 = 0.45;
-
-/// Whole screen pixels per pack pixel on a monitor `height` screen pixels high.
-pub fn pixel_zoom(height: f32) -> usize {
-    (height / ROOM_ROWS).round().max(2.0) as usize
-}
-
-/// The scale of a pixel-art cat of `size` (1 = normal) on such a monitor: at normal size her
-/// pixels are as big as those of the house cats, whatever the DPI setting.
-pub fn pixel_scale(height: f32, size: f32) -> f32 {
-    size * SCALE_PER_ZOOM * pixel_zoom(height) as f32
-}
-
-/// How much a pack pixel is enlarged for a cat of this scale.
-pub fn zoom_for_scale(scale: f32) -> usize {
-    ((scale / SCALE_PER_ZOOM).round() as usize).clamp(2, 32)
-}
 
 // ---- light and shadow ------------------------------------------------------------------------
 
@@ -557,15 +533,6 @@ mod tests {
             assert_eq!(sp.len(Clip::Walk), 8);
             assert!(sp.len(Clip::Idle) >= 1);
         }
-    }
-
-    #[test]
-    fn pixels_are_as_big_as_in_the_cat_house() {
-        for height in [600.0, 768.0, 900.0, 1050.0, 1080.0, 1200.0, 1440.0, 1600.0, 2160.0, 2880.0, 4320.0] {
-            assert_eq!(zoom_for_scale(pixel_scale(height, 1.0)), pixel_zoom(height), "{height}");
-        }
-        assert_eq!((pixel_zoom(1080.0), pixel_zoom(1440.0), pixel_zoom(2160.0)), (6, 8, 12));
-        assert_eq!(zoom_for_scale(pixel_scale(1080.0, 1.8)), 11, "the size setting still counts");
     }
 
     #[test]

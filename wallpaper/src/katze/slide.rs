@@ -30,6 +30,8 @@ struct Active {
 }
 
 pub struct SlideHost {
+    /// The cat house wallpaper is running.
+    pub room_light: bool,
     sprite: Sprite,
     sched: Schedule,
     path: PathBuf,
@@ -49,7 +51,7 @@ impl SlideHost {
         let path = dir.join(FILE);
         let saved = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<f64>().ok());
         let sched = Schedule::new(seed, Frequency::from_index(freq), now, saved);
-        let host = SlideHost { sprite, sched, path, sprites: None, active: None, img: Image::default(), sound: Vec::new(), sound_pos: 0, last_raise: Instant::now() };
+        let host = SlideHost { sprite, sched, path, sprites: None, room_light: false, active: None, img: Image::default(), sound: Vec::new(), sound_pos: 0, last_raise: Instant::now() };
         host.save();
         Ok(host)
     }
@@ -126,9 +128,11 @@ impl SlideHost {
         }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
         a.slide.draw(sp, a.zoom, a.width, a.mon.h() as usize, &mut self.img);
-        // As dark as the other cats at this hour.
-        let light = windmill_cat::sprites::Light::at(super::host::local_time().0, false);
-        windmill_cat::sprites::dim(&mut self.img.px, light.ambient);
+        // As dark as the other cats while the cat house is running.
+        if self.room_light {
+            let light = windmill_cat::sprites::Light::at(super::host::local_time().0, false);
+            windmill_cat::sprites::dim(&mut self.img.px, light.ambient);
+        }
         let at = (a.x - a.width as i32 / 2, a.mon.t as i32);
         self.sprite.show(&self.img, at, 1.0);
         // Another always-on-top window (a fullscreen player) may have come up since.
@@ -152,9 +156,9 @@ impl SlideHost {
             }
         }
         let rng: &mut Rng = self.sched.rng();
-        // One random monitor per visit; its own scale sets the size.
+        // One random monitor per visit; its own scale handles different DPI.
         let mon = &desk.monitors[rng.below(desk.monitors.len())];
-        let zoom = windmill_cat::sprites::zoom_for_scale(mon.scale);
+        let zoom = ((mon.scale / 0.45).round() as usize).clamp(2, 12);
         let r = mon.rect;
         let x = (r.l + r.w() * rng.range(0.08, 0.92)) as i32;
         let (_, cat_h) = Slide::cat_size(&self.sprites.as_ref().unwrap().1, zoom);

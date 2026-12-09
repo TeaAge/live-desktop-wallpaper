@@ -5,16 +5,20 @@ use std::collections::HashSet;
 use windmill_cat::coat::COATS;
 use windmill_cat::math::v2;
 use windmill_cat::sim::{Cat, Input, Settings};
-use windmill_cat::sprites::{ambient, pixel_scale, pixel_zoom, Clip, Sprites};
+use windmill_cat::sprites::{ambient, Clip, Sprites};
 use windmill_cat::world::{Desk, Monitor, Rect};
 
-/// Her picture after a few seconds on a 1080p desktop: (width, height, premultiplied BGRA).
-fn desktop_picture(coat: usize, seed: u64, hour: f32) -> (usize, usize, Vec<u8>) {
+/// Her pack pixels are this big at 100 % display scaling.
+const ZOOM: usize = 5;
+
+/// Her picture after a few seconds on such a desktop: (width, height, premultiplied BGRA).
+fn desktop_picture(coat: usize, seed: u64, hour: f32, room_light: bool) -> (usize, usize, Vec<u8>) {
     let desk = Desk {
-        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: pixel_scale(1080.0, 1.0) }],
+        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
         windows: Vec::new(),
     };
     let mut cat = Cat::new(Settings { coat, seed, ..Settings::default() }, &desk, None, 1_700_000_000.0);
+    cat.room_light = room_light;
     let mut input = Input { now: 1_700_000_000.0, hour, day: 1, cursor: v2(5.0, 5.0), keys: 1e4, idle: 5.0, ..Default::default() };
     for _ in 0..90 {
         input.now += 1.0 / 30.0;
@@ -41,13 +45,14 @@ fn room_colours(coat: usize, hour: f32) -> HashSet<[u8; 3]> {
 }
 
 #[test]
-fn the_desktop_cat_has_the_room_colours_and_pixel_size_for_every_coat_and_seed() {
-    let zoom = pixel_zoom(1080.0);
+fn the_desktop_cat_has_the_room_colours_for_every_coat_and_seed() {
+    let zoom = ZOOM;
     for coat in 0..COATS.len() {
-        for hour in [12.0, 23.0] {
-            let colours = room_colours(coat, hour);
+        // By day, at night beside the running cat house, and at night without it (undimmed).
+        for (hour, room_light, lit_as) in [(12.0, true, 12.0), (23.0, true, 23.0), (23.0, false, 12.0)] {
+            let colours = room_colours(coat, lit_as);
             for seed in [1, 987_654_321] {
-                let (w, h, px) = desktop_picture(coat, seed, hour);
+                let (w, h, px) = desktop_picture(coat, seed, hour, room_light);
                 assert!(w % zoom == 0 && h % zoom == 0, "{w}×{h}");
                 let mut fur = 0;
                 for y in 0..h {

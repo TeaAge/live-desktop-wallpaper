@@ -24,13 +24,13 @@ to restore the rendered, furred cat.
 ### The same cats as in the cat house
 
 The desktop cat and the cats of the [cat house](#the-cat-house) wallpaper are drawn alike
-(`cat/src/sprites.rs`): the same coats, the same frames at the same speed, the same shadow, and
-the same dimming in the evening and at night. The six house cats wear the red tabby, black,
-Siamese, tabby-and-white, calico and gray tabby coats from the menu.
+(`cat/src/sprites.rs`): the same coats, the same frames at the same speed and the same shadow.
+While the cat house wallpaper is running, she is also dimmed in the evening and at night as the
+room is. The six house cats wear the red tabby, black, Siamese, tabby-and-white, calico and gray
+tabby coats from the menu.
 
-A pixel of her art is as big as one in the cat house: it depends on the height of the monitor
-(6 screen pixels at 1080p, 8 at 1440p, 12 at 4K), not on the Windows display scaling. `groesse`
-still makes her smaller or larger; at `1` she matches the house cats.
+Their size can still differ: the room's pixels depend on the height of the monitor, hers on the
+Windows display scaling and `groesse`.
 
 ![In each pair a cat of the house and the desktop cat of the same coat, by day and at night](cats-match.png)
 

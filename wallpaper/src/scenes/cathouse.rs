@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use windmill_cat::house::{walk_to_edge, HouseMemory};
-use windmill_cat::sprites::{ambient, daylight, light_hour, pixel_zoom, shadow_at, shadow_strength, tint_for, Act, Clip, Sprites, CELL, FOOT, HOUSE_COATS};
+use windmill_cat::sprites::{ambient, daylight, light_hour, shadow_at, shadow_strength, tint_for, Act, Clip, Sprites, CELL, FOOT, HOUSE_COATS};
 
 use crate::house_protocol::{Intent, Mood, Request, Resident, RoomMap};
 
@@ -20,6 +20,7 @@ use crate::win32::{GetLocalTime, SYSTEMTIME};
 
 type Rgb = [u8; 3];
 
+const ROWS: f32 = 180.0;
 const WALK: f32 = 14.0;
 const RUN: f32 = 42.0;
 
@@ -612,7 +613,7 @@ impl CatHouse {
     }
 
     fn layout(&mut self, tw: u32, th: u32) {
-        let zoom = pixel_zoom(th as f32) as f32;
+        let zoom = (th as f32 / ROWS).round().max(2.0);
         let (w, h) = ((tw as f32 / zoom).ceil() as i32, (th as f32 / zoom).ceil() as i32);
         if self.room.as_ref().is_some_and(|r| (r.w, r.h) == (w, h)) && self.zoom == zoom {
             return;
@@ -1365,7 +1366,7 @@ impl Scene for CatHouse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windmill_cat::sprites::{compose_lit, pixel_scale, zoom_for_scale, Light};
+    use windmill_cat::sprites::{compose_lit, Light};
 
     /// Canvas pixels a walking cat covers with her foot point at (x, y).
     fn walk_pixels(sp: &Sprites, frame: usize, x: i32, y: i32, left: bool) -> Vec<(i32, i32)> {
@@ -1522,7 +1523,6 @@ mod tests {
         let guests = (0..windmill_cat::coat::COATS.len()).map(|coat| (Some(coat), coat));
         for (guest, coat) in residents.chain(guests) {
             let mut s = lone_cat(guest, tint_for(coat).cat, St::Sit(1000.0));
-            assert_eq!(s.zoom as usize, zoom_for_scale(pixel_scale(1080.0, 1.0)), "pixel size");
             let sprites = Sprites::for_coat(coat).unwrap();
             for hour in [12.0, 23.0] {
                 s.draw(hour);
@@ -1555,7 +1555,7 @@ mod tests {
     }
 
     /// With `WM_CATHOUSE_PNG=<folder>` set, writes house cats and desktop cats of the same coats
-    /// side by side (by day above, at night below), at 1080p.
+    /// side by side (by day above, at night below), at 1080p and 100 % display scaling.
     #[test]
     fn side_by_side_picture() {
         use windmill_cat::sim::{Cat, Input, Settings};
@@ -1565,7 +1565,7 @@ mod tests {
         let (w, h) = (cw * zoom, 2 * ch * zoom);
         let mut out = vec![255u8; w * h * 4];
         let desk = Desk {
-            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: pixel_scale(1080.0, 1.0) }],
+            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
             windows: Vec::new(),
         };
         // Pairs: the house cat, then the desktop cat of the same coat.
@@ -1586,6 +1586,7 @@ mod tests {
             }
             for (k, &coat) in coats.iter().enumerate() {
                 let mut cat = Cat::new(Settings { coat, ..Settings::default() }, &desk, None, 1_700_000_000.0);
+                cat.room_light = true;
                 let mut input = Input { now: 1_700_000_000.0, hour, day: 1, keys: 1e4, idle: 5.0, ..Default::default() };
                 for _ in 0..90 {
                     input.now += 1.0 / 30.0;
