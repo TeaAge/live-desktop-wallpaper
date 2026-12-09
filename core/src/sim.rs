@@ -202,8 +202,8 @@ impl Windmill {
     pub fn new(cfg: Config, width: f64, height: f64) -> Self {
         let mut w = Self {
             cfg,
-            width: width.max(1.0),
-            height: height.max(1.0),
+            width: sanitize_dim(width, 1.0),
+            height: sanitize_dim(height, 1.0),
             points: Vec::new(),
             pivot: 0,
             prev_pivot: None,
@@ -308,7 +308,8 @@ impl Windmill {
     /// Change the world size. Points are scaled with it. Scaling is an affine map, so which side
     /// of the line each point is on (and therefore the proof's invariant) is preserved.
     pub fn resize(&mut self, width: f64, height: f64) {
-        let (w, h) = (width.max(1.0), height.max(1.0));
+        // Non-finite sizes are ignored (the old size stays), tiny ones are clamped to 1.
+        let (w, h) = (sanitize_dim(width, self.width), sanitize_dim(height, self.height));
         if (w - self.width).abs() < 1e-9 && (h - self.height).abs() < 1e-9 {
             return;
         }
@@ -415,7 +416,7 @@ impl Windmill {
                 break;
             }
             left -= remaining;
-            let t = time_at(total - left);
+            let t = time_at(total - left).min(dt);
             self.push_sweep(pivot_pos, self.angle, target - self.angle, t_start + t);
             self.angle = target;
             self.rotated += remaining;
@@ -483,19 +484,20 @@ impl Windmill {
         }
         let p = self.points[self.pivot].pos;
         let s = self.sign();
+        // The angle is never wrapped, so its rounding error grows with its magnitude; the
+        // "already on the line" tolerance has to grow with it, or the previous pivot (which lies
+        // on the line right after a hit) could be seen as a hit that is due again at once.
+        let eps = ANGLE_EPS.max(self.angle.abs() * 16.0 * f64::EPSILON);
         let mut best: Option<(usize, f64)> = None;
         for (i, q) in self.points.iter().enumerate() {
             if i == self.pivot {
                 continue;
             }
-            let delta = if Some(i) == self.prev_pivot {
-                // The previous pivot lies exactly on the current line: it is met again after
-                // exactly half a turn.
-                PI
-            } else {
-                let d = (s * ((q.pos - p).angle() - self.angle)).rem_euclid(PI);
-                if d < ANGLE_EPS || d >= PI { PI } else { d }
-            };
+            // Rotation until the line passes through `q`. A point on the line right now (the
+            // previous pivot after a hit, or a point added on the line) is met after a half turn.
+            // Once the line has rotated on, the previous pivot is an ordinary point again.
+            let d = (s * ((q.pos - p).angle() - self.angle)).rem_euclid(PI);
+            let delta = if d < eps || d >= PI { PI } else { d };
             if best.map_or(true, |(_, b)| delta < b) {
                 best = Some((i, delta));
             }
@@ -677,6 +679,11 @@ impl Windmill {
     }
 }
 
+/// World size: finite and at least 1; anything non-finite falls back to `fallback`.
+fn sanitize_dim(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v.max(1.0) } else { fallback }
+}
+
 /// Wrap an angle to `(-PI, PI]`.
 fn wrap_pi(a: f64) -> f64 {
     let w = (a + PI).rem_euclid(TAU) - PI;
@@ -689,14 +696,17 @@ fn collinear_tolerance(width: f64, height: f64) -> f64 {
 
 /// True if the triangle `c, a, b` is too thin (smallest height below `tol`) for any pair `a, b`.
 fn too_collinear(points: &[Vec2], c: Vec2, tol: f64) -> bool {
+    // Squared quantities only: this is the O(n^2)-per-candidate hot spot of point generation.
+    let tol2 = tol * tol;
     for (i, &a) in points.iter().enumerate() {
         let ac = c - a;
-        let lac = ac.length();
+        let lac2 = ac.dot(ac);
         for &b in &points[i + 1..] {
             let ab = b - a;
-            let twice_area = ab.cross(ac).abs();
-            let longest = ab.length().max(lac).max((c - b).length());
-            if twice_area < tol * longest {
+            let cb = c - b;
+            let twice_area = ab.cross(ac);
+            let longest2 = ab.dot(ab).max(lac2).max(cb.dot(cb));
+            if twice_area * twice_area < tol2 * longest2 {
                 return true;
             }
         }
@@ -706,7 +716,8 @@ fn too_collinear(points: &[Vec2], c: Vec2, tol: f64) -> bool {
 
 /// Evenly spread random points (dart throwing) with no three nearly collinear.
 fn generate_points(n: usize, width: f64, height: f64, margin: f64, rng: &mut Rng) -> Vec<Vec2> {
-    let m = margin.clamp(0.0, 0.45) * width.min(height);
+    let margin = if margin.is_finite() { margin.clamp(0.0, 0.45) } else { Config::default().margin };
+    let m = margin * width.min(height);
     let (x0, x1, y0, y1) = (m, width - m, m, height - m);
     let area = (x1 - x0).max(1.0) * (y1 - y0).max(1.0);
     let mut min_dist = 0.55 * (area / n as f64).sqrt();
@@ -895,6 +906,227 @@ mod tests {
         let all: Vec<Side> = w.sides().collect();
         for (i, s) in all.iter().enumerate() {
             assert_eq!(*s, w.side_of(i));
+        }
+    }
+
+    fn pivot_sequence(w: &mut Windmill, dts: &[f64], count: usize) -> Vec<usize> {
+        let mut seq = Vec::new();
+        let mut i = 0;
+        while seq.len() < count {
+            for e in w.step(dts[i % dts.len()]) {
+                seq.push(e.point);
+            }
+            i += 1;
+        }
+        seq.truncate(count);
+        seq
+    }
+
+    #[test]
+    fn side_counts_are_invariant_for_every_start_mode() {
+        for mode in [StartMode::Balanced, StartMode::Random, StartMode::HullEdge] {
+            for n in [2, 3, 4, 7, 16, 33] {
+                for seed in 0..12 {
+                    let mut w = make(n, seed, mode, Rotation::Clockwise);
+                    let start = w.side_counts();
+                    assert_eq!(start.on_line, 0, "{mode:?} n={n} seed={seed}");
+                    for _ in 0..800 {
+                        w.step(1.0 / 30.0);
+                        let c = w.side_counts();
+                        if c.on_line == 0 {
+                            assert_eq!(c, start, "{mode:?} n={n} seed={seed}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_seed_is_deterministic_and_independent_of_frame_size() {
+        for n in [2, 3, 9, 40] {
+            let mut a = make(n, 21, StartMode::Balanced, Rotation::CounterClockwise);
+            let mut b = make(n, 21, StartMode::Balanced, Rotation::CounterClockwise);
+            let mut c = make(n, 21, StartMode::Balanced, Rotation::CounterClockwise);
+            for (pa, pb) in a.points().iter().zip(b.points()) {
+                assert_eq!(pa.pos, pb.pos);
+            }
+            let sa = pivot_sequence(&mut a, &[0.2], 60);
+            let sb = pivot_sequence(&mut b, &[0.2], 60);
+            let sc = pivot_sequence(&mut c, &[0.01, 0.003, 0.049, 0.1], 60);
+            assert_eq!(sa, sb);
+            assert_eq!(sa, sc, "n={n}: the pivot sequence must not depend on the frame size");
+        }
+    }
+
+    #[test]
+    fn event_times_stay_inside_the_step() {
+        for n in [2, 5, 30] {
+            let mut w = make(n, 3, StartMode::Balanced, Rotation::Clockwise);
+            w.set_speed(40.0);
+            for k in 0..200 {
+                let dt = 0.001 + 0.0013 * k as f64;
+                let events = w.step(dt).to_vec();
+                let mut last = 0.0;
+                for e in &events {
+                    assert!(e.time >= last && e.time <= dt.min(MAX_DT), "n={n} dt={dt} t={}", e.time);
+                    last = e.time;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_next_hit_survives_cache_invalidation_mid_rotation() {
+        // After a hit the previous pivot lies on the line. Once the line has rotated on, it is
+        // met again after the *remaining* part of the half-turn, not after a fresh half-turn.
+        for n in [2, 3, 5] {
+            for rot in [Rotation::Clockwise, Rotation::CounterClockwise] {
+                let mut w = make(n, 8, StartMode::Balanced, rot);
+                w.step_to_next_hit();
+                w.step(0.05);
+                let cached = w.next_hit().unwrap();
+                w.next = None;
+                let fresh = w.next_hit().unwrap();
+                assert_eq!(cached.0, fresh.0, "n={n}");
+                assert!((cached.1 - fresh.1).abs() < 1e-9, "n={n} {cached:?} vs {fresh:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn invalidating_the_cache_does_not_change_the_motion() {
+        for n in [2, 3, 6] {
+            let mut a = make(n, 12, StartMode::Balanced, Rotation::Clockwise);
+            let mut b = make(n, 12, StartMode::Balanced, Rotation::Clockwise);
+            let mut sa = Vec::new();
+            let mut sb = Vec::new();
+            for _ in 0..400 {
+                sa.extend(a.step(0.013).iter().map(|e| e.point));
+                b.next = None; // what resize/add_point/set_rotation do
+                sb.extend(b.step(0.013).iter().map(|e| e.point));
+            }
+            assert_eq!(sa, sb, "n={n}");
+            assert!((a.angle() - b.angle()).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn long_runs_with_a_huge_accumulated_angle_stay_correct() {
+        // The oriented angle is never wrapped; after days of running it is large and its
+        // rounding error must not cause the previous pivot to be hit again at once.
+        for n in [3, 8, 25] {
+            let mut w = make(n, 5, StartMode::Balanced, Rotation::Clockwise);
+            w.angle += TAU * 3.0e6;
+            w.next = None;
+            let start = w.side_counts();
+            let mut hits = 0;
+            for _ in 0..4000 {
+                let events = w.step(1.0 / 60.0).to_vec();
+                for e in &events {
+                    assert_ne!(e.point, e.from);
+                }
+                hits += events.len();
+                let c = w.side_counts();
+                if c.on_line == 0 {
+                    assert_eq!(c, start, "n={n}");
+                }
+            }
+            // Two half-turns per 2*PI/speed seconds: roughly n hits per half turn.
+            let turns = 4000.0 / 60.0 * 2.0 / PI;
+            assert!(hits as f64 > 0.8 * turns * (n - 1) as f64, "n={n} hits={hits}");
+            assert_eq!(w.visited_count(), n);
+        }
+    }
+
+    #[test]
+    fn non_finite_sizes_and_settings_are_ignored() {
+        let w = Windmill::new(Config::default(), f64::NAN, f64::INFINITY);
+        assert!(w.width().is_finite() && w.height().is_finite());
+        let mut w = make(10, 1, StartMode::Balanced, Rotation::Clockwise);
+        w.resize(f64::INFINITY, 500.0);
+        w.resize(f64::NAN, f64::NAN);
+        assert_eq!((w.width(), w.height()), (1280.0, 500.0));
+        w.set_speed(f64::NAN);
+        w.set_trail_seconds(f64::NAN);
+        w.set_chord_seconds(f64::NAN);
+        w.set_ripple_seconds(f64::NAN);
+        w.set_max_sounds_per_sec(f64::NAN);
+        w.set_speed(2.0);
+        for dt in [f64::NAN, f64::INFINITY, -1.0, 1e300, 0.0, 1e-300] {
+            w.step(dt);
+        }
+        for p in w.points() {
+            assert!(p.pos.x.is_finite() && p.pos.y.is_finite() && p.flash.is_finite());
+        }
+        assert!(w.angle().is_finite() && w.time().is_finite());
+        let (a, b) = w.line_endpoints();
+        assert!(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite());
+    }
+
+    #[test]
+    fn rejects_non_finite_and_out_of_range_points() {
+        let mut w = make(10, 1, StartMode::Balanced, Rotation::Clockwise);
+        for (x, y) in [(f64::NAN, 5.0), (5.0, f64::NAN), (f64::INFINITY, 5.0), (-1.0, 5.0), (5.0, 721.0)] {
+            assert_eq!(w.add_point(Vec2::new(x, y)), Err(AddPointError::OutOfBounds));
+        }
+        let p = w.points()[3].pos;
+        assert_eq!(w.add_point(p), Err(AddPointError::TooClose));
+        assert_eq!(w.points().len(), 10);
+    }
+
+    #[test]
+    fn degenerate_margin_and_tiny_worlds_terminate() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for margin in [f64::NAN, f64::INFINITY, -1.0, 0.0, 10.0] {
+                let cfg = Config { num_points: 30, margin, ..Config::default() };
+                let w = Windmill::new(cfg, 400.0, 300.0);
+                assert_eq!(w.points().len(), 30);
+                assert!(w.points().iter().all(|p| p.pos.x.is_finite() && p.pos.y.is_finite()));
+            }
+            let w = Windmill::new(Config { num_points: 60, ..Config::default() }, 1.0, 1.0);
+            assert_eq!(w.points().len(), 60);
+            tx.send(()).ok();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20)).expect("point generation did not terminate");
+    }
+
+    #[test]
+    fn adding_points_while_running_keeps_the_simulation_consistent() {
+        let mut w = make(6, 4, StartMode::Balanced, Rotation::Clockwise);
+        let mut added = 0;
+        for k in 0..400 {
+            w.step(0.02);
+            if k % 20 == 0 {
+                let x = 80.0 + (k * 37 % 1100) as f64;
+                let y = 60.0 + (k * 53 % 600) as f64;
+                if w.add_point(Vec2::new(x, y)).is_ok() {
+                    added += 1;
+                }
+            }
+            for e in w.events() {
+                assert_ne!(e.point, e.from);
+                assert!(e.point < w.points().len());
+            }
+        }
+        assert!(added > 5);
+        assert_eq!(w.config().num_points, w.points().len());
+    }
+
+    #[test]
+    fn too_collinear_matches_the_height_definition() {
+        let mut rng = Rng::new(99);
+        for _ in 0..2000 {
+            let mut p = || Vec2::new(rng.range(0.0, 100.0), rng.range(0.0, 100.0));
+            let (a, b, c) = (p(), p(), p());
+            let tol = 3.0;
+            let twice_area = (b - a).cross(c - a).abs();
+            let longest = (b - a).length().max((c - a).length()).max((c - b).length());
+            let expected = twice_area < tol * longest;
+            if (twice_area - tol * longest).abs() > 1e-9 {
+                assert_eq!(too_collinear(&[a, b], c, tol), expected);
+            }
         }
     }
 }

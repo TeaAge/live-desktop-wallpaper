@@ -1,7 +1,8 @@
 // Browser debug viewer for the windmill core.
 // This file is a *dumb* frontend: simulation, sound synthesis, timing and the visual styles all
 // come from the Rust core (via wasm). It implements each style *feature* once (glow passes,
-// wedges, chords, ripples, stars, grids, scanlines, symmetry, point shapes) and draws in batches:
+// wedges, chords, ripples or watercolour blooms, stars, grids, scanlines, paper texture,
+// symmetry, point shapes) and draws in batches:
 // geometry is grouped into a few Path2D buckets per frame, static layers are pre-rendered.
 (() => {
   'use strict';
@@ -162,6 +163,61 @@
     b.fillStyle = g;
     b.fillRect(0, 0, W, H);
     if (style.grid !== 'none' && style.grid_color[3] > 0) drawGrid(b);
+    if (style.paper > 0) drawPaper(b, Math.min(1, style.paper));
+  }
+
+  // Static paper texture (style.paper, 0..1), drawn once into the background: a cloudy
+  // formation, the tooth of rough paper and fine grain, as grey noise in 'soft-light' (mid grey
+  // changes nothing), plus a few fibres. Seeded, so it looks the same after every rebuild.
+  function drawPaper(b, amount) {
+    let seed = 0x2545F491;
+    const rnd = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
+    const noise = (w, h, contrast) => {
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const x = c.getContext('2d'), img = x.createImageData(w, h), d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = d[i + 1] = d[i + 2] = 128 + (rnd() - 0.5) * 255 * contrast;
+        d[i + 3] = 255;
+      }
+      x.putImageData(img, 0, 0);
+      return c;
+    };
+    const cw = canvas.width, ch = canvas.height;
+    b.save();
+    b.setTransform(1, 0, 0, 1, 0, 0);
+    b.globalCompositeOperation = 'soft-light';
+    b.imageSmoothingEnabled = true;
+    b.imageSmoothingQuality = 'high';
+    // formation (large soft clouds), then tooth (small bumps), each scaled up smoothly
+    for (const [cell, alpha] of [[110, 0.3], [24, 0.4], [6, 0.5]]) {
+      const s = cell * dpr;
+      b.globalAlpha = amount * alpha;
+      b.drawImage(noise(Math.ceil(cw / s) + 1, Math.ceil(ch / s) + 1, 1), 0, 0, (Math.ceil(cw / s) + 1) * s, (Math.ceil(ch / s) + 1) * s);
+    }
+    // fine grain, one noise value per pixel, tiled
+    b.globalAlpha = amount * 0.45;
+    b.fillStyle = b.createPattern(noise(256, 256, 0.6), 'repeat');
+    b.fillRect(0, 0, cw, ch);
+    b.restore();
+    // fibres: short, slightly bent strokes, some darker and some lighter than the paper
+    b.save();
+    b.lineCap = 'round';
+    b.lineWidth = 0.7;
+    const n = Math.round((W * H) / 9000 * amount);
+    const dark = new Path2D(), light = new Path2D();
+    for (let i = 0; i < n; i++) {
+      const x = rnd() * W, y = rnd() * H, a = rnd() * TAU, len = 6 + rnd() * 18, bend = (rnd() - 0.5) * len * 0.6;
+      const ex = x + Math.cos(a) * len, ey = y + Math.sin(a) * len;
+      const p = i % 3 === 0 ? dark : light;
+      p.moveTo(x, y);
+      p.quadraticCurveTo((x + ex) / 2 - Math.sin(a) * bend, (y + ey) / 2 + Math.cos(a) * bend, ex, ey);
+    }
+    b.strokeStyle = `rgba(110,90,60,${(0.07 * amount).toFixed(3)})`;
+    b.stroke(dark);
+    b.strokeStyle = `rgba(255,255,255,${(0.35 * amount).toFixed(3)})`;
+    b.stroke(light);
+    b.restore();
   }
 
   function drawGrid(b) {
@@ -354,6 +410,7 @@
     if (T <= 0 || fr.nr === 0 || c[3] * settings.glow < 0.002) return;
     const f = fr.f, useHue = hueOn(HUE.RIPPLES), maxR = style.ripple_radius * M, g = settings.glow;
     const lw = Math.max(1, 0.0016 * M);
+    if (style.ripple_bloom) { drawBlooms(fr, T, c, useHue, maxR, g, lw); return; }
     for (let k = 0; k < fr.nr; k++) {
       const o = fr.rOff + k * RP;
       const u = f[o + 2] / T;
@@ -367,6 +424,46 @@
       ctx.arc(x, y, r, 0, TAU);
       if (u < 0.75) { ctx.moveTo(x + r * 0.62, y); ctx.arc(x, y, r * 0.62, 0, TAU); }
       ctx.stroke();
+    }
+  }
+
+  // Watercolour blooms (style.ripple_bloom): a drop of pigment per hit. It spreads quickly as an
+  // irregular disc, then dries: the wash pales while the pigment that ran to the edge stays as a
+  // darker rim, and finally everything fades. The wobbly outline is seeded from the position, so
+  // a bloom keeps its shape while it lives.
+  const BLOOM_SEGMENTS = 48;
+  function drawBlooms(fr, T, c, useHue, maxR, g, lw) {
+    const f = fr.f;
+    for (let k = 0; k < fr.nr; k++) {
+      const o = fr.rOff + k * RP;
+      const u = f[o + 2] / T;
+      if (u >= 1) continue;
+      const x = f[o], y = f[o + 1], t = f[o + 3] / NOTE_MAX;
+      const spread = 1 - Math.pow(1 - Math.min(1, u / 0.15), 3);
+      const dry = Math.min(1, u / 0.5);
+      const life = u < 0.45 ? 1 : 1 - Math.pow((u - 0.45) / 0.55, 1.5);
+      let h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+      h -= Math.floor(h);
+      const r = maxR * (0.75 + 0.5 * ((h * 7.31) % 1)) * (0.3 + 0.7 * spread);
+      const p1 = h * TAU, p2 = h * 57.3, p3 = h * 133.7, w = 0.6 + 0.8 * ((h * 3.17) % 1);
+      const path = new Path2D();
+      for (let i = 0; i <= BLOOM_SEGMENTS; i++) {
+        const th = (i / BLOOM_SEGMENTS) * TAU;
+        const rr = r * (1 + w * (0.06 * Math.sin(2 * th + p1) + 0.05 * Math.sin(5 * th + p2) + 0.02 * Math.sin(9 * th + p3)));
+        const px = x + Math.cos(th) * rr, py = y + Math.sin(th) * rr;
+        if (i === 0) path.moveTo(px, py); else path.lineTo(px, py);
+      }
+      path.closePath();
+      const wash = life * g * (0.5 - 0.3 * dry), rim = life * g * (0.35 + 0.65 * dry);
+      // the wash is paler in the middle, where the water carried the pigment away
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, useHue ? hsla(t, c[3] * wash * 0.45) : css(c, wash * 0.45));
+      grad.addColorStop(1, useHue ? hsla(t, c[3] * wash) : css(c, wash));
+      ctx.fillStyle = grad;
+      ctx.fill(path);
+      ctx.strokeStyle = useHue ? hsla(t, c[3] * rim) : css(c, rim);
+      ctx.lineWidth = lw * (0.8 + 0.6 * dry);
+      ctx.stroke(path);
     }
   }
 
@@ -778,8 +875,8 @@
       unlockAudio();
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key >= '1' && e.key <= '9') {
-        const i = Number(e.key) - 1;
+      if (e.key >= '0' && e.key <= '9') {
+        const i = (Number(e.key) + 9) % 10; // 1-9 select styles 1-9, 0 selects style 10
         if (i < styles.length) setStyle(i, true);
         return;
       }

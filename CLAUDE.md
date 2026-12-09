@@ -47,7 +47,7 @@ web/           browser debug view (Canvas 2D + WebAudio); the wasm is embedded i
                web/windmill_wasm.js, rebuilt by build_web.ps1
 tools/         run-wasi-tests.mjs runs the core tests under Node
 maschinencode/ the earlier version in hand-written x86-64 machine code
-docs/          images
+docs/styles/   style screenshots used by the README
 ```
 
 ## Building and testing

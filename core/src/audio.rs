@@ -115,3 +115,52 @@ pub fn render_note(instrument: Instrument, note: u32, sample_rate: f64, out: &mu
         out[len - fade + j] *= 1.0 - (j as f32 + 1.0) / fade as f32;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INSTRUMENTS: [Instrument; 4] =
+        [Instrument::Pluck, Instrument::Bell, Instrument::Marimba, Instrument::Click];
+
+    #[test]
+    fn every_note_renders_finite_bounded_samples_at_any_sample_rate() {
+        let mut out = Vec::new();
+        for inst in INSTRUMENTS {
+            for sr in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5.0, 0.0, 100.0, 8_000.0, 44_100.0, 48_000.0, 1e9] {
+                for note in [0, 1, 7, NOTE_COUNT - 1, NOTE_COUNT, u32::MAX] {
+                    render_note(inst, note, sr, &mut out);
+                    assert!(!out.is_empty(), "{inst:?} note {note} sr {sr}");
+                    assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 0.7 + 1e-6));
+                    let peak = out.iter().fold(0f32, |m, x| m.max(x.abs()));
+                    assert!(peak > 0.5, "{inst:?} note {note} sr {sr}: silent (peak {peak})");
+                    assert!(out.last().unwrap().abs() < 0.05, "ends with a click");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rendering_is_deterministic_and_clears_the_buffer() {
+        let (mut a, mut b) = (vec![1.0; 10], Vec::new());
+        render_note(Instrument::Marimba, 3, 44_100.0, &mut a);
+        render_note(Instrument::Marimba, 3, 44_100.0, &mut b);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), (1.0 * 44_100.0) as usize);
+    }
+
+    #[test]
+    fn note_frequencies_increase_and_clamp() {
+        let f: Vec<f64> = (0..NOTE_COUNT).map(note_frequency).collect();
+        assert!(f.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(note_frequency(NOTE_COUNT + 100), note_frequency(NOTE_COUNT - 1));
+        assert!((f[0] - 196.0).abs() < 1e-9 && (f[5] - 392.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn instrument_codes_map_and_fall_back_to_pluck() {
+        assert_eq!(Instrument::from_u32(1), Instrument::Bell);
+        assert_eq!(Instrument::from_u32(3), Instrument::Click);
+        assert_eq!(Instrument::from_u32(99), Instrument::Pluck);
+    }
+}
