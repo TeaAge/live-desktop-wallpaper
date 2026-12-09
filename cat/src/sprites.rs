@@ -190,6 +190,8 @@ pub struct Show {
     pub posture: Posture,
     pub kind: Kind,
     pub asleep: bool,
+    /// In the long deep sleep: curled up, and still.
+    pub deep: bool,
     /// Moving along the ground, in sprite pixels per second.
     pub speed: f32,
     pub gait: Gait,
@@ -277,6 +279,7 @@ impl Animator {
             (clip, frame, turn)
         } else {
             match s.posture {
+                Posture::Lie if s.deep => (Clip::Sleep2, 0, 0),
                 Posture::Lie if s.asleep => {
                     // Breathing: the two sleeping pictures, slowly.
                     (if (self.t * 0.8) as u32 % 2 == 0 { Clip::Sleep1 } else { Clip::Sleep2 }, 0, 0)
@@ -321,6 +324,93 @@ impl Animator {
         self.t += dt;
         Pick { clip, frame, turn }
     }
+}
+
+/// The sleeping picture with a little life in it: the back rises with the breath, an ear
+/// flicks, a paw twitches. The pack's cat faces right here, so the head is on the right.
+pub fn dreaming(f: &Frame, d: &crate::sleep::Dream) -> Frame {
+    let n = CELL;
+    let opaque = |x: usize, y: usize| f.px[(y * n + x) * 4 + 3] > 0;
+    let (mut x0, mut y0, mut x1, mut y1) = (n, n, 0, 0);
+    for y in 0..n {
+        for x in 0..n {
+            if opaque(x, y) {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+    }
+    let mut px = f.px.clone();
+    if x0 > x1 || y0 == 0 || x1 + 1 >= n {
+        return Frame { px };
+    }
+    let head = x1 - (x1 - x0) * 2 / 5;
+    let mut copy = |from: (usize, usize), to: (usize, usize)| {
+        let (a, b) = ((from.1 * n + from.0) * 4, (to.1 * n + to.0) * 4);
+        px[b..b + 4].copy_from_slice(&f.px[a..a + 4]);
+    };
+    if d.inhale {
+        for x in x0..head {
+            for y in y0..=(y0 + y1) / 2 {
+                if opaque(x, y) {
+                    copy((x, y), (x, y - 1));
+                }
+            }
+        }
+    }
+    if d.ear {
+        // The tips of the ears tip back by a pixel.
+        for y in y0..(y0 + 2).min(y1) {
+            for x in head..=x1 + 1 {
+                copy((x, y), (x - 1, y));
+            }
+        }
+    }
+    if d.paw && opaque(x1, y1) {
+        copy((x1, y1), (x1 + 1, y1));
+    }
+    Frame { px }
+}
+
+/// Little "z"s drifting up from a sleeping cat: grows the picture (premultiplied BGRA, `w`
+/// wide) upwards and draws into the new room, starting above `head_x` and drifting `towards`
+/// (±1). `block` is the size of one of their pixels. They are faint enough that clicks do not
+/// count on them. Returns the number of rows added at the top.
+pub fn zzz(px: &mut Vec<u8>, w: usize, block: usize, head_x: i32, towards: i32, t: f32) -> usize {
+    const GLYPH: [[u8; 4]; 4] = [[1, 1, 1, 1], [0, 0, 1, 0], [0, 1, 0, 0], [1, 1, 1, 1]];
+    let rows = 12 * block;
+    let mut grown = vec![0u8; rows * w * 4];
+    grown.extend_from_slice(px);
+    *px = grown;
+    let size = 4 * block;
+    if w < size + block {
+        return rows;
+    }
+    for i in 0..3 {
+        let k = (t / 7.5 + i as f32 / 3.0).fract();
+        let alpha = (std::f32::consts::PI * k).sin() * 140.0;
+        let x = (head_x + towards * (k * 5.0 * block as f32) as i32).clamp(0, (w - size - block) as i32) as usize;
+        let y = ((1.0 - k) * (rows - size) as f32) as usize;
+        // A dark copy behind, so that they show on a light window too.
+        for (off, rgb) in [((block / 3).max(1), [50u8, 44, 40]), (0, [255, 240, 232])] {
+            let bgra = [rgb[0], rgb[1], rgb[2], 255].map(|c| (c as f32 * alpha / 255.0) as u8);
+            for (gy, line) in GLYPH.iter().enumerate() {
+                for (gx, &on) in line.iter().enumerate() {
+                    if on == 0 {
+                        continue;
+                    }
+                    for dy in 0..block {
+                        for dx in 0..block {
+                            let (px_x, px_y) = (x + gx * block + dx + off, y + gy * block + dy + off);
+                            if px_x < w && px_y < rows {
+                                px[(px_y * w + px_x) * 4..][..4].copy_from_slice(&bgra);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rows
 }
 
 /// Lay a frame into `out` (premultiplied BGRA, as the window wants it), `zoom` times enlarged

@@ -15,6 +15,7 @@ use crate::body::{Body, Goal};
 use crate::math::*;
 use crate::mood::{day_activity, Mood, Needs, Personality, Sensitivity, Stage};
 use crate::nav::Graph;
+use crate::sleep::{sleep_gap, tired_below, Dream, Rouse, Sleep};
 use crate::rig::{Ear, Pose, FL, FR, HL, HR};
 use crate::scene::{Habits, SceneMap, Shelter};
 use crate::social::{AnimalId, Bonds, Gesture, Peer};
@@ -94,6 +95,8 @@ pub struct Out {
     pub gesture: Gesture,
     /// She is in (or going in or out of) a cat house of the scene.
     pub shelter: Option<Shelter>,
+    /// She is deep asleep.
+    pub dream: Option<Dream>,
 }
 
 pub struct Ctx<'a> {
@@ -249,9 +252,11 @@ pub enum Kind {
     Perch,
     /// Joy when a cat scene appears.
     Happy,
+    /// A long deep sleep.
+    Sleep,
 }
 
-pub const KINDS: usize = 53;
+pub const KINDS: usize = 54;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -308,6 +313,7 @@ impl Kind {
         Kind::Scratch,
         Kind::Perch,
         Kind::Happy,
+        Kind::Sleep,
     ];
 
     pub const GESTURES: [Kind; 21] = [
@@ -390,6 +396,7 @@ impl Kind {
             Kind::Scratch => "scratch",
             Kind::Perch => "perch",
             Kind::Happy => "happy",
+            Kind::Sleep => "sleep",
         }
     }
 
@@ -407,6 +414,15 @@ pub trait Act {
         true
     }
     fn asleep(&self) -> bool {
+        false
+    }
+    /// Something wants her attention. A deep sleeper wakes up gradually and only then does
+    /// `next` (which she takes); `false` means she was not asleep and `next` is untouched.
+    fn rouse(&mut self, _why: Rouse, _next: &mut Option<Box<dyn Act>>) -> bool {
+        false
+    }
+    /// Stroking does not turn into petting yet.
+    fn ignores_stroke(&self) -> bool {
         false
     }
 }
@@ -1712,6 +1728,27 @@ pub struct Brain {
     /// Outside weights on each activity's score (1 = none): how an AI, if switched on, colours
     /// her day. It only shifts preferences; what she does stays her own decision.
     pub bias: [f32; KINDS],
+    /// Seconds she still stays put before she sets off on her own again.
+    stay: f32,
+    /// She is on the move.
+    moving: bool,
+}
+
+/// How long she stays put after going somewhere, before she sets off again by herself.
+pub fn stay_put(me: &Personality) -> f32 {
+    480.0 / me.activity.max(0.2).powf(1.4)
+}
+
+/// Activities that answer something going on around or inside her.
+fn reacts(k: Kind) -> bool {
+    use Kind::*;
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox)
+}
+
+/// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
+/// she stays put. (The furniture of a cat scene has its own long pauses.)
+fn sets_off(k: Kind) -> bool {
+    matches!(k, Kind::Explore | Kind::Zoomies | Kind::Poke | Kind::Hunt)
 }
 
 fn kind_index(k: Kind) -> usize {
@@ -1720,7 +1757,24 @@ fn kind_index(k: Kind) -> usize {
 
 impl Brain {
     pub fn new(rng: &mut Rng) -> Brain {
-        Brain { act: Box::new(RestAct::new(rng, Rest::Sit, 5.0)), want: None, last: [-1e9; KINDS], think: 1.0, bias: [1.0; KINDS] }
+        Brain { act: Box::new(RestAct::new(rng, Rest::Sit, 5.0)), want: None, last: [-1e9; KINDS], think: 1.0, bias: [1.0; KINDS], stay: 0.0, moving: false }
+    }
+
+    /// She has just appeared: look around a while before the first trip, and no deep sleep in
+    /// the first half hour.
+    pub fn arrived_at(&mut self, now: f64, me: &Personality) {
+        self.stay = stay_put(me) * 0.3;
+        self.last[kind_index(Kind::Sleep)] = now - sleep_gap(me) as f64 + 1800.0;
+    }
+
+    /// A new character was chosen: it counts at once, not after the old one's pause.
+    pub fn new_character(&mut self, me: &Personality) {
+        self.stay = self.stay.min(stay_put(me));
+    }
+
+    /// Is she staying put for now?
+    pub fn staying(&self) -> bool {
+        self.stay > 0.0
     }
 
     pub fn since(&self, k: Kind, now: f64) -> f32 {
@@ -1729,6 +1783,10 @@ impl Brain {
 
     /// Replace the current activity.
     pub fn set(&mut self, act: Box<dyn Act>, now: f64) {
+        // The pause between two deep sleeps counts from waking up.
+        if self.act.kind() == Kind::Sleep {
+            self.last[kind_index(Kind::Sleep)] = now;
+        }
         self.last[kind_index(act.kind())] = now;
         self.act = act;
         self.think = 1.0;
@@ -1736,9 +1794,24 @@ impl Brain {
 
     /// Run the current activity; choose a new one when it ends or something better comes up.
     pub fn update(&mut self, c: &mut Ctx) {
+        if c.body.busy_moving() {
+            if !self.moving {
+                self.moving = true;
+                self.stay = stay_put(c.me) * c.rng.range(0.7, 1.3);
+            }
+        } else {
+            self.moving = false;
+            self.stay = (self.stay - c.dt).max(0.0);
+        }
         if let Some(k) = self.want.take() {
-            let a = self.make(c, k);
-            self.set(a, c.s.now);
+            if !(k == Kind::Sleep && self.act.kind() == Kind::Sleep) {
+                let mut next = Some(self.make(c, k));
+                if !self.act.rouse(Rouse::Called, &mut next) {
+                    if let Some(a) = next {
+                        self.set(a, c.s.now);
+                    }
+                }
+            }
         }
         let alive = self.act.update(c);
         if let Some(next) = c.out.next.take() {
@@ -1753,9 +1826,13 @@ impl Brain {
             self.think = c.rng.range(0.8, 1.6);
             if self.act.calm() && c.body.on_ground() && !c.body.busy_moving() {
                 let cur = self.act.kind();
-                let (best, score) = self.best(c);
+                // A rest hardly gets old when she chooses what to do next, but something
+                // that happens can still get her out of one.
+                let resting = cur == Kind::Rest;
+                let (best, score) = self.best(c, resting);
+                let holds = self.score_of(c, cur) * if resting { 0.55 } else { 1.0 };
                 // Only switch for something clearly more pressing.
-                if best != cur && score > self.score_of(c, cur) + 0.45 {
+                if best != cur && score > holds + 0.45 {
                     let a = self.make(c, best);
                     self.set(a, c.s.now);
                 }
@@ -1787,12 +1864,16 @@ impl Brain {
             (Kind::Watch, if s.cursor_speed > 30.0 && s.cursor_dist < 250.0 { 0.45 + n.play * 0.4 } else { 0.0 }),
             (Kind::WatchWork, if s.typing { 0.35 + n.attention * 0.4 } else { 0.0 }),
         ];
-        // Inviting: in a pause, rarely, and not when offended.
-        let invite_gap = 2.0 * 3600.0 / (0.5 + c.mood.affection / 100.0) * if stage >= Stage::Miffed { 2.5 } else { 1.0 };
+        // A long deep sleep, when she is not fresh any more and has been up for a while.
+        if n.energy < tired_below(me) && self.since(Kind::Sleep, now) > sleep_gap(me) && stage < Stage::Offended && !c.mood.welcome {
+            v.push((Kind::Sleep, (0.55 + me.sleep * 0.2 + (1.0 - n.energy) + (1.0 - day) * 0.3 + if s.user == User::Away { 0.3 } else { 0.0 }).max(0.0)));
+        }
+        // Inviting: in a pause, rarely (a playful cat more often), and not when offended.
+        let invite_gap = 2.0 * 3600.0 / (0.5 + c.mood.affection / 100.0) / (0.4 + 3.0 * me.playful * me.playful) * if stage >= Stage::Miffed { 2.5 } else { 1.0 };
         if pause && s.idle > 8.0 && !s.typing && (now - c.mood.last_invite) as f32 > invite_gap && stage < Stage::Offended && n.energy > 0.3 {
             v.push((Kind::Invite, n.play * 1.1 + n.attention * 0.6 - 0.3));
         }
-        if n.energy > 0.65 && n.play > 0.65 && day > 0.6 && self.since(Kind::Zoomies, now) > 4.0 * 3600.0 && !work {
+        if n.energy > 0.65 && n.play > 0.65 && day > 0.6 && self.since(Kind::Zoomies, now) > 4.0 * 3600.0 / me.activity.max(0.2) && !work {
             v.push((Kind::Zoomies, 0.5 + n.play * 0.5));
         }
         if n.play > 0.45 && self.since(Kind::Hunt, now) > 1500.0 && n.energy > 0.4 {
@@ -1831,7 +1912,7 @@ impl Brain {
                 (Kind::Bask, if (10.0..17.0).contains(&s.hour) && !work { 0.48 + (1.0 - n.energy) * 0.43 } else { 0.0 }),
                 (Kind::Peek, if s.news.is_some() && self.since(Kind::Peek, now) > 400.0 { 0.69 + me.curious * 0.4 } else { 0.0 }),
                 // A big yawn when she is tired, more so late and early in the day.
-                (Kind::Yawn, if n.energy < 0.6 { 0.40 + (0.6 - n.energy) * 1.3 + (1.0 - day) * 0.2 } else { 0.0 }),
+                (Kind::Yawn, if n.energy < 0.6 { 0.55 + (0.6 - n.energy) * 1.3 + (1.0 - day) * 0.2 } else { 0.0 }),
                 // A slow blink at a pointer that rests close by: "I trust you".
                 (Kind::SlowBlink, if !s.typing && s.cursor_still > 0.8 && s.cursor_dist < 90.0 && !work { 0.46 + me.cuddly * 0.4 + c.mood.affection / 100.0 * 0.25 } else { 0.0 }),
                 // Batting at a dust mote only she can see (calmer than the hunt).
@@ -1852,8 +1933,31 @@ impl Brain {
             ];
             v.extend(scores.into_iter().filter(|(kind, score)| *score > 0.0 && self.since(*kind, now) > 110.0));
         }
+        // How lively she is: going somewhere, and the bouncier gestures.
+        let trips = (0.2 + 0.8 * me.activity).min(2.5);
+        let bouncy = (0.5 + 0.5 * me.activity).min(1.5);
         for e in v.iter_mut() {
-            e.1 *= self.novelty(e.0, now) * self.bias[kind_index(e.0)];
+            // Resting hardly gets old, and a long sleep never does.
+            match e.0 {
+                Kind::Rest => e.1 *= 1.0 - (1.0 - self.novelty(e.0, now)) * 0.4,
+                Kind::Sleep => {}
+                _ => e.1 *= self.novelty(e.0, now),
+            }
+            if sets_off(e.0) {
+                e.1 *= trips;
+            } else if matches!(e.0, Kind::TailChase | Kind::Wiggle | Kind::Mote | Kind::Rake | Kind::Shake | Kind::Scoot | Kind::BunnyKick) {
+                e.1 *= bouncy;
+            }
+            e.1 *= self.bias[kind_index(e.0)];
+        }
+        v
+    }
+
+    /// What she could start now.
+    fn open(&self, c: &Ctx) -> Vec<(Kind, f32)> {
+        let mut v = self.scores(c);
+        if self.staying() {
+            v.retain(|e| !sets_off(e.0));
         }
         v
     }
@@ -1862,12 +1966,14 @@ impl Brain {
         self.scores(c).iter().find(|e| e.0 == k).map(|e| e.1).unwrap_or(0.3)
     }
 
-    fn best(&self, c: &Ctx) -> (Kind, f32) {
-        self.scores(c).into_iter().fold((Kind::Rest, f32::MIN), |b, e| if e.1 > b.1 { e } else { b })
+    /// The most pressing thing she could start; `reaction`: only answers to what is going on.
+    fn best(&self, c: &Ctx, reaction: bool) -> (Kind, f32) {
+        // Resting and a long sleep are never an interruption: she gets to them when she is done.
+        self.open(c).into_iter().filter(|e| !matches!(e.0, Kind::Rest | Kind::Sleep) && (!reaction || reacts(e.0))).fold((Kind::Rest, f32::MIN), |b, e| if e.1 > b.1 { e } else { b })
     }
 
     fn choose(&mut self, c: &mut Ctx) -> Box<dyn Act> {
-        let mut sc = self.scores(c);
+        let mut sc = self.open(c);
         sc.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
         sc.truncate(3);
         let w: Vec<f32> = sc.iter().map(|e| e.1.max(0.01).powi(3)).collect();
@@ -1877,11 +1983,19 @@ impl Brain {
 
     /// Build an activity (with the trip to its place, if it has one).
     pub fn make(&mut self, c: &mut Ctx, k: Kind) -> Box<dyn Act> {
-        let rng_len = |c: &mut Ctx, a: f32, b: f32| c.rng.range(a, b);
+        // Walking to a nicer place first is optional: not while she stays put.
+        let may_go = !self.staying();
         match k {
+            Kind::Sleep => {
+                let sleep = Box::new(Sleep::new(c.rng, c.me, c.s.hour));
+                match pick_spot(c, Purpose::Nap).filter(|_| may_go) {
+                    Some(g) if (g.at - c.body.pos).len() > 30.0 => Box::new(Travel::new(g, Gait::Walk, sleep)),
+                    _ => sleep,
+                }
+            }
             Kind::Nap => {
                 let nap = Box::new(Nap::new(c.rng, c.needs, c.me, c.mood));
-                match pick_spot(c, Purpose::Nap) {
+                match pick_spot(c, Purpose::Nap).filter(|_| may_go) {
                     Some(g) if (g.at - c.body.pos).len() > 30.0 => Box::new(Travel::new(g, Gait::Walk, nap)),
                     _ => nap,
                 }
@@ -1890,7 +2004,7 @@ impl Brain {
             Kind::Stretch => Box::new(Stretch::new(c.rng)),
             Kind::Explore => {
                 let sniff = Box::new(Sniff::new(c.rng));
-                let gait = if c.rng.chance(0.2 * c.needs.energy) { Gait::Trot } else { Gait::Walk };
+                let gait = if c.rng.chance(0.2 * c.needs.energy * (c.me.activity - 0.5).max(0.0)) { Gait::Trot } else { Gait::Walk };
                 if let Some((id, at)) = c.s.news {
                     let _ = id;
                     if let Some(i) = c.w.platform_below(v2(at.x, at.y - 2.0), 4.0) {
@@ -1906,7 +2020,7 @@ impl Brain {
             Kind::Watch => Box::new(Watch::new(c.rng, false)),
             Kind::WatchWork => {
                 let w = Box::new(Watch::new(c.rng, true));
-                match pick_spot(c, Purpose::Calm) {
+                match pick_spot(c, Purpose::Calm).filter(|_| may_go) {
                     Some(g) if (g.at - c.body.pos).len() > 200.0 => Box::new(Travel::new(g, Gait::Walk, w)),
                     _ => w,
                 }
@@ -1970,10 +2084,11 @@ impl Brain {
             k if Kind::GESTURES.contains(&k) => Box::new(crate::gesture::Gesture::new(k, c.rng)),
             _ => {
                 let kind = RestAct::pick(c.rng, c.needs);
-                let len = rng_len(c, 12.0, 70.0);
+                // Long, quiet spells; a lively cat gets up sooner.
+                let len = c.rng.range(12.0, 70.0) * (2.0 / c.me.activity.max(0.2)).clamp(0.8, 4.0);
                 let rest = Box::new(RestAct::new(c.rng, kind, len));
                 // Sometimes she wanders to a nicer place first.
-                if c.rng.chance(0.3) {
+                if may_go && c.rng.chance((0.1 * c.me.activity * c.me.activity).min(0.5)) {
                     if let Some(g) = pick_spot(c, Purpose::Calm) {
                         return Box::new(Travel::new(g, Gait::Walk, rest));
                     }

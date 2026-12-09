@@ -17,6 +17,9 @@ pub struct Config {
     pub coat: usize,
     /// Her individual seed (personality, markings); made up on the first start.
     pub seed: u64,
+    /// Her personality, stored as "faul" (lazy), "ruhig" (calm), "neugierig" (curious),
+    /// "verspielt" (playful), "wild" (lively) or "zufall" (random, from her seed).
+    pub character: String,
     /// Sensitivity level, stored as "aus" (off), "gelassen" (relaxed), "normal" or "diva".
     pub sensitivity: String,
     pub sounds: bool,
@@ -69,6 +72,7 @@ impl Default for Config {
             size: 1.0,
             coat: 0,
             seed: 0,
+            character: "ruhig".into(),
             sensitivity: "normal".into(),
             sounds: false,
             play_sounds: true,
@@ -143,6 +147,7 @@ impl Config {
                 "groesse" => c.size = num(v).unwrap_or(1.0).clamp(0.5, 2.5),
                 "fell" => c.coat = v.parse().unwrap_or(0),
                 "samen" => c.seed = v.parse().unwrap_or(0),
+                "charakter" => c.character = v.to_lowercase(),
                 "empfindlichkeit" => c.sensitivity = v.to_lowercase(),
                 "toene" => c.sounds = on(v),
                 "spieltoene" => c.play_sounds = on(v),
@@ -196,6 +201,7 @@ impl Config {
         kv("groesse", &format!("{}", self.size));
         kv("fell", &self.coat.to_string());
         kv("samen", &self.seed.to_string());
+        kv("charakter", &self.character);
         kv("empfindlichkeit", &self.sensitivity);
         kv("toene", word(self.sounds));
         kv("spieltoene", word(self.play_sounds));
@@ -261,6 +267,14 @@ mod tests {
         c.other.push(("zukunft".into(), "42".into()));
         let back = Config::parse(&c.to_text());
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn a_file_without_a_character_gives_a_calm_cat() {
+        assert_eq!(Config::parse("name=Minka\nsamen=5").character, "ruhig");
+        let c = Config::parse("charakter=Wild");
+        assert_eq!(c.character, "wild");
+        assert_eq!(Config::parse(&c.to_text()).character, "wild");
     }
 
     #[test]

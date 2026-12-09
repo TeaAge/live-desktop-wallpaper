@@ -16,11 +16,14 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use windmill_cat::mood::Character;
+
 use super::control::{self, Command, Sender};
 use super::dbus::{self, Connection, Message, Value, CALL, SIGNAL};
 use super::wake::{self, Waker};
 use super::{install, log};
 use crate::i18n::tr;
+use crate::katze::config::Config;
 use crate::library;
 use crate::settings::Settings;
 
@@ -63,9 +66,15 @@ struct Host {
     library: fn(&Settings) -> Vec<library::Entry>,
     autostart: fn() -> bool,
     cat: fn() -> bool,
+    character: fn() -> Character,
 }
 
-const SYSTEM: Host = Host { library: library::scan_cached, autostart: autostart_on, cat: || control::cat_pid(&control::runtime_dir()).is_some() };
+const SYSTEM: Host = Host { library: library::scan_cached, autostart: autostart_on, cat: || control::cat_pid(&control::runtime_dir()).is_some(), character };
+
+/// The cat's personality, from `katze.ini`.
+fn character() -> Character {
+    Character::parse(&Config::load(&Config::path(&crate::settings::dir())).character)
+}
 
 /// Whether the autostart entry starts this program.
 fn autostart_on() -> bool {
@@ -228,7 +237,7 @@ impl Server {
     fn rebuild(&mut self) -> Result<bool, String> {
         let Some(state) = &self.state else { return Ok(false) };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let facts = menu::Facts { state, entries: &self.entries, autostart: (self.host.autostart)(), cat: (self.host.cat)(), minute: (super::local_time(now).0 * 60.0) as u32 };
+        let facts = menu::Facts { state, entries: &self.entries, autostart: (self.host.autostart)(), cat: (self.host.cat)(), character: (self.host.character)(), minute: (super::local_time(now).0 * 60.0) as u32 };
         let (root, scenes) = menu::build(&facts);
         self.scenes = scenes;
         let Some(old) = self.root.replace(root) else { return Ok(true) };
@@ -287,6 +296,16 @@ impl Server {
                     }
                 }
             },
+            // A running cat sees the file change.
+            Some(menu::Effect::Character(chosen)) => {
+                let path = Config::path(&crate::settings::dir());
+                let mut cfg = Config::load(&path);
+                cfg.character = chosen.name().into();
+                if let Err(e) = cfg.save(&path) {
+                    log(&format!("katze.ini: {e}"));
+                }
+                self.rebuild()?;
+            }
             Some(menu::Effect::Settings) => {
                 if let Err(e) = start_self("--einstellungen") {
                     log(&format!("settings not opened: {e}"));
@@ -552,6 +571,7 @@ mod tests {
         library: |_| vec![library::Entry { title: "Spiel".into(), kind: library::Kind::Simulation, source: "eingebaut", value: "leben".into(), preview: None }],
         autostart: || false,
         cat: || false,
+        character: || Character::Calm,
     };
 
     #[test]
