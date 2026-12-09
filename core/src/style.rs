@@ -98,6 +98,9 @@ pub struct Style {
     pub grid_spacing: f32,
     /// Alpha of horizontal CRT scanlines, 0 = off.
     pub scanlines: f32,
+    /// Strength of a static paper texture (fine grain, cloudy formation, a few fibres), 0..1,
+    /// 0 = off. Meant for light backgrounds.
+    pub paper: f32,
 
     // color cycling
     pub hue_targets: u32,
@@ -132,6 +135,9 @@ pub struct Style {
     pub ripples: Rgba,
     pub ripple_seconds: f32,
     pub ripple_radius: f32,
+    /// Draw each ripple as a watercolour bloom instead of a ring: an irregular disc that spreads
+    /// quickly, then dries with a darker rim and fades slowly.
+    pub ripple_bloom: bool,
 
     // points
     pub point: Rgba,
@@ -165,6 +171,7 @@ const BASE: Style = Style {
     grid_color: Rgba::NONE,
     grid_spacing: 0.08,
     scanlines: 0.0,
+    paper: 0.0,
     hue_targets: 0,
     hue_base: 0.0,
     hue_range: 0.0,
@@ -185,6 +192,7 @@ const BASE: Style = Style {
     ripples: Rgba::NONE,
     ripple_seconds: 0.0,
     ripple_radius: 0.06,
+    ripple_bloom: false,
     point: Rgba::hex(0xB3CCFF, 0.95),
     point_unvisited: Rgba::hex(0x737F9E, 0.5),
     pivot: Rgba::hex(0xFFCC66, 1.0),
@@ -448,9 +456,59 @@ pub const OSZILLOSKOP: Style = Style {
     ..BASE
 };
 
-/// All presets, in menu order.
-pub const STYLES: [Style; 9] =
-    [KLASSIK, AURORA, TINTE, NEON, MINIMAL, FADENKUNST, KOSMOS, KALEIDOSKOP, OSZILLOSKOP];
+/// Watercolour on rough paper. The hue range runs from burnt sienna (horizontal line) through
+/// ochre and sap green to cerulean (vertical line): earth, meadow and sky around a windmill.
+/// Multiply blending lets overlapping washes glaze like real pigment layers.
+pub const AQUARELL: Style = Style {
+    name: "Aquarell",
+    description: "Wasserfarbe auf Büttenpapier: Der Fächer legt Lasuren in Erd-, Wiesen- und Himmelstönen, jeder Treffer setzt einen Farbtropfen mit trockenem Rand.",
+    background: Rgba::hex(0xF8F3E9, 1.0),
+    background2: Rgba::hex(0xECE2CF, 1.0),
+    vignette: 0.16,
+    paper: 0.6,
+    hue_targets: hue::GLOW | hue::SWEEP | hue::RIPPLES,
+    hue_base: 22.0,
+    hue_range: 180.0,
+    saturation: 0.6,
+    lightness: 0.56,
+    blend: Blend::Multiply,
+    line: Rgba::hex(0x36302E, 0.75),
+    line_width: 0.0011,
+    glow: Rgba::hex(0xFFFFFF, 0.1),
+    glow_width: 0.01,
+    glow_passes: 2,
+    sweep: Rgba::hex(0xFFFFFF, 0.16),
+    trail_power: 1.3,
+    ripples: Rgba::hex(0xFFFFFF, 0.5),
+    ripple_seconds: 4.0,
+    ripple_radius: 0.045,
+    ripple_bloom: true,
+    point: Rgba::hex(0x3B3530, 0.8),
+    point_unvisited: Rgba::hex(0xA89F8E, 0.7),
+    pivot: Rgba::hex(0x263A5E, 1.0),
+    flash: Rgba::hex(0xC8645A, 0.35),
+    side_left: Rgba::hex(0x3D7A8C, 0.95),
+    side_right: Rgba::hex(0xB0503A, 0.95),
+    text: Rgba::hex(0x3A3430, 0.85),
+    point_radius: 0.0038,
+    pivot_radius: 0.0065,
+    flash_radius: 0.03,
+    ..BASE
+};
+
+/// All presets, in menu order. Frontends map the number keys 1-9 and 0 to the first ten.
+pub const STYLES: [Style; 10] = [
+    KLASSIK,
+    AURORA,
+    TINTE,
+    NEON,
+    MINIMAL,
+    FADENKUNST,
+    KOSMOS,
+    KALEIDOSKOP,
+    OSZILLOSKOP,
+    AQUARELL,
+];
 
 impl Style {
     /// Hand-written JSON (the core has no dependencies), for FFI hosts.
@@ -475,6 +533,7 @@ impl Style {
         j.color("grid_color", self.grid_color);
         j.num("grid_spacing", self.grid_spacing);
         j.num("scanlines", self.scanlines);
+        j.num("paper", self.paper);
         j.int("hue_targets", self.hue_targets);
         j.num("hue_base", self.hue_base);
         j.num("hue_range", self.hue_range);
@@ -502,6 +561,7 @@ impl Style {
         j.color("ripples", self.ripples);
         j.num("ripple_seconds", self.ripple_seconds);
         j.num("ripple_radius", self.ripple_radius);
+        j.bool("ripple_bloom", self.ripple_bloom);
         j.color("point", self.point);
         j.color("point_unvisited", self.point_unvisited);
         j.color("pivot", self.pivot);
@@ -602,6 +662,25 @@ mod tests {
             assert_eq!(j.matches('[').count(), j.matches(']').count());
             assert!(j.contains(&format!("\"name\":\"{}\"", s.name)));
             assert!(!j.contains("NaN") && !j.contains("inf"));
+            assert!(j.contains("\"paper\":") && j.contains("\"ripple_bloom\":"));
+        }
+    }
+
+    #[test]
+    fn every_style_has_a_number_key() {
+        // keys 1-9 and 0 select a style directly
+        assert!(STYLES.len() <= 10);
+    }
+
+    #[test]
+    fn values_are_in_range() {
+        for s in &STYLES {
+            assert!((0.0..=1.0).contains(&s.paper), "{}", s.name);
+            assert!((0.0..=1.0).contains(&s.vignette), "{}", s.name);
+            assert!(s.hue_range >= 0.0 && s.symmetry >= 1, "{}", s.name);
+            if s.ripples.a > 0.0 {
+                assert!(s.ripple_seconds > 0.0 && s.ripple_radius > 0.0, "{}", s.name);
+            }
         }
     }
 
