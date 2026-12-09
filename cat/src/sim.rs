@@ -147,6 +147,10 @@ pub struct Cat {
     sprites: Option<(usize, crate::sprites::Sprites)>,
     animator: crate::sprites::Animator,
     pick: Option<crate::sprites::Pick>,
+    /// The light on the pixel cat, as in the cat house.
+    light: crate::sprites::Light,
+    /// The cat house wallpaper is running: she is as dark at night as its cats.
+    pub room_light: bool,
     img_at: (i32, i32),
     pl: Placement,
     sk: Skeleton,
@@ -245,6 +249,8 @@ impl Cat {
             sprites: None,
             animator: Default::default(),
             pick: None,
+            light: Default::default(),
+            room_light: false,
             img_at: (0, 0),
             pl,
             sk,
@@ -841,7 +847,7 @@ impl Cat {
         self.pl = self.body.placement(&self.world);
         self.sk = Skeleton::build(&self.pose, &self.an);
         if self.settings.pixel {
-            self.choose_sprite(dt);
+            self.choose_sprite(dt, input.hour);
         }
     }
 
@@ -851,11 +857,11 @@ impl Cat {
         ((self.pl.scale / 0.45).round() as usize).clamp(2, 12)
     }
 
-    fn choose_sprite(&mut self, dt: f32) {
+    fn choose_sprite(&mut self, dt: f32, hour: f32) {
         use crate::body::Motion;
-        use crate::sprites::{posture, tint_for, Show, Sprites};
+        use crate::sprites::{posture, Light, Show, Sprites};
         if self.sprites.as_ref().is_none_or(|(c, _)| *c != self.settings.coat) {
-            match Sprites::load(tint_for(self.settings.coat)) {
+            match Sprites::for_coat(self.settings.coat) {
                 Ok(sp) => self.sprites = Some((self.settings.coat, sp)),
                 Err(_) => {
                     self.settings.pixel = false;
@@ -878,6 +884,10 @@ impl Cat {
             },
             held: self.body.held(),
         };
+        self.light = Light::at(hour, !show.air && show.climb.is_none() && !show.held);
+        if !self.room_light {
+            self.light.ambient = 1.0;
+        }
         let Some((_, sp)) = self.sprites.as_ref() else { return };
         self.pick = Some(self.animator.update(dt, &show, sp));
     }
@@ -1009,7 +1019,7 @@ impl Cat {
                 let left = self.body.dir < 0.0;
                 let dreaming = self.dream.map(|d| crate::sprites::dreaming(sp.frame(pick.clip, pick.frame), &d));
                 let frame = dreaming.as_ref().unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
-                let (w, h, foot) = crate::sprites::compose(frame, zoom, left, pick.turn, &mut self.img.px);
+                let (w, h, foot) = crate::sprites::compose_lit(frame, zoom, left, pick.turn, self.light, &mut self.img.px);
                 self.img.w = w;
                 self.img.h = h;
                 self.img_at = (self.body.pos.x.round() as i32 - foot.0, self.body.pos.y.round() as i32 - foot.1);

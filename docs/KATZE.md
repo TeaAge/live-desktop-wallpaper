@@ -21,6 +21,19 @@ own and selects the matching strip; sprites are enlarged without smoothing. Each
 menu is one of the six cats with slightly shifted colors. Set `aussehen=fell` in `katze.ini`
 to restore the rendered, furred cat.
 
+### The same cats as in the cat house
+
+The desktop cat and the cats of the [cat house](#the-cat-house) wallpaper are drawn alike
+(`cat/src/sprites.rs`): the same coats, the same frames at the same speed and the same shadow.
+While the cat house wallpaper is running, she is also dimmed in the evening and at night as the
+room is. The six house cats wear the red tabby, black, Siamese, tabby-and-white, calico and gray
+tabby coats from the menu.
+
+Their size can still differ: the room's pixels depend on the height of the monitor, hers on the
+Windows display scaling and `groesse`.
+
+![In each pair a cat of the house and the desktop cat of the same coat, by day and at night](cats-match.png)
+
 ## Visitors
 
 Every 25 to 70 minutes, another cat from the pack visits for a few minutes with its own

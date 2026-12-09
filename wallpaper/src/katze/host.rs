@@ -449,7 +449,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// Local hour of the day and local day number.
-fn local_time() -> (f32, i64) {
+pub(super) fn local_time() -> (f32, i64) {
     let mut st = SYSTEMTIME::default();
     unsafe { GetLocalTime(&mut st) };
     let hour = st.wHour as f32 + st.wMinute as f32 / 60.0 + st.wSecond as f32 / 3600.0;
@@ -791,6 +791,9 @@ struct App {
     slide: Option<SlideHost>,
     next_visit: Instant,
     house_link: Option<HouseLink>,
+    /// For the light only, also when she does not live there: the link, and the room's last sign.
+    house_watch: Option<HouseLink>,
+    house_seen: Option<u32>,
     handoff: Option<Handoff>,
     house_try_at: u32,
     last_house_clicks: u32,
@@ -1023,6 +1026,8 @@ impl App {
             // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
             next_visit: Instant::now() + if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() { Duration::from_secs(5) } else { Duration::from_secs(visit_pause()) },
             house_link,
+            house_watch: HouseLink::open(),
+            house_seen: None,
             handoff: None,
             house_try_at: house_link::tick(),
             last_house_clicks: 0,
@@ -1249,6 +1254,7 @@ impl App {
             self.desk_dirty = false;
         }
         self.house_frame();
+        self.light_cats();
         self.step_companions(dt);
         if let Some(handoff) = &self.handoff {
             self.cat.update_in_house(dt, &self.input, handoff.last_position.is_none_or(|p| p.asleep));
@@ -1383,6 +1389,22 @@ impl App {
 
     fn house_position(&self) -> Option<Resident> {
         self.handoff.as_ref().and_then(|h| h.last_position)
+    }
+
+    /// While the cat house wallpaper runs, the desktop cats get its light.
+    fn light_cats(&mut self) {
+        // A read that meets the writer fails; the last report then still counts.
+        if let Some(report) = self.house_watch.as_ref().and_then(HouseLink::report) {
+            self.house_seen = (!report.rooms.is_empty()).then_some(report.tick);
+        }
+        let now = house_link::tick();
+        let on = self.house_seen.is_some_and(|tick| now.wrapping_sub(tick) < crate::house_protocol::TIMEOUT_MS);
+        for cat in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)).chain(self.visitor.as_mut().map(|v| &mut v.cat)) {
+            cat.room_light = on;
+        }
+        if let Some(s) = self.slide.as_mut() {
+            s.room_light = on;
+        }
     }
 
     fn house_frame(&mut self) {
