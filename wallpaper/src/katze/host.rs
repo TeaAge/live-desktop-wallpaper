@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +15,7 @@ use super::dragon::DragonHost;
 use super::slide::SlideHost;
 use super::ffi::*;
 use super::ki::{self, Ki};
-use super::{bubble, chat};
+use super::{bubble, chat, hand, icons};
 use super::sprite::Sprite;
 use crate::i18n::{english, tr};
 use crate::house_guest::Handoff;
@@ -26,10 +27,12 @@ use windmill_cat::brain::Kind;
 use windmill_cat::coat::COATS;
 use windmill_cat::math::v2;
 use windmill_cat::mood::{Character, Sensitivity, Stage, TREATS_PER_DAY};
+use windmill_cat::pointer::{Nudge, Paw};
 use windmill_cat::raster::Image;
 use windmill_cat::sim::{Cat, Event, Input, Reply, Settings};
 use windmill_cat::toys::ToyKind;
 use windmill_cat::typing::Typing;
+use windmill_cat::world::Icon;
 
 /// The command-line switch that starts the cat.
 pub const ARG: &str = "--katze";
@@ -40,6 +43,8 @@ const MUTEX: &str = "Local\\WindmillCat";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "WindmuehleKatze";
 const MEMORY_FILE: &str = "katze-gedaechtnis.txt";
+/// How often the places of the desktop icons are asked for.
+const ICONS_EVERY: Duration = Duration::from_secs(30);
 
 const WM_TRAY: u32 = WM_APP + 1;
 /// From a second start (or the wallpaper's menu): come here.
@@ -63,6 +68,7 @@ const ID_BOX: u32 = 15;
 const ID_TREAT: u32 = 20;
 const ID_CALL: u32 = 21;
 const ID_HIDE: u32 = 22;
+const ID_PUSH: u32 = 23;
 const ID_SIZE: u32 = 100;
 const ID_COAT: u32 = 120;
 const ID_SENS: u32 = 140;
@@ -551,6 +557,24 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Perch => tr("sitzt hoch oben", "is sitting up high"),
         Kind::Happy => tr("freut sich", "is happy"),
         Kind::Sleep => tr("legt sich schlafen", "is settling down to sleep"),
+        Kind::PeekOver => tr("lugt über die Fensterkante", "is peeking over the edge of a window"),
+        Kind::HangEdge => tr("hängt an einer Fensterkante", "is hanging from the edge of a window"),
+        Kind::SlideDown => tr("rutscht an einem Fenster hinunter", "is sliding down the side of a window"),
+        Kind::ScratchFrame => tr("kratzt an einem Fensterrahmen", "is scratching a window frame"),
+        Kind::TapClose => tr("beäugt den Schließen-Knopf", "is eyeing the close button"),
+        Kind::Ride => tr("fährt auf einem Fenster mit", "is riding on a window"),
+        Kind::HopOff => tr("ist genervt abgesprungen", "has hopped off, annoyed"),
+        Kind::Wonder => tr("wundert sich über ein Fenster", "is wondering about a window"),
+        Kind::SniffIcon => tr("beschnuppert ein Symbol", "is sniffing an icon"),
+        Kind::PawIcon => tr("tippt ein Symbol mit der Pfote an", "is pawing at an icon"),
+        Kind::SitIcon => tr("sitzt bei einem Symbol", "is sitting by an icon"),
+        Kind::StalkIcon => tr("belauert ein Symbol", "is stalking an icon"),
+        Kind::BatBin => tr("legt sich mit dem Papierkorb an", "is picking a fight with the recycle bin"),
+        Kind::StalkPointer => tr("schleicht sich an den Mauszeiger an", "is stalking the pointer"),
+        Kind::ChasePointer => tr("jagt den Mauszeiger", "is chasing the pointer"),
+        Kind::RubPointer => tr("reibt sich am Mauszeiger", "is rubbing against the pointer"),
+        Kind::AwaitPointer => tr("wartet auf deine Aufmerksamkeit", "is waiting for your attention"),
+        Kind::Swat => tr("haut nach dem Mauszeiger", "is swatting at the pointer"),
     }
 }
 
@@ -800,6 +824,13 @@ struct App {
     pending_house_actions: Vec<HouseAction>,
     /// A thread of the wallpaper: no tray icon, the wallpaper's menu opens hers.
     embedded: bool,
+    /// Her paw on the mouse pointer. One for all cats, so that even several push it rarely.
+    paw: Paw,
+    /// The paw's clock.
+    born: Instant,
+    last_icons: Instant,
+    /// An answer about the desktop icons that is still on its way.
+    icons_coming: Option<Receiver<Vec<Icon>>>,
 }
 
 pub fn run() {
@@ -1033,6 +1064,11 @@ impl App {
             last_house_clicks: 0,
             pending_house_actions: Vec::new(),
             embedded,
+            paw: Paw::default(),
+            born: Instant::now(),
+            // The first look comes a few seconds after the start.
+            last_icons: Instant::now() - (ICONS_EVERY - Duration::from_secs(5)),
+            icons_coming: None,
         };
         crate::theme::refresh_saved();
         app.refresh_companions();
@@ -1058,7 +1094,9 @@ impl App {
                 .and_then(DragonHost::fps)
                 .unwrap_or(0.0);
             let slide_fps = self.slide.as_ref().and_then(SlideHost::fps).unwrap_or(0.0);
-            let fps = self.companions.iter().fold(base_fps.max(dragon_fps).max(slide_fps), |best, c| best.max(c.cat.fps())).clamp(1.0, 60.0);
+            // A push of the pointer takes a fraction of a second and needs smooth steps.
+            let push_fps = if self.paw.pushing() { 30.0 } else { 0.0 };
+            let fps = self.companions.iter().fold(base_fps.max(dragon_fps).max(slide_fps).max(push_fps), |best, c| best.max(c.cat.fps())).clamp(1.0, 60.0);
             let due = self.last_frame + Duration::from_secs_f32(1.0 / fps);
             let now = Instant::now();
             if now < due {
@@ -1217,8 +1255,64 @@ impl App {
 
     // ---- one frame --------------------------------------------------------------------------
 
+    /// Every frame: carries a push of the pointer on, or notices that the person took over.
+    fn move_pointer(&mut self, dt: f32) {
+        let hand = hand::look(self.last_cursor, self.input.keys);
+        if let Some(to) = self.paw.tick(self.born.elapsed().as_secs_f64(), dt, &hand) {
+            hand::put(to);
+        }
+    }
+
+    /// Her paw met the pointer. It only moves if every rule in `windmill_cat::pointer` agrees.
+    fn swat(&mut self, nudge: Nudge) {
+        let hand = hand::look(self.last_cursor, self.input.keys);
+        // Asked afresh: a game may have started a moment ago. Any screen counts, not only the
+        // one in front.
+        let fullscreen = self.input.away || self.watch.screen() != windmill_cat::slide::Screen::Desktop || self.watch.anything_fills_a_screen();
+        // The first time she has to be able to say what that was.
+        let explainable = self.cfg.push_explained || self.embedded || self.tray;
+        let facts = hand::facts(self.cfg.push_pointer, fullscreen, self.input.keys, explainable);
+        let now = self.born.elapsed().as_secs_f64();
+        if self.paw.strike(now, nudge, &hand, hand::area(hand.pointer), facts).is_ok() && !self.cfg.push_explained {
+            self.notify(
+                tr("Die Katze hat den Mauszeiger geschubst", "The cat swatted the mouse pointer"),
+                tr(
+                    "Nur selten und ein kleines Stück, nie beim Klicken, Tippen oder im Vollbild. Bewegst du die Maus, hört sie sofort auf. Abschalten im Katzenmenü: „Katze darf den Mauszeiger schubsen“.",
+                    "Only rarely and a short way, never while you click, type or use fullscreen. Move the mouse and she stops at once. Turn it off in her menu: \"The cat may push the mouse pointer\".",
+                ),
+            );
+            let mut c = self.cfg.clone();
+            c.push_explained = true;
+            self.apply(c, true);
+        }
+    }
+
+    /// Where the desktop icons are: asked now and then, and only while she is out to see them.
+    fn look_for_icons(&mut self) {
+        match self.icons_coming.as_ref().map(Receiver::try_recv) {
+            Some(Ok(icons)) => {
+                self.cat.set_icons(&icons);
+                for c in &mut self.companions {
+                    c.cat.set_icons(&icons);
+                }
+                self.icons_coming = None;
+            }
+            // Explorer is taking its time: no second question until it has answered.
+            Some(Err(TryRecvError::Empty)) => {}
+            Some(Err(TryRecvError::Disconnected)) => self.icons_coming = None,
+            None => {
+                let out = !(self.input.fullscreen || self.input.away || self.cat.hidden || self.handoff.is_some());
+                if out && self.last_icons.elapsed() > ICONS_EVERY {
+                    self.last_icons = Instant::now();
+                    self.icons_coming = Some(icons::look());
+                }
+            }
+        }
+    }
+
     fn frame(&mut self, dt: f32) {
         self.sample_input();
+        self.move_pointer(dt);
         if self.last_slow.elapsed() > Duration::from_millis(500) {
             self.last_slow = Instant::now();
             self.screen = self.watch.screen();
@@ -1234,6 +1328,7 @@ impl App {
                 self.theme_stamp = stamp;
                 self.refresh_theme();
             }
+            self.look_for_icons();
         }
         let visible = self.cat.opacity() > 0.0 || !(self.input.fullscreen || self.input.away || self.cat.hidden);
         let since = self.last_sense.elapsed();
@@ -1256,10 +1351,17 @@ impl App {
         self.house_frame();
         self.light_cats();
         self.step_companions(dt);
+        let swats: Vec<Nudge> = self.companions.iter_mut().filter_map(|c| c.cat.take_nudge()).collect();
+        for nudge in swats {
+            self.swat(nudge);
+        }
         if let Some(handoff) = &self.handoff {
             self.cat.update_in_house(dt, &self.input, handoff.last_position.is_none_or(|p| p.asleep));
         } else {
             self.cat.update(dt, &self.input);
+            if let Some(nudge) = self.cat.take_nudge() {
+                self.swat(nudge);
+            }
             self.visits(dt, visible);
         }
         if self.ki.active() {
@@ -2037,6 +2139,9 @@ impl App {
         let hide = if self.hotkey { format!("{hide}\t{}", tr("Strg+Alt+K", "Ctrl+Alt+K")) } else { hide.to_string() };
         root.item(ID_HIDE, &hide, false, false);
         root.separator();
+        root.item(ID_PUSH, tr("Katze darf den Mauszeiger schubsen", "The cat may push the mouse pointer"), c.push_pointer, false);
+        root.label(tr("Selten und nur ein Stück, nie beim Klicken, Tippen oder Spielen", "Rarely and only a little, never while you click, type or play"));
+        root.separator();
 
         let set = Menu::new();
         let size = Menu::new();
@@ -2188,6 +2293,10 @@ impl App {
             }
             ID_STOP_PLAY => {
                 self.cat.event(Event::StopPlay, &input);
+            }
+            ID_PUSH => {
+                c.push_pointer = !c.push_pointer;
+                self.apply(c, true);
             }
             ID_TREAT => {
                 let ok = if self.handoff.is_some() {

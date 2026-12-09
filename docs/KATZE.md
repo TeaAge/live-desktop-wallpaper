@@ -164,8 +164,87 @@ working, and cannot be clicked while you type; clicks pass through her. If she i
 a window that moves, she moves with it. If it closes or is minimized, she falls and catches
 herself.
 
-She **does not change anything**: she does not move windows, click anything, or read content.
-She only knows *when* a key was last pressed, never which key.
+She **changes nothing**: no window, icon or file is ever moved, opened or clicked, and she
+reads no content. The one thing she may touch is the mouse pointer, which she can nudge now and
+then ([the swat](#the-swat), which you can switch off). She only knows *when* a key was last
+pressed, never which key.
+
+### With the things on your screen
+
+Now and then, between all the resting, she does something with what is really there. These are
+occasional: of her own accord at most one every several minutes and none while you are busy
+working, the ones that need a walk wait while she stays put, and a sleeping cat stays asleep.
+
+**Windows**
+
+- peeks over the edge of the window she is on, her head hanging over the title bar,
+- slips off the edge, hangs there, kicks and pulls herself up again,
+- slides down the side of a window,
+- sharpens her claws on a window frame,
+- walks over to the close button and pats at it. She never clicks it, and stops as soon as the
+  pointer comes near or a mouse button goes down,
+- rides along, lying flat, when you drag the window she is on; drag it fast and she hops off,
+  annoyed,
+- looks up when a window closes, and ducks when one is maximised.
+
+**Desktop icons** (only those no window covers)
+
+- sniffs one, and sometimes sneezes at it,
+- pats one with a paw,
+- sits down on one, and now and then dozes off there,
+- stalks one and pounces,
+- picks a fight with the recycle bin.
+
+Every half minute she asks Windows where the icons are, nothing else: no names, no files, and
+nothing is selected or moved. If Windows does not say, or desktop icons are hidden, she ignores
+them.
+
+**The mouse pointer** (while you pause, with the pointer nearby; she already watches it)
+
+- stalks it while it rests, and pounces,
+- chases it while it moves slowly,
+- rubs against it, purring,
+- sits down next to it and waits for attention, and turns her back if none comes,
+- swats it.
+
+On Linux she does the same with windows and the pointer, but sees no desktop icons and never
+moves the pointer.
+
+### The swat
+
+Sometimes her paw really does move the mouse pointer: when she has had enough (clicked three
+times in a few seconds, the pointer drawn in circles over her while she naps, or lying right
+there while she is cross with you; a cat in deep sleep sleeps through it), or, rarely, in a
+playful mood when it lies within reach. The pointer
+goes 40 to 120 pixels (at 100 % scaling), mostly sideways, in one swipe or a few little taps,
+and never off its screen. She never clicks and never types. Move the mouse or press a button and
+she stops at once.
+
+She only moves it when **all** of this holds. Otherwise she just swipes at the air.
+
+- The setting is on.
+- No mouse button is down, or was a moment ago.
+- The pointer is at rest, or nearly.
+- You have not typed for ten seconds.
+- No screen is filled by a fullscreen program, video, game or slideshow, and Windows reports no
+  exclusive fullscreen, presentation mode or quiet time.
+- It is not a Remote Desktop session.
+- Camera, microphone and screen capture are not in use (a call, a recording).
+- The pointer is visible and free: not hidden, not confined or held by a program, no menu open,
+  no window being moved.
+- No screen reader and no mouse keys are on.
+- The last time was at least 8 minutes ago, or 30 if you reacted to it. This counts for all
+  your cats together.
+
+The first time it happens, a notification says what it was. The switch is **„Katze darf den
+Mauszeiger schubsen“** (The cat may push the mouse pointer) in her menu; it is on unless you
+turn it off.
+
+**What Windows cannot tell her:** whether your screen is being shared (she only notices
+presentation mode and a camera, microphone or screen capture in use, and some sharing tools
+show none of these), remote control by tools that do not count as a remote session, the Focus
+assist / Do not disturb switch, and a game in a window that neither hides nor confines the
+pointer. If any of that matters to you, switch the swat off.
 
 ### Personality
 
@@ -260,6 +339,8 @@ Her icon's menu contains the main settings. They are stored in
 | `monitore` | `alle`, `haupt` | Where she may live |
 | `aufnahmen` | `zeigen`, `verstecken` | Hide in screenshots and screen shares |
 | `tastenkuerzel` | `an`, `aus` | Ctrl+Alt+K (Strg+Alt+K) |
+| `zeiger_schubsen` | `an`, `aus` | Whether she may push the mouse pointer a little now and then ([the swat](#the-swat)); `an` if missing |
+| `zeiger_erklaert` | `an`, `aus` | Set once the first push has been explained |
 | `ki_…` | | See below |
 
 Other files in the same folder: `katze-gedaechtnis.txt` (mood, needs, preferences),

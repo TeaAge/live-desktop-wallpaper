@@ -87,6 +87,8 @@ pub struct Body {
     pub stuck: bool,
     /// She fell (the ground vanished); cleared by the reader.
     pub fell: bool,
+    /// The climb down is a slide: much faster.
+    sliding: bool,
     pub time: f32,
 }
 
@@ -125,6 +127,7 @@ impl Body {
             arrived: false,
             stuck: false,
             fell: false,
+            sliding: false,
             time: 0.0,
         }
     }
@@ -259,6 +262,25 @@ impl Body {
         self.goal = None;
         self.path.clear();
         self.walk_to = None;
+        self.sliding = false;
+    }
+
+    /// Slide down the window side of a climbing-down link, from where she stands.
+    pub fn slide(&mut self, w: &World, g: &Graph, link: Link) -> bool {
+        let here = self.platform(w);
+        // The desktop may have changed since the link was looked up.
+        if here != Some(link.from) || !g.links.contains(&link) || !matches!(link.kind, LinkKind::ClimbDown { .. }) {
+            return false;
+        }
+        let Some(to) = w.platforms.get(link.to) else { return false };
+        self.goal = Some(Goal { surface: to.surface, at: v2(link.x1, to.y) });
+        self.path = vec![link];
+        self.walk_to = None;
+        self.gait = Gait::Walk;
+        self.arrived = false;
+        self.stuck = false;
+        self.sliding = true;
+        true
     }
 
     /// Rehome at a reported ground point and let gravity find the current desktop below.
@@ -458,16 +480,18 @@ impl Body {
                         }
                         self.landed = 0.0;
                         self.land_force = 0.3;
+                        self.sliding = false;
                     } else {
                         self.motion = Motion::Climb { x, y, left, down, end, then, pull };
                     }
                 } else {
-                    let v = 55.0 * s * dt;
+                    let speed = if down && self.sliding { 130.0 } else { 55.0 };
+                    let v = speed * s * dt;
                     y = if down { (y + v).min(end) } else { (y - v).max(end) };
                     if (y - end).abs() < 0.5 {
                         pull = 1e-4;
                     }
-                    self.speed = 55.0;
+                    self.speed = speed;
                     self.gait = Gait::Trot;
                     let mut p = Pose::stand();
                     p.neck = v2(8.0, 6.0);

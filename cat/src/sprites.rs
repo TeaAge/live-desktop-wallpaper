@@ -393,6 +393,10 @@ impl Animator {
             Kind::Mote => Some((Clip::Idle, 6.0)),
             Kind::Wiggle | Kind::Tap => Some((Clip::Idle, 6.0)),
             Kind::Scoot => Some((Clip::Itch, 6.0)),
+            // With the things on the screen: the closest the pack has.
+            Kind::HangEdge => Some((Clip::Walk, 6.0)),
+            Kind::ScratchFrame => Some((Clip::Stretching, 8.0)),
+            Kind::RubPointer => Some((Clip::Meow, 3.0)),
             _ => None,
         } {
             let (clip, frame) = pick(clip, fps, self.t);
@@ -468,6 +472,92 @@ pub fn dreaming(f: &Frame, d: &crate::sleep::Dream) -> Frame {
     }
     if d.paw && opaque(x1, y1) {
         copy((x1, y1), (x1 + 1, y1));
+    }
+    Frame { px }
+}
+
+/// A forepaw reaching forward (the pack faces right here): `k` from 0 (just lifted) to 1 (all
+/// the way out), ending `lift` pack pixels above the shoulder (below it if negative). The pack
+/// has no such picture, so the paw is drawn onto the sitting frame in the cat's own colours.
+pub fn paw(f: &Frame, k: f32, lift: f32) -> Frame {
+    let n = CELL as i32;
+    let mut px = f.px.clone();
+    let at = |x: i32, y: i32| &f.px[((y * n + x) * 4) as usize..][..4];
+    let (mut x0, mut y0, mut x1, mut y1) = (n, n, -1, -1);
+    // Her colours, with how bright each is.
+    let mut colours: Vec<(u32, [u8; 4], u32)> = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let c = at(x, y);
+            if c[3] == 0 {
+                continue;
+            }
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            let c = [c[0], c[1], c[2], c[3]];
+            let light = c[0] as u32 * 3 + c[1] as u32 * 6 + c[2] as u32;
+            match colours.iter_mut().find(|e| e.1 == c) {
+                Some(e) => e.2 += 1,
+                None => colours.push((light, c, 1)),
+            }
+        }
+    }
+    let Some(&(_, fur, _)) = colours.iter().max_by_key(|e| e.2) else { return Frame { px } };
+    // The paw itself is the lightest colour she has plenty of.
+    let pad = colours.iter().filter(|e| e.2 >= 6).max_by_key(|e| e.0).map(|e| e.1).unwrap_or(fur);
+    let edge = [fur[0] / 3, fur[1] / 3, fur[2] / 3, 255];
+    let k = k.clamp(0.0, 1.0);
+    let root = ((x0 + x1) / 2 + 3, y0 + (y1 - y0) * 5 / 8);
+    let reach = 4.0 + 8.0 * k;
+    let tip = (root.0 + reach.round() as i32, root.1 - (lift * k).round() as i32);
+    let mut dot = |x: i32, y: i32, c: [u8; 4]| {
+        if x >= 0 && y >= 0 && x < n && y < n {
+            px[((y * n + x) * 4) as usize..][..4].copy_from_slice(&c);
+        }
+    };
+    let steps = (tip.0 - root.0).max(1);
+    for i in 0..=steps {
+        let x = root.0 + i;
+        let y = root.1 + (tip.1 - root.1) * i / steps;
+        dot(x, y - 1, edge);
+        dot(x, y, fur);
+        dot(x, y + 1, fur);
+        dot(x, y + 2, edge);
+    }
+    // A round paw at the end.
+    for dy in -2..=3i32 {
+        for dx in 0..=3i32 {
+            let corner = (dy == -2 || dy == 3) && (dx == 0 || dx == 3);
+            if corner {
+                continue;
+            }
+            let rim = dy == -2 || dy == 3 || dx == 3;
+            dot(tip.0 + dx, tip.1 + dy, if rim { edge } else { pad });
+        }
+    }
+    Frame { px }
+}
+
+/// Her head hanging down over an edge (the pack faces right here): the front of the picture
+/// sinks by up to five pixels, `k` from 0 to 1.
+pub fn droop(f: &Frame, k: f32) -> Frame {
+    let n = CELL;
+    let opaque = |x: usize, y: usize| f.px[(y * n + x) * 4 + 3] > 0;
+    let columns: Vec<usize> = (0..n).filter(|&x| (0..n).any(|y| opaque(x, y))).collect();
+    let (Some(&x0), Some(&x1)) = (columns.first(), columns.last()) else { return Frame { px: f.px.clone() } };
+    let head = x1 - (x1 - x0) * 2 / 5;
+    let mut px = f.px.clone();
+    for x in head..=x1 {
+        // A short neck between the back and the head.
+        let part = ((x - head + 1) as f32 / 4.0).min(1.0);
+        let by = (5.0 * k.clamp(0.0, 1.0) * part).round() as usize;
+        for y in (0..n).rev() {
+            let to = (y * n + x) * 4;
+            if y >= by {
+                px[to..to + 4].copy_from_slice(&f.px[((y - by) * n + x) * 4..][..4]);
+            } else {
+                px[to..to + 4].fill(0);
+            }
+        }
     }
     Frame { px }
 }
