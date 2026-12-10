@@ -61,6 +61,10 @@ mod install;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
+mod launcher_monitors;
+#[cfg(windows)]
+mod launcher_scroll;
+#[cfg(windows)]
 mod launcher_widgets;
 #[cfg(windows)]
 mod launcher_preview;

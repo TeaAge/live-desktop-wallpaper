@@ -48,7 +48,7 @@ const ID_LOCAL: u32 = ID_KI + 1;
 const ID_BUBBLES: u32 = ID_KI + 2;
 const ID_VISION: u32 = ID_KI + 3;
 const ID_CLOUD: u32 = ID_KI + 4;
-const ID_TALK: u32 = ID_KI + 5;
+pub const ID_TALK: u32 = ID_KI + 5;
 const ID_KEY: u32 = ID_KI + 6;
 const ID_LOG: u32 = ID_KI + 7;
 const ID_FORGET: u32 = ID_KI + 8;
@@ -1196,12 +1196,7 @@ impl Ki {
         let mut c = cfg.clone();
         match id {
             ID_LOCAL => {
-                if !c.ai_local
-                    && !self.consent(tr(
-                        "Ein Sprachmodell auf diesem PC (Ollama) bekommt dann ab und zu: Uhrzeit, wie lange du schon arbeitest oder Pause machst, den Namen des Programms im Vordergrund (nicht den Fenstertitel) und ihre Stimmung. Das geht nur direkt an Ollama auf diesem PC (127.0.0.1 oder ::1, ohne Proxy, ohne Weiterleitungen); Cloud-Modelle von Ollama werden abgelehnt. Höchstens so viele Anfragen pro Stunde, wie in katze.ini steht (auch die Suche nach einem passenden Modell zählt); jede steht in ki.log.\n\nEinschalten?",
-                        "A language model on this PC (Ollama) then gets, now and then: the time, how long you have been working or pausing, the name of the program in front (not the window title) and her mood. It goes only straight to Ollama on this PC (127.0.0.1 or ::1, no proxy, no redirects); Ollama cloud models are refused. At most as many requests per hour as katze.ini says (looking up a fitting model counts too); each one is in ki.log.\n\nSwitch on?",
-                    ))
-                {
+                if !c.ai_local && !self.consent(&consent_local()) {
                     return None;
                 }
                 c.ai_local = !c.ai_local;
@@ -1209,24 +1204,14 @@ impl Ki {
             }
             ID_BUBBLES => c.ai_bubbles = !c.ai_bubbles,
             ID_VISION => {
-                if !c.ai_vision
-                    && !self.consent(tr(
-                        "Ein Bildmodell auf diesem PC (Ollama) sieht dann ab und zu einen kleinen, verkleinerten Ausschnitt des Bildschirms rund um die Katze, damit sie etwa einem Ball in einem Video nachschauen kann. Der Ausschnitt bleibt im Speicher, wird nie gespeichert und nur direkt an Ollama auf diesem PC geschickt (127.0.0.1 oder ::1, ohne Proxy, ohne Weiterleitungen); Cloud-Modelle von Ollama werden abgelehnt. Während sie hinsieht, trägt das Symbol im Infobereich einen Punkt.\n\nEinschalten?",
-                        "A vision model on this PC (Ollama) then sees, now and then, a small scaled-down crop of the screen around the cat, so she can watch a ball in a video, for example. The crop stays in memory, is never saved and is only sent straight to Ollama on this PC (127.0.0.1 or ::1, no proxy, no redirects); Ollama cloud models are refused. While she looks, the tray icon shows a dot.\n\nSwitch on?",
-                    ))
-                {
+                if !c.ai_vision && !self.consent(&consent_vision()) {
                     return None;
                 }
                 c.ai_vision = !c.ai_vision;
                 self.next_vision = Instant::now() + Duration::from_secs(10);
             }
             ID_CLOUD => {
-                let note = if english() {
-                    format!("Talking with the cat then goes through Claude (Anthropic, cloud). Only what you write in the chat window is sent, with her mood, the time and a few notes she kept from earlier chats. Never screen content or window titles. It needs your own API key (paid); it is stored {}.\n\nSwitch on?", sys::SECRET_KEPT.1)
-                } else {
-                    format!("Gespräche mit der Katze laufen dann über Claude (Anthropic, Cloud). Gesendet wird nur, was du im Gesprächsfenster schreibst, dazu ihre Stimmung, die Uhrzeit und ein paar Notizen, die sie sich über frühere Gespräche gemerkt hat. Nie Bildschirminhalte oder Fenstertitel. Es braucht einen eigenen API-Schlüssel (kostenpflichtig); er wird {} gespeichert.\n\nEinschalten?", sys::SECRET_KEPT.0)
-                };
-                if !c.ai_cloud && !self.consent(&note) {
+                if !c.ai_cloud && !self.consent(&consent_cloud()) {
                     return None;
                 }
                 c.ai_cloud = !c.ai_cloud;
@@ -1266,6 +1251,32 @@ impl Ki {
     pub fn shutdown(&mut self) {
         self.save();
         chat::close();
+    }
+}
+
+/// What the person is told before a stage is switched on (the menu and the settings window ask
+/// with the same words).
+pub fn consent_local() -> String {
+    tr(
+        "Ein Sprachmodell auf diesem PC (Ollama) bekommt dann ab und zu: Uhrzeit, wie lange du schon arbeitest oder Pause machst, den Namen des Programms im Vordergrund (nicht den Fenstertitel) und ihre Stimmung. Das geht nur direkt an Ollama auf diesem PC (127.0.0.1 oder ::1, ohne Proxy, ohne Weiterleitungen); Cloud-Modelle von Ollama werden abgelehnt. Höchstens so viele Anfragen pro Stunde, wie in katze.ini steht (auch die Suche nach einem passenden Modell zählt); jede steht in ki.log.\n\nEinschalten?",
+        "A language model on this PC (Ollama) then gets, now and then: the time, how long you have been working or pausing, the name of the program in front (not the window title) and her mood. It goes only straight to Ollama on this PC (127.0.0.1 or ::1, no proxy, no redirects); Ollama cloud models are refused. At most as many requests per hour as katze.ini says (looking up a fitting model counts too); each one is in ki.log.\n\nSwitch on?",
+    )
+    .to_string()
+}
+
+pub fn consent_vision() -> String {
+    tr(
+        "Ein Bildmodell auf diesem PC (Ollama) sieht dann ab und zu einen kleinen, verkleinerten Ausschnitt des Bildschirms rund um die Katze, damit sie etwa einem Ball in einem Video nachschauen kann. Der Ausschnitt bleibt im Speicher, wird nie gespeichert und nur direkt an Ollama auf diesem PC geschickt (127.0.0.1 oder ::1, ohne Proxy, ohne Weiterleitungen); Cloud-Modelle von Ollama werden abgelehnt. Während sie hinsieht, trägt das Symbol im Infobereich einen Punkt.\n\nEinschalten?",
+        "A vision model on this PC (Ollama) then sees, now and then, a small scaled-down crop of the screen around the cat, so she can watch a ball in a video, for example. The crop stays in memory, is never saved and is only sent straight to Ollama on this PC (127.0.0.1 or ::1, no proxy, no redirects); Ollama cloud models are refused. While she looks, the tray icon shows a dot.\n\nSwitch on?",
+    )
+    .to_string()
+}
+
+pub fn consent_cloud() -> String {
+    if english() {
+        format!("Talking with the cat then goes through Claude (Anthropic, cloud). Only what you write in the chat window is sent, with her mood, the time and a few notes she kept from earlier chats. Never screen content or window titles. It needs your own API key (paid); it is stored {}.\n\nSwitch on?", sys::SECRET_KEPT.1)
+    } else {
+        format!("Gespräche mit der Katze laufen dann über Claude (Anthropic, Cloud). Gesendet wird nur, was du im Gesprächsfenster schreibst, dazu ihre Stimmung, die Uhrzeit und ein paar Notizen, die sie sich über frühere Gespräche gemerkt hat. Nie Bildschirminhalte oder Fenstertitel. Es braucht einen eigenen API-Schlüssel (kostenpflichtig); er wird {} gespeichert.\n\nEinschalten?", sys::SECRET_KEPT.0)
     }
 }
 

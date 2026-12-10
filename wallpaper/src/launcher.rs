@@ -2,9 +2,11 @@
 //! (double-click, Start menu, "Einstellungen …" in the tray menu).
 //!
 //! A side navigation with six pages: the wallpaper (a gallery of large pictures; one click picks
-//! one or, for a playlist, adds or removes it; above it the monitors: all the same, one of them,
-//! or spanned; files and folders can be dropped onto the window), the look (the windmill's
-//! options appear when it is chosen), sound, changing wallpapers, the cat and the system.
+//! one or, for a playlist, adds or removes it; with several monitors a click then asks where:
+//! all of them, spanned, or one monitor, see [`crate::launcher_monitors`]; files and folders can
+//! be dropped onto the window), the look (the windmill's options appear when it is chosen),
+//! sound, changing wallpapers, the cat (everything her menu sets, on a scrolling page) and the
+//! system.
 //! "Starten" sets the wallpaper up for the current user (see [`crate::install`]), saves the
 //! settings and starts it; while it runs every change is saved and shown at once.
 //!
@@ -23,7 +25,9 @@ use windmill_core::STYLES;
 use crate::desktop;
 use crate::i18n::tr;
 use crate::install;
-use crate::katze::config::{Config as CatConfig, SIZE_CHOICES};
+use crate::katze::config::{Config as CatConfig, COMPANION_SLOTS, SIZE_CHOICES};
+use crate::launcher_monitors;
+use crate::launcher_scroll;
 use crate::launcher_widgets::{self as widgets, Role, Surface, Widget};
 use crate::library::{self, Entry, Kind};
 use crate::settings::{self, *};
@@ -44,7 +48,6 @@ const ID_FIELD: u32 = 100;
 const ID_LIST: u32 = 300;
 const ID_MODE_ONE: u32 = 305;
 const ID_MODE_PLAYLIST: u32 = 306;
-const ID_TARGET: u32 = 330; // 330 all, 331.. monitors, then spanned
 const ID_AUTOSTART: u32 = 313;
 const ID_LANGUAGE: u32 = 314;
 const ID_DESIGN: u32 = 316;
@@ -54,7 +57,6 @@ const ID_PREVIEW: u32 = 319;
 const ID_FAVORITE: u32 = 321;
 const ID_MOVE_UP: u32 = 322;
 const ID_MOVE_DOWN: u32 = 323;
-const ID_MONITOR_MAP: u32 = 324;
 const ID_PAGE_DEFAULTS: u32 = 325;
 const ID_CAT: u32 = 315;
 const ID_NAV: u32 = 400; // + page
@@ -66,6 +68,26 @@ const ID_CAT_SETUP: u32 = 367;
 const ID_CAT_SOUND_PLAY: u32 = 364;
 const ID_CAT_SOUND_ALWAYS: u32 = 365;
 const ID_CAT_MENU: u32 = 366;
+// The cat page: the rest of what her menu sets (370..=390), and what she can be asked to do now.
+const ID_CAT_HOUSE: u32 = 370;
+const ID_CAT_PRIMARY: u32 = 371;
+const ID_CAT_QUALITY: u32 = 372;
+const ID_CAT_PUSH: u32 = 373;
+const ID_CAT_GUESTS: u32 = 374;
+const ID_CAT_GUEST_FREQ: u32 = 375;
+const ID_CAT_DRAGON: u32 = 376;
+const ID_CAT_DRAGON_FREQ: u32 = 377;
+const ID_CAT_SLIDE: u32 = 378;
+const ID_CAT_SLIDE_FREQ: u32 = 379;
+const ID_CAT_SLIDE_FULL: u32 = 380;
+const ID_CAT_COMPANION: u32 = 381; // + slot - 2, four slots
+const ID_CAT_HOTKEY: u32 = 385;
+const ID_CAT_CAPTURE: u32 = 386;
+const ID_CAT_AI_LOCAL: u32 = 387;
+const ID_CAT_AI_BUBBLES: u32 = 388;
+const ID_CAT_AI_VISION: u32 = 389;
+const ID_CAT_AI_CLOUD: u32 = 390;
+const ID_CAT_DO: u32 = 6800; // + index into CAT_ACTIONS
 const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
 const ID_FOLDERS: u32 = 326;
@@ -92,6 +114,7 @@ const LVM_GETITEMRECT: u32 = 0x100E;
 const LVM_GETGROUPRECT: u32 = 0x1062;
 const LVM_GETFOCUSEDGROUP: u32 = 0x105D;
 const LVNI_FOCUSED: u32 = 0x1;
+const NM_RETURN: i32 = -4;
 const LVGGR_HEADER: i32 = 1;
 
 // Layout in 96-dpi pixels (scaled to the window's DPI).
@@ -152,6 +175,29 @@ fn page_texts(page: usize) -> (&'static str, &'static str) {
 /// How big the cat can be (the sizes of `katze.ini`).
 const CAT_SIZES: [(&str, &str); 4] = [("Klein", "Small"), ("Normal", "Normal"), ("Groß", "Large"), ("Sehr groß", "Very large")];
 /// How easily she is offended: the word in `katze.ini`, and the labels.
+/// How often visits come: the labels of the three steps, for guests, dragons and the slide.
+const CAT_GUEST_FREQ: [(&str, &str); 3] = [("Selten (etwa alle 3 Stunden)", "Rare (about every 3 hours)"), ("Normal (etwa stündlich)", "Normal (about hourly)"), ("Öfter (etwa alle halbe Stunde)", "Often (about every half hour)")];
+const CAT_DRAGON_FREQ: [(&str, &str); 3] = [("Selten", "Rare"), ("Gelegentlich", "Occasional"), ("Etwas öfter", "A little more often")];
+const CAT_SLIDE_FREQ: [(&str, &str); 3] = [("Selten (etwa alle 2 Stunden)", "Rare (about every 2 hours)"), ("Normal (etwa stündlich)", "Normal (about hourly)"), ("Öfter (etwa alle 30 Minuten)", "Often (about every 30 minutes)")];
+const CAT_QUALITY: [(&str, &str); 3] = [("Sparsam", "Light"), ("Normal", "Normal"), ("Hoch", "High")];
+/// What the "Right now" card can ask the running cat to do: label, the id of her menu entry.
+fn cat_actions() -> [(&'static str, &'static str, u32); 11] {
+    use crate::katze::*;
+    [
+        ("Rufen", "Call her", ID_CALL),
+        ("Leckerli geben", "Give a treat", ID_TREAT),
+        ("Ins Körbchen / aufwecken", "Basket / wake her", ID_HIDE),
+        ("Mit ihr reden …", "Talk to her …", ID_TALK),
+        ("Besuch einladen", "Invite a guest", ID_GUEST_NOW),
+        ("Federangel", "Feather wand", ID_FEATHER),
+        ("Laserpunkt", "Laser dot", ID_LASER),
+        ("Ball", "Ball", ID_BALL),
+        ("Spielzeugmaus", "Toy mouse", ID_MOUSE),
+        ("Pappkarton", "Cardboard box", ID_BOX),
+        ("Spiel beenden", "Stop playing", ID_STOP_PLAY),
+    ]
+}
+
 const CAT_SENSITIVITY: [(&str, &str, &str); 4] = [("aus", "Nie beleidigt", "Never offended"), ("gelassen", "Gelassen", "Relaxed"), ("normal", "Normal", "Normal"), ("diva", "Diva", "Diva")];
 
 fn cat_path() -> PathBuf {
@@ -422,6 +468,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                             push(Msg::Clicked(nm.iItem));
                         }
                     }
+                    // Enter on the keyboard's choice does what a click does.
+                    NM_RETURN => {
+                        let item = SendMessageW(hdr.hwndFrom, 0x100C, usize::MAX, 0x2); // LVM_GETNEXTITEM, LVNI_SELECTED
+                        if item >= 0 {
+                            push(Msg::Clicked(item as i32));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -491,97 +544,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
-}
-
-const MONITOR_MAP_CLASS: &str = "WindmillMonitorMap";
-const MAP_MONITOR_BASE: u32 = 5000;
-static MONITOR_MAP_OWNER: AtomicIsize = AtomicIsize::new(0);
-
-/// Fit actual virtual-screen coordinates, including negative origins, without overlapping buttons.
-fn monitor_layout(rects: &[RECT], width: i32, height: i32) -> Option<Vec<RECT>> {
-    if rects.is_empty() || width <= 0 || height <= 0 { return None; }
-    let left = rects.iter().map(|r| r.left as i64).min()?;
-    let top = rects.iter().map(|r| r.top as i64).min()?;
-    let right = rects.iter().map(|r| r.right as i64).max()?;
-    let bottom = rects.iter().map(|r| r.bottom as i64).max()?;
-    if right <= left || bottom <= top { return None; }
-    let scale = (width as f64 / (right - left) as f64).min(height as f64 / (bottom - top) as f64);
-    let out: Vec<RECT> = rects.iter().map(|r| RECT {
-        left: ((r.left as i64 - left) as f64 * scale).round() as i32,
-        top: ((r.top as i64 - top) as f64 * scale).round() as i32,
-        right: ((r.right as i64 - left) as f64 * scale).round() as i32 - 3,
-        bottom: ((r.bottom as i64 - top) as f64 * scale).round() as i32 - 3,
-    }).collect();
-    if out.iter().any(|r| r.width() < 80 || r.height() < 35) { return None; }
-    for (i, a) in out.iter().enumerate() {
-        if out[i + 1..].iter().any(|b| a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) { return None; }
-    }
-    Some(out)
-}
-
-unsafe extern "system" fn monitor_map_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_COMMAND => {
-            let id = (wp & 0xffff) as u32;
-            if id == IDCANCEL { DestroyWindow(hwnd); return 0; }
-            if (MAP_MONITOR_BASE..MAP_MONITOR_BASE + 16).contains(&id) {
-                let owner = MONITOR_MAP_OWNER.load(Ordering::Relaxed);
-                if owner != 0 { PostMessageW(owner, WM_COMMAND, (ID_TARGET + 1 + id - MAP_MONITOR_BASE) as usize, 0); }
-                DestroyWindow(hwnd);
-                return 0;
-            }
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
-        WM_CLOSE => { DestroyWindow(hwnd); 0 }
-        WM_KEYDOWN if wp == 0x1b => { DestroyWindow(hwnd); 0 }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
-
-unsafe fn open_monitor_map(owner: HWND, expected: &[Vec<u16>], scale: f32) {
-    let monitors = desktop::monitors();
-    if monitors.len() > 16 || monitors.iter().map(|m| &m.device).ne(expected.iter()) {
-        message_box(owner, tr("Die Monitore haben sich geändert. Bitte öffne die Einstellungen erneut.", "The monitors changed. Please reopen settings."), MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    let old = FindWindowW(wide(MONITOR_MAP_CLASS).as_ptr(), std::ptr::null());
-    if old != 0 { DestroyWindow(old); }
-    static REGISTER: std::sync::Once = std::sync::Once::new();
-    REGISTER.call_once(|| {
-        let class = wide(MONITOR_MAP_CLASS);
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, style: 0, lpfnWndProc: Some(monitor_map_proc),
-            cbClsExtra: 0, cbWndExtra: 0, hInstance: GetModuleHandleW(std::ptr::null()), hIcon: 0,
-            hCursor: LoadCursorW(0, 32512 as *const u16), hbrBackground: GetSysColorBrush(COLOR_WINDOW),
-            lpszMenuName: std::ptr::null(), lpszClassName: class.as_ptr(), hIconSm: 0,
-        };
-        RegisterClassExW(&wc);
-    });
-    let px = |n: i32| (n as f32 * scale).round() as i32;
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-    let mut bounds = RECT { left: 0, top: 0, right: px(560), bottom: px(360) };
-    AdjustWindowRectEx(&mut bounds, style, 0, 0);
-    let hwnd = CreateWindowExW(0, wide(MONITOR_MAP_CLASS).as_ptr(), wide(tr("Monitore wählen", "Choose monitor")).as_ptr(), style,
-        CW_USEDEFAULT, CW_USEDEFAULT, bounds.width(), bounds.height(), owner, 0, GetModuleHandleW(std::ptr::null()), std::ptr::null_mut());
-    if hwnd == 0 { return; }
-    MONITOR_MAP_OWNER.store(owner, Ordering::Relaxed);
-    let rects: Vec<RECT> = monitors.iter().map(|m| m.rect).collect();
-    let layout = monitor_layout(&rects, 520, 285);
-    let caption = if layout.is_some() { tr("Monitor für einen eigenen Hintergrund auswählen:", "Choose a monitor for its own wallpaper:") }
-        else { tr("Anordnung zu klein oder überlappend; Monitor aus der Liste wählen:", "Layout too small or overlapping; choose a monitor from the list:") };
-    let inst = GetModuleHandleW(std::ptr::null());
-    CreateWindowExW(0, wide("STATIC").as_ptr(), wide(caption).as_ptr(), WS_CHILD | WS_VISIBLE | SS_LEFT, px(20), px(12), px(520), px(32), hwnd, 0, inst, std::ptr::null_mut());
-    for (i, _) in monitors.iter().enumerate() {
-        let r = layout.as_ref().map(|v| v[i]).unwrap_or_else(|| {
-            let col = i / 8; let row = i % 8;
-            RECT { left: col as i32 * 260, top: row as i32 * 35, right: col as i32 * 260 + 250, bottom: row as i32 * 35 + 31 }
-        });
-        let label = format!("{} {}", tr("Monitor", "Monitor"), i + 1);
-        CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(&label).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-            px(20 + r.left), px(55 + r.top), px(r.width()), px(r.height()), hwnd, (MAP_MONITOR_BASE + i as u32) as HMENU, inst, std::ptr::null_mut());
-    }
-    crate::theme::title_bar(hwnd);
-    ShowWindow(hwnd, SW_SHOWNORMAL);
 }
 
 fn move_playlist(items: &mut [String], value: &str, delta: i32) -> bool {
@@ -666,6 +628,26 @@ struct Controls {
     cat_menu: HWND,
     cat_name: HWND,
     portrait: HWND,
+    cat_quality: HWND,
+    cat_house: HWND,
+    cat_primary: HWND,
+    cat_push: HWND,
+    cat_guests: HWND,
+    cat_guest_freq: HWND,
+    cat_dragon: HWND,
+    cat_dragon_freq: HWND,
+    cat_slide: HWND,
+    cat_slide_freq: HWND,
+    cat_slide_full: HWND,
+    cat_companions: [HWND; 4],
+    cat_hotkey: HWND,
+    cat_capture: HWND,
+    cat_ai_local: HWND,
+    cat_ai_bubbles: HWND,
+    cat_ai_vision: HWND,
+    cat_ai_cloud: HWND,
+    /// The buttons of "Right now" (same order as `cat_actions`).
+    cat_buttons: Vec<HWND>,
 }
 
 const CDRF_SKIPDEFAULT: isize = 0x4;
@@ -764,6 +746,10 @@ fn update_texts(state: &UpdateState) -> (String, String, bool) {
 struct Launcher {
     hwnd: HWND,
     hinst: HINSTANCE,
+    /// While a scrolling page is built: the window the controls go into and where its top left
+    /// lies in the window's (96-dpi) pixels. Else 0 and (0, 0).
+    parent: HWND,
+    origin: (i32, i32),
     scale: f32,
     font: isize,
     refresh: u32,
@@ -795,14 +781,16 @@ struct Launcher {
     thumbs: thumbs::Shared,
     monitors: usize,
     monitor_devices: Vec<Vec<u16>>,
+    /// The monitors as the chooser shows them: where each lies, and whether it is the main one.
+    monitor_rects: Vec<(RECT, bool)>,
+    /// The monitors are made up (the screenshot test): they are not compared with the real ones.
+    fake_monitors: bool,
     /// Monitors: 0 the same everywhere, 1 each its own, 2 spanned.
     mode: u32,
     /// The monitor a click picks for while each has its own.
     target: usize,
-    /// "One wallpaper" / "Playlist" and the monitor buttons (all, each monitor, spanned).
+    /// "One wallpaper" / "Playlist".
     mode_buttons: [HWND; 2],
-    target_buttons: Vec<HWND>,
-    monitor_map: HWND,
     /// Interval and shuffle, shown instead of the monitor buttons for a playlist.
     playlist_row: Vec<HWND>,
     /// What a click on a picture does.
@@ -877,8 +865,7 @@ pub fn run() {
         l.update_check_on_open();
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-            let map = FindWindowW(wide(MONITOR_MAP_CLASS).as_ptr(), std::ptr::null());
-            if (map == 0 || IsDialogMessageW(map, &mut msg) == 0) && IsDialogMessageW(l.hwnd, &mut msg) == 0 {
+            if IsDialogMessageW(l.hwnd, &mut msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1036,14 +1023,23 @@ impl Launcher {
             // No look into Steam's registry key or the Start menu: only what is built in.
             Some(o) => {
                 let builtins = library::BUILTINS.iter().filter_map(|b| library::find(&[], b.0)).collect();
-                let one = desktop::primary_monitor();
-                (builtins, (0..o.monitors).map(|i| desktop::Monitor { rect: RECT { left: i as i32 * one.width(), right: (i as i32 + 1) * one.width(), top: 0, bottom: one.height() }, device: Vec::new(), primary: i == 0 }).collect::<Vec<_>>())
+                // Made-up arrangements: side by side; with three, a portrait one on the left of the
+                // main one and a lower one on its right.
+                let r = |l: i32, t: i32, rr: i32, b: i32| RECT { left: l, top: t, right: rr, bottom: b };
+                let rects = match o.monitors {
+                    0 | 1 => vec![r(0, 0, 1920, 1080)],
+                    2 => vec![r(0, 0, 1920, 1080), r(1920, 0, 3840, 1080)],
+                    _ => vec![r(0, 0, 2560, 1440), r(-1080, -300, 0, 1620), r(2560, 240, 4480, 1320)],
+                };
+                (builtins, rects.into_iter().enumerate().map(|(i, rect)| desktop::Monitor { rect, device: Vec::new(), primary: i == 0 }).collect::<Vec<_>>())
             }
             None => (library::scan(&settings), desktop::monitors()),
         };
         let mut l = Launcher {
             hwnd,
             hinst,
+            parent: 0,
+            origin: (0, 0),
             scale,
             font: font(9, FW_NORMAL),
             refresh: desktop::display_info().1,
@@ -1068,11 +1064,11 @@ impl Launcher {
             thumbs: Arc::new(Mutex::new(Vec::new())),
             monitors: detected_monitors.len().max(1),
             monitor_devices: detected_monitors.iter().map(|m| m.device.clone()).collect(),
+            monitor_rects: detected_monitors.iter().map(|m| (m.rect, m.primary)).collect(),
+            fake_monitors: offscreen.is_some(),
             mode: 0,
             target: 0,
             mode_buttons: [0; 2],
-            target_buttons: Vec::new(),
-            monitor_map: 0,
             playlist_row: Vec::new(),
             list_hint: 0,
             picks: Vec::new(),
@@ -1133,7 +1129,8 @@ impl Launcher {
     #[allow(clippy::too_many_arguments)]
     unsafe fn control_ex(&self, ex: u32, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: u32) -> HWND {
         let style = if class == "COMBOBOX" { style | widgets::OWNER_DRAW_COMBO } else { style };
-        let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, self.px(x), self.px(y), self.px(w), self.px(h), self.hwnd, id as HMENU, self.hinst, std::ptr::null_mut());
+        let parent = if self.parent != 0 { self.parent } else { self.hwnd };
+        let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, self.px(x - self.origin.0), self.px(y - self.origin.1), self.px(w), self.px(h), parent, id as HMENU, self.hinst, std::ptr::null_mut());
         SendMessageW(c, WM_SETFONT, self.font as WPARAM, 1);
         c
     }
@@ -1270,22 +1267,9 @@ impl Launcher {
         self.filter = self.combo(p, X + 576, TOP + 1, CW - 576, &kinds, ID_FILTER, win);
         SendMessageW(self.filter, CB_SETCURSEL, 0, 0);
 
-        // Second row: the monitors (one wallpaper) or interval and order (playlist).
+        // Second row, for a playlist only: interval and order. (With one wallpaper the monitor is
+        // asked after a click on a picture, see `launcher_monitors`.)
         let row = TOP + 38;
-        if self.monitors > 1 {
-            let mut labels = vec![tr("Alle Monitore", "All monitors").to_string()];
-            labels.extend((1..=self.monitors).map(|i| format!("{} {i}", tr("Nur Monitor", "Only monitor"))));
-            labels.push(tr("Über alle gespannt", "Spanned over all").into());
-            let n = labels.len() as i32;
-            let w = ((CW - 108) - 4 * (n - 1)) / n;
-            for (k, label) in labels.iter().enumerate() {
-                let b = self.control("BUTTON", label, toggle | if k == 0 { WS_GROUP } else { 0 }, X + k as i32 * (w + 4), row, w, 28, ID_TARGET + k as u32);
-                widgets::dress(b, Widget::Segment, win);
-                self.target_buttons.push(b);
-                self.pages[p].push(b);
-            }
-            self.monitor_map = self.button(p, tr("Anordnung …", "Layout …"), X + CW - 100, row, 100, 28, ID_MONITOR_MAP, Widget::Button, win);
-        }
         let lab = self.text_on(p, tr("Wechsel", "Change"), X, row + 5, 60, 20, win, Role::Text);
         let mins: Vec<String> = PLAYLIST_MINUTES.iter().map(|&m| minutes_short(m)).collect();
         self.c.playlist_minutes = self.combo(p, X + 64, row, 170, &mins, ID_OTHER, win);
@@ -1436,40 +1420,129 @@ impl Launcher {
         );
     }
 
-    /// The cat on the desktop: whether she is there and how she looks. What is saved here goes to
-    /// her own file (`katze.ini`), which the running cat reads again by itself.
+    /// A card of the scrolling cat page, with its heading (the area paints it, see `launcher_scroll`).
+    unsafe fn scroll_card(&mut self, y: i32, x: i32, w: i32, h: i32, title: &str) {
+        launcher_scroll::add_card(RECT { left: self.px(x - X), top: self.px(y - TOP), right: self.px(x - X + w), bottom: self.px(y - TOP + h) });
+        if !title.is_empty() {
+            let t = self.text_on(PAGE_CAT, title, x + 16, y + 12, w - 32, 22, Surface::Card, Role::Text);
+            SendMessageW(t, WM_SETFONT, self.head_font as WPARAM, 1);
+        }
+    }
+
+    /// A switch with a drop-down list on its right (how often, while it is on).
+    unsafe fn switch_with_levels(&mut self, y: i32, text: &str, id: u32, levels: &[(&str, &str)], level_id: u32) -> (HWND, HWND) {
+        let x = X + 16;
+        let sw = self.switch(PAGE_CAT, x, y, 392, 28, text, id, Surface::Card);
+        let items: Vec<String> = levels.iter().map(|(de, en)| tr(de, en).to_string()).collect();
+        let c = self.combo(PAGE_CAT, x + 412, y, CW - 32 - 412, &items, level_id, Surface::Card);
+        (sw, c)
+    }
+
+    /// The cat on the desktop: everything her menu sets, in cards, and what she can be asked to
+    /// do right now. What is saved here goes to her own file (`katze.ini`), which the running cat
+    /// reads again by itself; the buttons ask her directly. The page is longer than the window,
+    /// so it scrolls (`launcher_scroll`).
     unsafe fn build_cat(&mut self) {
         let (p, card) = (PAGE_CAT, Surface::Card);
         let (x, w) = (X + 16, CW - 32);
-        self.card(p, X, TOP, CW, 100, tr("Anwesenheit", "Presence"));
-        self.c.cat = self.switch(p, x, TOP + 38, w, 28, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT, card);
-        self.text_on(p, tr("Sie geht über den Bildschirm, sitzt auf Fenstern und spielt. Aus und An gelten sofort.", "She walks over the screen, sits on windows and plays. Off and on apply at once."), x, TOP + 70, w, 22, card, Role::Dim);
+        let area = launcher_scroll::create(self.hwnd, self.px(X), self.px(TOP), self.px(CW + 16), self.px(FOOTER - 6 - TOP), self.scale);
+        self.pages[p].push(area);
+        self.parent = area;
+        self.origin = (X, TOP);
+        let on_off = tr("Aus und An gelten sofort.", "Off and on apply at once.");
 
-        let y = TOP + 112;
-        self.card(p, X, y, 468, 192, tr("Aussehen und Wesen", "Looks and character"));
+        // Presence.
+        let mut y = TOP;
+        self.scroll_card(y, X, CW, 172, tr("Anwesenheit", "Presence"));
+        self.c.cat = self.switch(p, x, y + 38, w, 28, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT, card);
+        self.c.cat_house = self.switch(p, x, y + 72, w, 28, tr("Im Katzenhaus wohnen", "Live in the cat house"), ID_CAT_HOUSE, card);
+        self.c.cat_primary = self.switch(p, x, y + 106, w, 28, tr("Nur auf dem Hauptmonitor", "Main monitor only"), ID_CAT_PRIMARY, card);
+        self.text_on(p, &format!("{} {on_off}", tr("Sie geht über den Bildschirm, sitzt auf Fenstern und spielt.", "She walks over the screen, sits on windows and plays.")), x, y + 142, w, 22, card, Role::Dim);
+        y += 184;
+
+        // What she can be asked to do now.
+        self.scroll_card(y, X, CW, 200, tr("Jetzt gerade", "Right now"));
+        let (bw, gap) = ((w - 3 * 12) / 4, 12);
+        self.c.cat_buttons.clear();
+        for (k, (de, en, _)) in cat_actions().iter().enumerate() {
+            let (col, row) = ((k % 4) as i32, (k / 4) as i32);
+            let b = self.button(p, tr(de, en), x + col * (bw + gap), y + 40 + row * 38, bw, 30, ID_CAT_DO + k as u32, Widget::Button, card);
+            self.c.cat_buttons.push(b);
+        }
+        self.text_on(p, tr("Das geht, solange sie auf dem Desktop ist. Spielzeug liegt dann auf dem Bildschirm.", "These work while she is on the desktop. Toys then appear on the screen."), x, y + 160, w, 34, card, Role::Dim);
+        y += 212;
+
+        // Looks.
+        self.scroll_card(y, X, 468, 164, tr("Aussehen", "Looks"));
         let coats: Vec<String> = windmill_cat::coat::COATS.iter().map(|c| tr(c.name_de, c.name_en).to_string()).collect();
         self.c.cat_coat = self.field(p, x, y + 44, 436, 150, tr("Fell", "Coat"), &coats, ID_CAT_COAT);
         let sizes: Vec<String> = CAT_SIZES.iter().map(|(de, en)| tr(de, en).to_string()).collect();
         self.c.cat_size = self.field(p, x, y + 44 + ROW_H, 436, 150, tr("Größe", "Size"), &sizes, ID_CAT_SIZE);
-        let sens: Vec<String> = CAT_SENSITIVITY.iter().map(|(_, de, en)| tr(de, en).to_string()).collect();
-        self.c.cat_sens = self.field(p, x, y + 44 + 2 * ROW_H, 436, 150, tr("Empfindlichkeit", "Sensitivity"), &sens, ID_CAT_SENS);
-        let characters: Vec<String> = Character::ALL.iter().map(|c| tr(character_label(*c).0, character_label(*c).1).to_string()).collect();
-        self.c.cat_character = self.field(p, x, y + 44 + 3 * ROW_H, 436, 150, tr("Charakter", "Personality"), &characters, ID_CAT_CHARACTER);
-
-        self.card(p, X + 480, y, CW - 480, 192, "");
+        let quality: Vec<String> = CAT_QUALITY.iter().map(|(de, en)| tr(de, en).to_string()).collect();
+        self.c.cat_quality = self.field(p, x, y + 44 + 2 * ROW_H, 436, 150, tr("Bildrate", "Frame rate"), &quality, ID_CAT_QUALITY);
+        self.scroll_card(y, X + 480, CW - 480, 164, "");
         self.c.portrait = self.control("STATIC", "", SS_LEFT, X + 496, y + 12, CW - 480 - 32, 100, 0);
         widgets::dress(self.c.portrait, Widget::Portrait, card);
         self.pages[p].push(self.c.portrait);
-        self.c.cat_name = self.text_on(p, "", X + 496, y + 118, CW - 480 - 32, 24, card, Role::Text);
+        self.c.cat_name = self.text_on(p, "", X + 496, y + 124, CW - 480 - 32, 24, card, Role::Text);
+        y += 176;
 
-        let y = y + 204;
-        self.card(p, X, y, CW, 112, tr("Töne", "Sounds"));
+        // Character and behaviour.
+        self.scroll_card(y, X, CW, 190, tr("Charakter und Verhalten", "Personality and behaviour"));
+        let characters: Vec<String> = Character::ALL.iter().map(|c| tr(character_label(*c).0, character_label(*c).1).to_string()).collect();
+        self.c.cat_character = self.field(p, x, y + 44, 440, 150, tr("Charakter", "Personality"), &characters, ID_CAT_CHARACTER);
+        let sens: Vec<String> = CAT_SENSITIVITY.iter().map(|(_, de, en)| tr(de, en).to_string()).collect();
+        self.c.cat_sens = self.field(p, x, y + 44 + ROW_H, 440, 150, tr("Empfindlichkeit", "Sensitivity"), &sens, ID_CAT_SENS);
+        self.c.cat_push = self.switch(p, x, y + 124, w, 28, tr("Katze darf den Mauszeiger schubsen", "The cat may push the mouse pointer"), ID_CAT_PUSH, card);
+        self.text_on(p, tr("Selten und nur ein Stück, nie beim Klicken, Tippen oder Spielen.", "Rarely and only a little, never while you click, type or play."), x, y + 156, w, 22, card, Role::Dim);
+        y += 202;
+
+        // Visitors.
+        self.scroll_card(y, X, CW, 192, tr("Besuch", "Visitors"));
+        (self.c.cat_guests, self.c.cat_guest_freq) = self.switch_with_levels(y + 40, tr("Besuch von anderen Katzen und Tieren", "Visits from other cats and animals"), ID_CAT_GUESTS, &CAT_GUEST_FREQ, ID_CAT_GUEST_FREQ);
+        (self.c.cat_dragon, self.c.cat_dragon_freq) = self.switch_with_levels(y + 76, tr("Seltener Drachenbesuch", "Rare dragon visits"), ID_CAT_DRAGON, &CAT_DRAGON_FREQ, ID_CAT_DRAGON_FREQ);
+        (self.c.cat_slide, self.c.cat_slide_freq) = self.switch_with_levels(y + 112, tr("Katzen-Rutsche über den Bildschirm", "Cat slide down the screen"), ID_CAT_SLIDE, &CAT_SLIDE_FREQ, ID_CAT_SLIDE_FREQ);
+        self.c.cat_slide_full = self.switch(p, x, y + 148, w, 28, tr("Rutsche auch über Vollbild-Apps und Spiele (nie bei exklusivem Vollbild)", "Slide also over fullscreen apps and games (never over exclusive fullscreen)"), ID_CAT_SLIDE_FULL, card);
+        y += 204;
+
+        // More cats.
+        self.scroll_card(y, X, CW, 148, tr("Weitere Katzen", "Other cats"));
+        let names = [("Zweite Katze", "Second cat"), ("Dritte Katze", "Third cat"), ("Vierte Katze", "Fourth cat"), ("Fünfte Katze", "Fifth cat")];
+        for (k, (de, en)) in names.iter().enumerate() {
+            let (col, row) = ((k % 2) as i32, (k / 2) as i32);
+            self.c.cat_companions[k] = self.switch(p, x + col * 360, y + 40 + row * 34, 320, 28, tr(de, en), ID_CAT_COMPANION + k as u32, card);
+        }
+        self.text_on(p, tr("Weitere Katzen teilen sich den Desktop. Rufen, Leckerli und Entfernen stehen im Menü der Katze (Rechtsklick).", "More cats share the desktop. Calling, treats and removing are in the cat's menu (right-click)."), x, y + 110, w, 32, card, Role::Dim);
+        y += 160;
+
+        // Sounds.
+        self.scroll_card(y, X, CW, 112, tr("Töne", "Sounds"));
         self.c.cat_play = self.switch(p, x, y + 38, w, 28, tr("Beim Spielen", "While playing"), ID_CAT_SOUND_PLAY, card);
         self.c.cat_always = self.switch(p, x, y + 72, w, 28, tr("Auch sonst (Schnurren, Miauen)", "At other times too (purring, meowing)"), ID_CAT_SOUND_ALWAYS, card);
+        y += 124;
 
-        let y = y + 124;
+        // Keys and screenshots.
+        self.scroll_card(y, X, CW, 112, tr("Tastenkürzel und Aufnahmen", "Shortcut and screenshots"));
+        self.c.cat_hotkey = self.switch(p, x, y + 38, w, 28, tr("Tastenkürzel Strg+Alt+K schickt sie ins Körbchen und weckt sie", "Shortcut Ctrl+Alt+K sends her to her basket and wakes her"), ID_CAT_HOTKEY, card);
+        self.c.cat_capture = self.switch(p, x, y + 72, w, 28, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), ID_CAT_CAPTURE, card);
+        y += 124;
+
+        // AI.
+        self.scroll_card(y, X, CW, 222, tr("KI (optional)", "AI (optional)"));
+        self.c.cat_ai_local = self.switch(p, x, y + 38, w, 28, tr("Stimmung über ein lokales Modell (Ollama)", "Mood from a local model (Ollama)"), ID_CAT_AI_LOCAL, card);
+        self.c.cat_ai_bubbles = self.switch(p, x + 28, y + 72, w - 28, 28, tr("Gedankenblasen in Pausen", "Thought bubbles in pauses"), ID_CAT_AI_BUBBLES, card);
+        self.c.cat_ai_vision = self.switch(p, x, y + 106, w, 28, tr("Bildschirm neben ihr ansehen (lokal)", "Look at the screen next to her (local)"), ID_CAT_AI_VISION, card);
+        self.c.cat_ai_cloud = self.switch(p, x, y + 140, w, 28, tr("Gespräche über Claude (Cloud)", "Talking through Claude (cloud)"), ID_CAT_AI_CLOUD, card);
+        self.text_on(p, tr("Alles hier ist aus, bis du es einschaltest; jede Stufe fragt vorher. Für Gespräche braucht es einen eigenen API-Schlüssel: „Mit ihr reden …“ oben fragt danach.", "Everything here is off until you switch it on; each stage asks first. Talking needs your own API key: \"Talk to her …\" above asks for it."), x, y + 176, w, 50, card, Role::Dim);
+        y += 234;
+
+        // Her menu.
         self.c.cat_menu = self.button(p, tr("Katzenmenü öffnen …", "Open the cat's menu …"), X, y, 210, 30, ID_CAT_MENU, Widget::Button, Surface::Window);
-        self.text_on(p, tr("Spielzeug, Leckerli, Begleiter und die KI-Stufen stehen in ihrem Menü (Rechtsklick auf die Katze).", "Toys, treats, companions and the AI stages are in her menu (right-click the cat)."), X + 222, y - 3, CW - 222, 40, Surface::Window, Role::Dim);
+        self.text_on(p, tr("Ihr Menü (Rechtsklick auf die Katze) bleibt, wie es ist.", "Her menu (right-click the cat) stays as it is."), X + 222, y + 5, CW - 222, 22, Surface::Window, Role::Dim);
+        y += 42;
+        launcher_scroll::set_content(self.px(y - TOP));
+        self.parent = 0;
+        self.origin = (0, 0);
     }
 
     /// Power, controls, language and updates.
@@ -1577,20 +1650,14 @@ impl Launcher {
         let show = |h: HWND, on: bool| {
             ShowWindow(h, if here && on { SW_SHOW } else { 0 });
         };
-        let (playlist, multi) = (self.playlist_mode, self.monitors > 1);
-        for &b in &self.target_buttons {
-            show(b, !playlist);
-        }
-        if self.monitor_map != 0 {
-            show(self.monitor_map, !playlist);
-        }
+        let playlist = self.playlist_mode;
         for &h in &self.playlist_row {
             show(h, playlist);
         }
         for &b in &self.move_buttons {
             show(b, playlist);
         }
-        let top = if playlist || multi { TOP + 76 } else { TOP + 38 };
+        let top = if playlist { TOP + 76 } else { TOP + 38 };
         let rect = RECT { left: self.px(X), top: self.px(top), right: self.px(X + CW), bottom: self.px(BOTTOM_ROW - 8) };
         widgets::CHROME.with(|c| {
             if let Some(card) = c.borrow_mut().cards.get_mut(self.list_card) {
@@ -1602,19 +1669,11 @@ impl Launcher {
 
     // ---- what runs: one wallpaper or a playlist, and the monitors --------------------------
 
-    /// Show the state of the mode and monitor buttons, the row under them and the hint.
+    /// Show the state of the mode buttons, the row under them and the hint.
     unsafe fn update_mode(&mut self) {
         PLAYLIST_MODE.set(self.playlist_mode);
         SendMessageW(self.mode_buttons[0], BM_SETCHECK, (!self.playlist_mode) as usize, 0);
         SendMessageW(self.mode_buttons[1], BM_SETCHECK, self.playlist_mode as usize, 0);
-        let active = match self.mode {
-            1 => 1 + self.target.min(self.monitors - 1),
-            2 => self.monitors + 1,
-            _ => 0,
-        };
-        for (k, &b) in self.target_buttons.iter().enumerate() {
-            SendMessageW(b, BM_SETCHECK, (k == active) as usize, 0);
-        }
         let boxes = if self.playlist_mode { LVS_EX_CHECKBOXES } else { 0 };
         SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_CHECKBOXES as usize, boxes as isize);
         self.layout_wallpaper();
@@ -1634,10 +1693,10 @@ impl Launcher {
         } else if self.monitors < 2 {
             tr("Klicke auf ein Bild, um es als Hintergrund zu nehmen.", "Click a picture to make it the wallpaper.").to_string()
         } else {
+            let now = self.monitor_summary();
             match self.mode {
-                1 => format!("{} {}.", tr("Klicke auf das Bild für Monitor", "Click the picture for monitor"), self.target + 1),
-                2 => tr("Klicke auf ein Bild – es wird über alle Monitore gespannt.", "Click a picture – it is spanned over all monitors.").to_string(),
-                _ => tr("Klicke auf ein Bild – es läuft auf allen Monitoren.", "Click a picture – it runs on all monitors.").to_string(),
+                1 => now,
+                _ => format!("{} {} {now}", tr("Klicke auf ein Bild und wähle dann den Monitor.", "Click a picture, then choose the monitor."), tr("Jetzt:", "Now:")),
             }
         };
         let text = if self.playlist_mode {
@@ -1648,31 +1707,88 @@ impl Launcher {
         SetWindowTextW(self.list_hint, wide(&text).as_ptr());
     }
 
-    /// A monitor button: 0 all, 1..=n one monitor, n + 1 spanned.
-    unsafe fn choose_target(&mut self, k: usize) {
-        let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
-        if k == 0 {
-            // Back to one for all: the one shown on the monitor picked last.
-            if self.mode == 1 {
-                let shown = self.picks.get(self.target).cloned().unwrap_or(first);
-                self.picks = vec![shown];
-            }
-            self.mode = 0;
-        } else if k <= self.monitors {
-            if self.mode != 1 {
-                self.picks = vec![first; self.monitors];
-            }
-            self.picks.resize(self.monitors, self.picks[0].clone());
-            self.mode = 1;
-            self.target = k - 1;
-        } else {
-            if self.mode == 1 {
-                self.picks.truncate(1);
-            }
-            self.mode = 2;
+    /// The title of the wallpaper with this value, shortened for a line of text.
+    fn title_of(&self, value: &str, max: usize) -> String {
+        let t = self.entries.iter().find(|e| e.value.eq_ignore_ascii_case(value)).map_or(value, |e| e.title.as_str());
+        if t.chars().count() > max { format!("{}…", t.chars().take(max.saturating_sub(1)).collect::<String>()) } else { t.to_string() }
+    }
+
+    /// What runs where, in one line: "All monitors: X", "Spanned: X" or "Monitor 1: X · Monitor 2: Y".
+    fn monitor_summary(&self) -> String {
+        let first = self.picks.first().map_or("", String::as_str);
+        match self.mode {
+            1 => (0..self.monitors).map(|i| format!("{} {}: {}", tr("Monitor", "Monitor"), i + 1, self.title_of(self.picks.get(i).map_or(first, String::as_str), 22))).collect::<Vec<_>>().join("  ·  "),
+            2 => format!("{}: {}", tr("Gespannt", "Spanned"), self.title_of(first, 30)),
+            _ => format!("{}: {}", tr("Alle Monitore", "All monitors"), self.title_of(first, 30)),
         }
-        self.update_mode();
+    }
+
+    /// Set the wallpaper `value` where the person chose: everywhere, spanned or on one monitor.
+    /// The others keep what they had (a switch to one monitor starts from "everywhere the same").
+    unsafe fn apply_choice(&mut self, value: String, choice: launcher_monitors::Choice) {
+        use launcher_monitors::Choice;
+        let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
+        match choice {
+            Choice::All => {
+                self.mode = 0;
+                self.picks = vec![value];
+            }
+            Choice::Spanned => {
+                self.mode = 2;
+                self.picks = vec![value];
+            }
+            Choice::Monitor(k) => {
+                let k = k.min(self.monitors - 1);
+                if self.mode != 1 {
+                    self.picks = vec![first.clone(); self.monitors];
+                }
+                self.picks.resize(self.monitors, first);
+                self.picks[k] = value;
+                self.mode = 1;
+                self.target = k;
+            }
+        }
+        self.update_hint();
+        self.select_current();
+        self.update_favorite();
+        self.show_windmill_rows();
         self.changed();
+    }
+
+    /// Open the monitor chooser for the picture `index` (not yet run): its window and the picture's value.
+    unsafe fn monitor_dialog(&self, index: usize) -> Option<(HWND, String)> {
+        let (value, title) = self.entries.get(index).map(|e| (e.value.clone(), e.title.clone()))?;
+        let rects = if self.fake_monitors {
+            self.monitor_rects.clone()
+        } else {
+            let now = desktop::monitors();
+            if now.len() != self.monitor_devices.len() || now.iter().map(|m| &m.device).ne(self.monitor_devices.iter()) {
+                message_box(self.hwnd, tr("Die Monitore haben sich geändert. Bitte öffne die Einstellungen erneut.", "The monitors changed. Please reopen settings."), MB_OK | MB_ICONINFORMATION);
+                return None;
+            }
+            now.iter().map(|m| (m.rect, m.primary)).collect()
+        };
+        let first = self.picks.first().cloned().unwrap_or_default();
+        let shown: Vec<launcher_monitors::Shown> = rects
+            .iter()
+            .enumerate()
+            .map(|(i, (rect, primary))| {
+                let current = if self.mode == 1 { self.picks.get(i).unwrap_or(&first) } else { &first };
+                launcher_monitors::Shown { rect: *rect, primary: *primary, current: self.title_of(current, 24) }
+            })
+            .collect();
+        let dlg = launcher_monitors::open(self.hwnd, self.scale, self.font, self.head_font, &title, shown);
+        (dlg != 0).then_some((dlg, value))
+    }
+
+    /// Ask on which monitor the picture `index` should run, and set it there.
+    unsafe fn choose_monitor_for(&mut self, index: usize) {
+        let Some((dlg, value)) = self.monitor_dialog(index) else { return };
+        match launcher_monitors::run(dlg, self.hwnd) {
+            Some(choice) => self.apply_choice(value, choice),
+            // The click had moved the frame to the picture: back to what runs.
+            None => self.select_current(),
+        }
     }
 
     // ---- the list ------------------------------------------------------------------------
@@ -2347,15 +2463,11 @@ impl Launcher {
             }
             return;
         }
-        let m = if self.mode == 1 { self.target } else { 0 };
-        if self.picks.len() <= m {
-            self.picks.resize(m + 1, v.clone());
+        if self.monitors > 1 {
+            self.choose_monitor_for(index);
+        } else {
+            self.apply_choice(v, launcher_monitors::Choice::All);
         }
-        self.picks[m] = v;
-        self.select_current();
-        self.update_favorite();
-        self.show_windmill_rows();
-        self.changed();
     }
 
     unsafe fn fill_schedule_entries(&mut self) {
@@ -2597,11 +2709,52 @@ impl Launcher {
         let nearest = SIZE_CHOICES.iter().enumerate().min_by(|a, b| (a.1 - c.size).abs().total_cmp(&(b.1 - c.size).abs())).map_or(1, |(i, _)| i);
         select(self.c.cat_size, nearest);
         select(self.c.cat_sens, CAT_SENSITIVITY.iter().position(|s| s.0 == c.sensitivity).unwrap_or(2));
-        SendMessageW(self.c.cat_play, BM_SETCHECK, c.play_sounds as usize, 0);
-        SendMessageW(self.c.cat_always, BM_SETCHECK, c.sounds as usize, 0);
+        select(self.c.cat_quality, c.quality.min(2) as usize);
+        select(self.c.cat_guest_freq, c.visit_frequency.min(2) as usize);
+        select(self.c.cat_dragon_freq, c.dragon_frequency.min(2) as usize);
+        select(self.c.cat_slide_freq, c.slide_frequency.min(2) as usize);
+        let check = |h: HWND, on: bool| {
+            SendMessageW(h, BM_SETCHECK, on as usize, 0);
+        };
+        check(self.c.cat_play, c.play_sounds);
+        check(self.c.cat_always, c.sounds);
+        check(self.c.cat_house, c.live_in_cat_house);
+        check(self.c.cat_primary, c.primary_only);
+        check(self.c.cat_push, c.push_pointer);
+        check(self.c.cat_guests, c.visitors);
+        check(self.c.cat_dragon, c.dragon);
+        check(self.c.cat_slide, c.slide);
+        check(self.c.cat_slide_full, c.slide_fullscreen);
+        for (k, &h) in self.c.cat_companions.iter().enumerate() {
+            check(h, c.companions.contains(&(*COMPANION_SLOTS.start() + k as u8)));
+        }
+        check(self.c.cat_hotkey, c.hotkey);
+        check(self.c.cat_capture, c.hide_from_capture);
+        check(self.c.cat_ai_local, c.ai_local);
+        check(self.c.cat_ai_bubbles, c.ai_bubbles);
+        check(self.c.cat_ai_vision, c.ai_vision);
+        check(self.c.cat_ai_cloud, c.ai_cloud);
+        self.cat_enabled(&c);
         SetWindowTextW(self.c.cat_name, wide(&c.name).as_ptr());
         widgets::set_portrait(coat);
         InvalidateRect(self.c.portrait, std::ptr::null(), 0);
+    }
+
+    /// What depends on another switch is grayed while that is off; the buttons that ask her to do
+    /// something work while she is there.
+    unsafe fn cat_enabled(&self, c: &CatConfig) {
+        let on = |h: HWND, yes: bool| {
+            EnableWindow(h, yes as BOOL);
+        };
+        on(self.c.cat_guest_freq, c.visitors);
+        on(self.c.cat_dragon_freq, c.dragon);
+        on(self.c.cat_slide_freq, c.slide);
+        on(self.c.cat_slide_full, c.slide);
+        on(self.c.cat_ai_bubbles, c.ai_local);
+        let there = crate::katze::running() != 0;
+        for (&b, (_, _, id)) in self.c.cat_buttons.iter().zip(cat_actions()) {
+            on(b, there && (id != crate::katze::ID_TALK || c.ai_cloud));
+        }
     }
 
     /// Something on the cat's page was changed: write it to her file. The running cat reads it
@@ -2610,19 +2763,73 @@ impl Launcher {
         let path = cat_path();
         let mut c = CatConfig::load(&path);
         let sel = |h: HWND| SendMessageW(h, CB_GETCURSEL, 0, 0).max(0) as usize;
+        let on = |h: HWND| SendMessageW(h, BM_GETCHECK, 0, 0) as usize == BST_CHECKED;
+        // Switching on a stage of the AI asks first, with the words her menu uses.
+        let consent = |h: HWND, text: String| -> bool {
+            if !on(h) {
+                return true;
+            }
+            let yes = message_box(self.hwnd, &text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+            if !yes {
+                SendMessageW(h, BM_SETCHECK, 0, 0);
+            }
+            yes
+        };
         match id {
             ID_CAT_COAT => c.coat = sel(self.c.cat_coat),
             ID_CAT_CHARACTER => c.character = Character::ALL[sel(self.c.cat_character).min(Character::ALL.len() - 1)].name().to_string(),
             ID_CAT_SIZE => c.size = SIZE_CHOICES[sel(self.c.cat_size).min(SIZE_CHOICES.len() - 1)],
             ID_CAT_SENS => c.sensitivity = CAT_SENSITIVITY[sel(self.c.cat_sens).min(CAT_SENSITIVITY.len() - 1)].0.to_string(),
-            ID_CAT_SOUND_PLAY => c.play_sounds = self.checked(self.c.cat_play),
-            ID_CAT_SOUND_ALWAYS => c.sounds = self.checked(self.c.cat_always),
+            ID_CAT_QUALITY => c.quality = sel(self.c.cat_quality).min(2) as u8,
+            ID_CAT_SOUND_PLAY => c.play_sounds = on(self.c.cat_play),
+            ID_CAT_SOUND_ALWAYS => c.sounds = on(self.c.cat_always),
+            ID_CAT_HOUSE => c.live_in_cat_house = on(self.c.cat_house),
+            ID_CAT_PRIMARY => c.primary_only = on(self.c.cat_primary),
+            ID_CAT_PUSH => c.push_pointer = on(self.c.cat_push),
+            ID_CAT_GUESTS => c.visitors = on(self.c.cat_guests),
+            ID_CAT_GUEST_FREQ => c.visit_frequency = sel(self.c.cat_guest_freq).min(2) as u8,
+            ID_CAT_DRAGON => c.dragon = on(self.c.cat_dragon),
+            ID_CAT_DRAGON_FREQ => c.dragon_frequency = sel(self.c.cat_dragon_freq).min(2) as u8,
+            ID_CAT_SLIDE => c.slide = on(self.c.cat_slide),
+            ID_CAT_SLIDE_FREQ => c.slide_frequency = sel(self.c.cat_slide_freq).min(2) as u8,
+            ID_CAT_SLIDE_FULL => c.slide_fullscreen = on(self.c.cat_slide_full),
+            ID_CAT_HOTKEY => c.hotkey = on(self.c.cat_hotkey),
+            ID_CAT_CAPTURE => c.hide_from_capture = on(self.c.cat_capture),
+            ID_CAT_AI_BUBBLES => c.ai_bubbles = on(self.c.cat_ai_bubbles),
+            ID_CAT_AI_LOCAL => {
+                if !consent(self.c.cat_ai_local, crate::katze::consent_local()) {
+                    return;
+                }
+                c.ai_local = on(self.c.cat_ai_local);
+            }
+            ID_CAT_AI_VISION => {
+                if !consent(self.c.cat_ai_vision, crate::katze::consent_vision()) {
+                    return;
+                }
+                c.ai_vision = on(self.c.cat_ai_vision);
+            }
+            ID_CAT_AI_CLOUD => {
+                if !consent(self.c.cat_ai_cloud, crate::katze::consent_cloud()) {
+                    return;
+                }
+                c.ai_cloud = on(self.c.cat_ai_cloud);
+            }
+            x if (ID_CAT_COMPANION..ID_CAT_COMPANION + 4).contains(&x) => {
+                let k = (x - ID_CAT_COMPANION) as usize;
+                let slot = *COMPANION_SLOTS.start() + k as u8;
+                c.companions.retain(|&n| n != slot);
+                if on(self.c.cat_companions[k]) {
+                    c.companions.push(slot);
+                }
+                c.companions.sort_unstable();
+            }
             _ => return,
         }
         if let Err(e) = c.save(&path) {
             message_box(self.hwnd, &format!("{}\n{e}", tr("Die Einstellungen der Katze konnten nicht gespeichert werden:", "The cat's settings could not be saved:")), MB_OK | MB_ICONERROR);
         }
         self.cat_stamp = settings::stamp(&path);
+        self.cat_enabled(&c);
         if id == ID_CAT_COAT {
             widgets::set_portrait(c.coat % COATS.len());
             InvalidateRect(self.c.portrait, std::ptr::null(), 0);
@@ -2814,13 +3021,19 @@ impl Launcher {
             SendMessageW(self.c.cat_setup, BM_SETCHECK, cat as usize, 0);
         }
         ShowWindow(self.c.cat_setup, if install::is_installed() { 0 } else { SW_SHOW });
+        if self.page == PAGE_CAT {
+            self.cat_enabled(&CatConfig::load(&cat_path()));
+        }
     }
 
     unsafe fn handle(&mut self, m: Msg) {
         match m {
             Msg::Command(id) if (ID_NAV..ID_NAV + PAGES as u32).contains(&id) => self.select_page((id - ID_NAV) as usize),
-            Msg::ComboChanged(id) if matches!(id, ID_CAT_COAT | ID_CAT_SIZE | ID_CAT_SENS | ID_CAT_CHARACTER) => self.cat_changed(id),
-            Msg::Command(id) if matches!(id, ID_CAT_SOUND_PLAY | ID_CAT_SOUND_ALWAYS) => self.cat_changed(id),
+            Msg::ComboChanged(id) if matches!(id, ID_CAT_COAT | ID_CAT_SIZE | ID_CAT_SENS | ID_CAT_CHARACTER | ID_CAT_QUALITY | ID_CAT_GUEST_FREQ | ID_CAT_DRAGON_FREQ | ID_CAT_SLIDE_FREQ) => self.cat_changed(id),
+            Msg::Command(id) if matches!(id, ID_CAT_SOUND_PLAY | ID_CAT_SOUND_ALWAYS | ID_CAT_HOUSE..=ID_CAT_AI_CLOUD) && !matches!(id, ID_CAT_GUEST_FREQ | ID_CAT_DRAGON_FREQ | ID_CAT_SLIDE_FREQ | ID_CAT_QUALITY) => self.cat_changed(id),
+            Msg::Command(id) if (ID_CAT_DO..ID_CAT_DO + 11).contains(&id) => {
+                crate::katze::command(cat_actions()[(id - ID_CAT_DO) as usize].2);
+            }
             Msg::Command(ID_CAT_MENU) => crate::katze::open_menu(),
             Msg::Theme => {
                 crate::theme::refresh(SendMessageW(self.c.design, CB_GETCURSEL, 0, 0).max(0) as u32);
@@ -2890,7 +3103,7 @@ impl Launcher {
                         self.show_windmill_rows();
                         self.changed();
                     }
-                } else if new & LVIS_SELECTED != 0 && old & LVIS_SELECTED == 0 {
+                } else if self.monitors < 2 && new & LVIS_SELECTED != 0 && old & LVIS_SELECTED == 0 {
                     self.pick(i);
                 }
             }
@@ -2907,8 +3120,15 @@ impl Launcher {
             Msg::DragMove => self.drag_move(),
             Msg::DragEnd(drop) => self.drag_end(drop),
             Msg::Clicked(item) => {
-                if self.playlist_mode && item >= 0 {
-                    if let Some(&i) = self.visible.get(item as usize) { self.toggle(i); }
+                if item >= 0 {
+                    if let Some(&i) = self.visible.get(item as usize) {
+                        if self.playlist_mode {
+                            self.toggle(i);
+                        } else if self.monitors > 1 {
+                            // With several monitors a click asks where; one monitor needs no asking.
+                            self.pick(i);
+                        }
+                    }
                 }
             }
             Msg::Command(ID_MODE_ONE) | Msg::Command(ID_MODE_PLAYLIST) => {
@@ -2925,10 +3145,6 @@ impl Launcher {
                     self.changed();
                 }
             }
-            Msg::Command(id) if (ID_TARGET..ID_TARGET + self.monitors as u32 + 2).contains(&id) => {
-                self.choose_target((id - ID_TARGET) as usize);
-            }
-            Msg::Command(ID_MONITOR_MAP) => open_monitor_map(self.hwnd, &self.monitor_devices, self.scale),
             Msg::Command(ID_PAGE_DEFAULTS) => {
                 let prompt = tr("Diesen Abschnitt auf die Standardwerte zurücksetzen? Andere Abschnitte bleiben erhalten. Autostart und Katze werden nicht geändert.", "Reset this section to defaults? Other sections are preserved. Autostart and the cat are not changed.");
                 if message_box(self.hwnd, prompt, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
@@ -3244,15 +3460,6 @@ mod shots;
 #[cfg(test)]
 mod filter_tests {
     use super::*;
-
-    #[test]
-    fn monitor_layout_keeps_negative_and_vertical_positions() {
-        let rects = [RECT { left: -1920, top: 0, right: 0, bottom: 1080 }, RECT { left: 0, top: -1080, right: 1920, bottom: 0 }];
-        let layout = monitor_layout(&rects, 520, 285).unwrap();
-        assert!(layout[0].left < layout[1].left);
-        assert!(layout[0].top > layout[1].top);
-        assert!(monitor_layout(&[rects[0], rects[0]], 520, 285).is_none());
-    }
 
     #[test]
     fn playlist_order_moves_without_losing_entries() {

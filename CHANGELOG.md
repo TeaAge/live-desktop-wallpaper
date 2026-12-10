@@ -26,6 +26,41 @@ code. Releases are listed newest first. Changes made after the last release are 
     once; later updates never bring back a shortcut the user deleted. A change of language
     rewrites it only if it is still there. Uninstalling removes all three shortcuts.
   - Tested: compiles; not run, so not seen on a real desktop.
+- **The cat's page has every setting of her menu; the monitor is chosen after the picture**
+  (#12; branch `issue-12-cat-and-monitors`, cut from `v1.2`). The owner asked that everything
+  about the cat can be set on the Cat page, and that the wallpaper page asks for the monitor
+  after a click on a picture instead of having a row of buttons above the gallery.
+  - **Cat page** (`wallpaper/src/launcher.rs`): cards in the new design for Presence (on/off,
+    cat house, main monitor only), Right now (call, treat, basket/wake, talk, invite a guest,
+    the five toys, stop playing: buttons that ask the running cat, gray while she is not there),
+    Looks (coat, size, frame rate, portrait), Personality and behaviour (personality,
+    sensitivity, pointer push), Visitors (guests, dragon, slide with their frequencies and the
+    fullscreen option), Other cats (four slots), Sounds, Shortcut and screenshots, and AI
+    (local mood, bubbles, vision, cloud). The button "Open the cat's menu" stays; her menu is
+    unchanged. Settings go to `katze.ini`; the running cat (embedded or standalone, the same
+    `host.rs`) already reads that file again twice a second (`check_config_file`), so no new
+    reload path was needed. The three AI stages ask before they are switched on, with the same
+    words as her menu (the texts moved to `consent_local/vision/cloud` in `katze/ki.rs`).
+  - **Asking the cat** (`katze/windows/mod.rs`, `katze/host.rs`, `katze/mod.rs`): a new window
+    message `WM_DO` carries the id of one of her menu entries and is handled as `Ev::Command`,
+    so a button does exactly what the menu entry does. Nothing changes on Linux (the ids are
+    only made `pub`; the window is Windows-only).
+  - **Scrolling** (`wallpaper/src/launcher_scroll.rs`, new): the page is longer than the window,
+    so its controls sit in a child window that scrolls (mouse wheel, a thin bar, the keyboard
+    reaching a control out of sight), clips them below the header and paints the cards. Drop-down
+    lists pass the wheel on instead of changing their value (`launcher_widgets.rs`).
+  - **Monitor chooser** (`wallpaper/src/launcher_monitors.rs`, new): with more than one monitor
+    a click on a picture (or Enter) opens a small window showing every monitor as a box in its
+    real arrangement (numbered, main one marked, size, what it shows now), plus "All monitors"
+    and "Spanned over all"; a click on a box (or its number key) sets the picture for that
+    monitor only. The settings model is unchanged (`monitor_mode` 0/1/2, `monitor_wallpapers`).
+    With one monitor a click applies directly. The old button row and the "Layout ..." dialog
+    are gone; the line under the title says what runs where. A playlist still toggles on a click.
+  - Tested: `cargo test --release --workspace` (see below for the count); pictures of the window
+    in light and dark at 100, 150 and 200 % (`launcher_shots.rs` now also scrolls the cat page
+    and shows the chooser with two and three made-up monitors). Not tried: a real running cat,
+    real monitors, keyboard use, a high-contrast theme.
+
 - **Gallery previews come at once, and a click leaves no half-drawn frame** (#12; branch
   `issue-12-fast-thumbs`). The owner saw the previews of the settings window load very slowly
   and a frame flash when picking another picture.
