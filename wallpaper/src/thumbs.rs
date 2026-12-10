@@ -19,6 +19,9 @@ use crate::win32::*;
 
 pub const W: u32 = 256;
 pub const H: u32 = 144;
+/// How long a scene runs before its preview is taken: `FRAMES` frames of `FRAME` each.
+const FRAMES: u32 = 45;
+const FRAME: Duration = Duration::from_millis(33);
 
 /// Posted to the window with the entry index in `wparam` when its picture is ready.
 pub const WM_THUMB: u32 = WM_APP + 5;
@@ -117,13 +120,16 @@ unsafe fn render(value: &str, gpu: &mut Option<Rc<Gpu>>, settings: &Settings) ->
     if let Some(wm) = sc.as_windmill() {
         wm.fast_forward(600.0);
     }
+    // A second and a half of the scene, but on a made-up clock: every scene takes its time from
+    // `ctx.now`, so the frames follow each other as fast as the graphics card draws them instead
+    // of in real time (15 built-ins took over 20 seconds before).
     let start = Instant::now();
     let t = target.target();
-    while start.elapsed() < Duration::from_millis(1500) {
-        let mut ctx = Ctx { gpu, target: t, now: Instant::now(), scale: 0.8, mouse: None, audio: None, sound: None, force: true };
+    for frame in 1..=FRAMES {
+        let now = start + FRAME * frame;
+        let mut ctx = Ctx { gpu, target: t, now, scale: 0.8, mouse: None, audio: None, sound: None, force: true };
         sc.render(&mut ctx).ok()?;
         gpu.flush();
-        std::thread::sleep(Duration::from_millis(30));
     }
     let bottom_up = gpu.read_bgra(&t).ok()?;
     // Bottom-up to top-down, then 2:1 down.
