@@ -51,6 +51,23 @@ several cats). To avoid that:
 - **Clean up:** delete a work branch once it is merged. Never delete or rewrite a branch that is
   not merged, or someone else's, without the owner's OK.
 
+## Changelog: every change is written down
+
+`CHANGELOG.md` records every change in detail. Every agent that changes, improves, fixes or adds
+something writes an entry there, in the same branch as the work and before it is merged:
+
+- Put it at the top of **Unreleased**, under a `### YYYY-MM-DD` heading for today (create the
+  heading if it is not there yet; newest day first).
+- Start with a bold title, then name the issues (`#N`), the work branch and the commits. Say what
+  changed and why, which files, and add any measurements, how it was tested and what is still
+  open. Follow the style of the entries already there.
+- A follow-up to work that is not released yet may extend its entry instead of adding a new one.
+- A release moves the Unreleased entries under `## X.Y.Z (released YYYY-MM-DD)`.
+- On a merge conflict in this file, keep both entries, newest first.
+- No model names in the changelog.
+
+A change without its changelog entry is not finished; do not merge it.
+
 ## Layout
 
 This branch line is the wallpaper engine (Windows; Linux support is being built, issue #9). `main` holds an older layout with the
@@ -64,6 +81,7 @@ wallpaper/  windmill-wallpaper  the program; src/katze/ is the cat's own process
                                 Linux wallpaper and the X11, D-Bus and sound parts the cat uses there
 docs/       user documentation and plans (KATZE.md, ZUKUNFT-KATZE.md, PLATFORMS.md)
 packaging/  winget manifests, signing, release notes
+CHANGELOG.md                    every change in detail (see "Changelog" above)
 ```
 
 ## Building and testing
