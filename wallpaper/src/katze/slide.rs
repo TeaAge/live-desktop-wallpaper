@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::config;
-use super::sprite::Sprite;
+use super::host::Role;
+use super::sys::{Shell, Sprite};
 use windmill_cat::raster::Image;
 use windmill_cat::rng::Rng;
 use windmill_cat::slide::{allowed, Conditions, Frequency, Schedule, Slide};
@@ -45,8 +46,8 @@ pub struct SlideHost {
 }
 
 impl SlideHost {
-    pub fn new(class: &[u16], dir: &Path, seed: u64, freq: u8, hide_from_capture: bool, now: f64) -> Result<Self, String> {
-        let sprite = Sprite::new(class, -4)?;
+    pub fn new(shell: &Shell, dir: &Path, seed: u64, freq: u8, hide_from_capture: bool, now: f64) -> Result<Self, String> {
+        let sprite = shell.sprite(Role::Other(-4))?;
         sprite.exclude_from_capture(hide_from_capture);
         let path = dir.join(FILE);
         let saved = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<f64>().ok());

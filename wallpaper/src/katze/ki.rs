@@ -10,7 +10,8 @@
 //!    address only, no proxy, no redirects, and no Ollama cloud models.
 //! 3. **Talking** (Claude, cloud): a chat window. Only what the person types there, plus her
 //!    mood and a few remembered notes, is sent; never screen content or window titles. The API
-//!    key is stored encrypted for the Windows user (DPAPI).
+//!    key is kept by the system layer (`sys::store_secret`; on Windows encrypted for the user
+//!    with DPAPI).
 //!
 //! The AI only shifts the weights of her own utility AI and colours her mood; movement and
 //! physics stay as they are. Even offended, she never reproaches anyone in words. Every
@@ -19,20 +20,16 @@
 //! address cancels its pending job: it sends nothing more and its late answer is dropped.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::chat::{self, Mode};
 use super::config::{self, Config};
-use super::desk::DeskWatch;
-use super::ffi::*;
-use super::host::{ID_KI, WM_KI};
+use super::host::{ScreenRect, ID_KI};
 use super::json::{self, quote, Json};
+use super::sys::{self, chat, chat::Mode, DeskWatch, Notifier};
 use crate::i18n::{english, tr};
-use crate::win32::*;
 use windmill_cat::brain::Kind;
 use windmill_cat::coat::COATS;
 use windmill_cat::math::{v2, V2};
@@ -125,7 +122,7 @@ struct Done {
 }
 
 pub struct Ki {
-    ctrl: HWND,
+    notify: Notifier,
     dir: PathBuf,
     cfg: Config,
     done: Arc<Mutex<Vec<Done>>>,
@@ -151,18 +148,16 @@ pub struct Ki {
 // ---- small helpers ---------------------------------------------------------------------------
 
 fn now_text() -> String {
-    let mut st = SYSTEMTIME::default();
-    unsafe { GetLocalTime(&mut st) };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)
+    let t = sys::local_now();
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 fn weekday_and_time() -> String {
-    let mut st = SYSTEMTIME::default();
-    unsafe { GetLocalTime(&mut st) };
+    let t = sys::local_now();
     let days_de = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
     let days_en = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    let d = st.wDayOfWeek as usize % 7;
-    format!("{} {:02}:{:02}", tr(days_de[d], days_en[d]), st.wHour, st.wMinute)
+    let d = t.weekday as usize % 7;
+    format!("{} {:02}:{:02}", tr(days_de[d], days_en[d]), t.hour, t.minute)
 }
 
 fn duration_text(secs: f64) -> String {
@@ -307,63 +302,7 @@ fn http(local: bool, method: &str, url: &str, headers: &[(&str, &str)], body: Op
     } else {
         u.host.clone()
     };
-    unsafe {
-        let access = if local { WINHTTP_ACCESS_TYPE_NO_PROXY } else { 0 };
-        let session = WinHttpOpen(wide("Windmuehle-Katze").as_ptr(), access, std::ptr::null(), std::ptr::null(), 0);
-        if session == 0 {
-            return Err(format!("WinHttpOpen {}", GetLastError()));
-        }
-        WinHttpSetTimeouts(session, 5_000, 5_000, 30_000, receive_ms);
-        let mut result = Err(String::from("keine Verbindung"));
-        let connect = WinHttpConnect(session, wide(&host).as_ptr(), u.port, 0);
-        if connect != 0 {
-            let request = WinHttpOpenRequest(connect, wide(method).as_ptr(), wide(&u.path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), if u.secure { 0x0080_0000 } else { 0 });
-            if request != 0 {
-                let mut h = String::new();
-                for (k, v) in headers {
-                    h.push_str(k);
-                    h.push_str(": ");
-                    h.push_str(v);
-                    h.push_str("\r\n");
-                }
-                let hw = wide(&h);
-                let (ptr, len) = body.map_or((std::ptr::null(), 0), |b| (b.as_ptr() as *const c_void, b.len() as u32));
-                let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-                // Local: a redirect must not carry the data anywhere else; never follow one.
-                if local && WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &never as *const u32 as *const c_void, 4) == 0 {
-                    result = Err(format!("WinHttpSetOption {}", GetLastError()));
-                } else if WinHttpSendRequest(request, if h.is_empty() { std::ptr::null() } else { hw.as_ptr() }, u32::MAX, ptr, len, len, 0) != 0 && WinHttpReceiveResponse(request, std::ptr::null_mut()) != 0 {
-                    let mut status = 0u32;
-                    let mut sl = 4u32;
-                    WinHttpQueryHeaders(request, 19 | 0x2000_0000, std::ptr::null(), &mut status as *mut u32 as *mut c_void, &mut sl, std::ptr::null_mut());
-                    let mut out = Vec::new();
-                    loop {
-                        let mut avail = 0u32;
-                        if WinHttpQueryDataAvailable(request, &mut avail) == 0 || avail == 0 {
-                            break;
-                        }
-                        let start = out.len();
-                        out.resize(start + avail as usize, 0);
-                        let mut read = 0u32;
-                        if WinHttpReadData(request, out[start..].as_mut_ptr() as *mut c_void, avail, &mut read) == 0 {
-                            break;
-                        }
-                        out.truncate(start + read as usize);
-                        if out.len() > 8 << 20 {
-                            break;
-                        }
-                    }
-                    result = Ok((status, out));
-                } else {
-                    result = Err(format!("WinHTTP {}", GetLastError()));
-                }
-                WinHttpCloseHandle(request);
-            }
-            WinHttpCloseHandle(connect);
-        }
-        WinHttpCloseHandle(session);
-        result
-    }
+    sys::http(local, u.secure, &host, u.port, method, &u.path, headers, body, receive_ms)
 }
 
 fn text_of(body: &[u8]) -> String {
@@ -553,63 +492,46 @@ fn claude_chat(gate: &Gate, key: &str, model: &str, system: &str, messages: &str
 
 // ---- the screen crop ---------------------------------------------------------------------------
 
-/// A crop of the screen as PNG, at most `max` pixels per side. Layered windows (the cat
-/// herself) are left out because `CAPTUREBLT` is not used.
-fn capture(r: RECT, max: usize) -> Option<Vec<u8>> {
-    let (w, h) = (r.width(), r.height());
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    unsafe {
-        let sdc = GetDC(0);
-        let mdc = CreateCompatibleDC(sdc);
-        let info = BITMAPINFO::top_down(w, h);
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let bmp = CreateDIBSection(mdc, &info, DIB_RGB_COLORS, &mut bits, 0, 0);
-        let mut out = None;
-        if bmp != 0 && !bits.is_null() {
-            let old = SelectObject(mdc, bmp);
-            if BitBlt(mdc, 0, 0, w, h, sdc, r.left, r.top, SRCCOPY) != 0 {
-                let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
-                let k = (w.max(h) as usize).div_ceil(max).max(1);
-                let (ow, oh) = (w as usize / k, h as usize / k);
-                let mut rgba = vec![0u8; ow * oh * 4];
-                for y in 0..oh {
-                    for x in 0..ow {
-                        let mut acc = [0u32; 3];
-                        for dy in 0..k {
-                            for dx in 0..k {
-                                let o = ((y * k + dy) * w as usize + x * k + dx) * 4;
-                                acc[0] += src[o + 2] as u32;
-                                acc[1] += src[o + 1] as u32;
-                                acc[2] += src[o] as u32;
-                            }
-                        }
-                        let n = (k * k) as u32;
-                        let o = (y * ow + x) * 4;
-                        rgba[o] = (acc[0] / n) as u8;
-                        rgba[o + 1] = (acc[1] / n) as u8;
-                        rgba[o + 2] = (acc[2] / n) as u8;
-                        rgba[o + 3] = 255;
-                    }
+/// A crop of the screen as PNG, at most `max` pixels per side. The cat's own windows are left
+/// out (see [`sys::grab`]).
+fn capture(r: ScreenRect, max: usize) -> Option<Vec<u8>> {
+    let (w, h, src) = sys::grab(r)?;
+    Some(downscale_png(w, h, &src, max))
+}
+
+/// BGRA rows `w`×`h` averaged down to at most `max` pixels per side, as PNG.
+fn downscale_png(w: usize, h: usize, src: &[u8], max: usize) -> Vec<u8> {
+    let k = w.max(h).div_ceil(max).max(1);
+    let (ow, oh) = (w / k, h / k);
+    let mut rgba = vec![0u8; ow * oh * 4];
+    for y in 0..oh {
+        for x in 0..ow {
+            let mut acc = [0u32; 3];
+            for dy in 0..k {
+                for dx in 0..k {
+                    let o = ((y * k + dy) * w + x * k + dx) * 4;
+                    acc[0] += src[o + 2] as u32;
+                    acc[1] += src[o + 1] as u32;
+                    acc[2] += src[o] as u32;
                 }
-                out = Some(windmill_cat::png::encode_rgba(ow, oh, &rgba));
             }
-            SelectObject(mdc, old);
-            DeleteObject(bmp);
+            let n = (k * k) as u32;
+            let o = (y * ow + x) * 4;
+            rgba[o] = (acc[0] / n) as u8;
+            rgba[o + 1] = (acc[1] / n) as u8;
+            rgba[o + 2] = (acc[2] / n) as u8;
+            rgba[o + 3] = 255;
         }
-        DeleteDC(mdc);
-        ReleaseDC(0, sdc);
-        out
     }
+    windmill_cat::png::encode_rgba(ow, oh, &rgba)
 }
 
 // ---- the AI ------------------------------------------------------------------------------------
 
 impl Ki {
-    pub fn new(ctrl: HWND, dir: &Path, cfg: &Config) -> Ki {
+    pub fn new(notify: Notifier, dir: &Path, cfg: &Config) -> Ki {
         let mut k = Ki {
-            ctrl,
+            notify,
             dir: dir.to_path_buf(),
             cfg: cfg.clone(),
             done: Arc::new(Mutex::new(Vec::new())),
@@ -744,14 +666,14 @@ impl Ki {
         let gate = Gate { gen: self.gens[i].clone(), mine: self.gens[i].load(Ordering::SeqCst), sent: self.sent[i].clone(), limit: self.limit(stage), stage, log: Some(self.dir.clone()) };
         let gen = gate.mine;
         let done = self.done.clone();
-        let ctrl = self.ctrl;
+        let notify = self.notify.clone();
         append_log(&self.dir, &log);
         let started = std::thread::Builder::new().name("ki".into()).spawn(move || {
             let (model, result) = work(&gate);
             if let Ok(mut d) = done.lock() {
                 d.push(Done { job, gen, model, result });
             }
-            unsafe { PostMessageW(ctrl, WM_KI, 0, 0) };
+            notify.wake();
         });
         if started.is_err() {
             return false;
@@ -765,7 +687,7 @@ impl Ki {
     }
 
     /// Once per frame (cheap unless a request is due).
-    pub fn tick(&mut self, cat: &Cat, input: &Input, watch: &DeskWatch, cat_rect: RECT) -> Effects {
+    pub fn tick(&mut self, cat: &Cat, input: &Input, watch: &DeskWatch, cat_rect: ScreenRect) -> Effects {
         let mut fx = Effects::default();
         // Presence: since when someone works without a longer break, or is away.
         if input.idle < 300.0 && !input.away {
@@ -808,7 +730,7 @@ impl Ki {
                 let b = cat.world().bounds;
                 let left = (cx - side / 2).clamp(b.l as i32, (b.r as i32 - side).max(b.l as i32));
                 let top = (cy - side * 2 / 3).clamp(b.t as i32, (b.b as i32 - side).max(b.t as i32));
-                let r = RECT { left, top, right: left + side, bottom: top + side };
+                let r = ScreenRect { left, top, right: left + side, bottom: top + side };
                 if let Some(png) = capture(r, 256) {
                     let b64 = json::base64(&png);
                     let base = self.cfg.ai_local_url.clone();
@@ -1000,8 +922,7 @@ impl Ki {
 
     fn key(&mut self) -> Option<String> {
         if self.key.is_none() {
-            let data = std::fs::read(self.dir.join(KEY_FILE)).ok()?;
-            let plain = unprotect(&data)?;
+            let plain = sys::load_secret(&self.dir.join(KEY_FILE))?;
             self.key = String::from_utf8(plain).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         }
         self.key.clone()
@@ -1013,17 +934,15 @@ impl Ki {
             chat::append("⚠", tr("Das sieht nicht wie ein API-Schlüssel aus.", "That doesn't look like an API key."));
             return;
         }
-        match protect(key.as_bytes()) {
-            Some(enc) => {
-                if config::write_atomic(&self.dir.join(KEY_FILE), &enc).is_ok() {
-                    self.key = Some(key.to_string());
-                    self.cancel(Stage3::Chat);
-                    append_log(&self.dir, "API-Schlüssel gespeichert (verschlüsselt für diesen Windows-Benutzer)");
-                    chat::set_mode(Mode::Chat, &self.chat_intro());
-                    chat::append("✓", tr("Schlüssel gespeichert. Sag Hallo!", "Key saved. Say hello!"));
-                }
+        match sys::store_secret(&self.dir.join(KEY_FILE), key.as_bytes()) {
+            Ok(()) => {
+                self.key = Some(key.to_string());
+                self.cancel(Stage3::Chat);
+                append_log(&self.dir, &format!("API-Schlüssel gespeichert ({})", sys::SECRET_KEPT.0));
+                chat::set_mode(Mode::Chat, &self.chat_intro());
+                chat::append("✓", tr("Schlüssel gespeichert. Sag Hallo!", "Key saved. Say hello!"));
             }
-            None => chat::append("⚠", tr("Der Schlüssel konnte nicht verschlüsselt werden.", "The key could not be encrypted.")),
+            Err(e) => chat::append("⚠", &e),
         }
     }
 
@@ -1038,14 +957,15 @@ impl Ki {
     fn open_chat(&mut self) {
         let title = format!("{} – {}", self.cfg.name, tr("Gespräch", "Chat"));
         if self.key().is_none() {
-            let intro = tr(
-                "Für Gespräche braucht es einen eigenen API-Schlüssel von console.anthropic.com. Er wird nur verschlüsselt für deinen Windows-Benutzer gespeichert. Hier einfügen und Senden:",
-                "Talking needs your own API key from console.anthropic.com. It is stored encrypted for your Windows user only. Paste it here and press Send:",
-            );
-            chat::open(self.ctrl, &title, intro, Mode::Key, &[], &self.cfg.name);
+            let intro = if english() {
+                format!("Talking needs your own API key from console.anthropic.com. It is stored {} only. Paste it here and press Send:", sys::SECRET_KEPT.1)
+            } else {
+                format!("Für Gespräche braucht es einen eigenen API-Schlüssel von console.anthropic.com. Er wird nur {} gespeichert. Hier einfügen und Senden:", sys::SECRET_KEPT.0)
+            };
+            chat::open(&self.notify, &title, &intro, Mode::Key, &[], &self.cfg.name);
         } else {
             let shown: Vec<(bool, String)> = self.history.iter().map(|(u, t)| (*u, if *u { strip_context(t) } else { reply_text(t) })).collect();
-            chat::open(self.ctrl, &title, &self.chat_intro(), Mode::Chat, &shown, &self.cfg.name);
+            chat::open(&self.notify, &title, &self.chat_intro(), Mode::Chat, &shown, &self.cfg.name);
         }
     }
 
@@ -1074,8 +994,9 @@ impl Ki {
         let traits = if traits.is_empty() { "balanced, a typical house cat".to_string() } else { traits.join(", ") };
         let coat = COATS[cat.settings.coat % COATS.len()].name_en;
         let lang = if english() { "English" } else { "German" };
+        let system = sys::SYSTEM_NAME;
         format!(
-            "You are {name}, a small cat who lives on the desktop of your human's Windows computer. You walk along window title bars and the taskbar, nap on windows that sit still, play with the feather wand, the laser dot and the ball, and love treats.\n\n\
+            "You are {name}, a small cat who lives on the desktop of your human's {system} computer. You walk along window title bars and the taskbar, nap on windows that sit still, play with the feather wand, the laser dot and the ball, and love treats.\n\n\
              Your character: {traits}. Your coat: {coat}.\n\n\
              How you talk:\n\
              - Like a cat might think: short (1 to 3 sentences), warm, a little cheeky, sometimes with an action in asterisks (*purrs*, *flicks an ear*).\n\
@@ -1146,9 +1067,8 @@ impl Ki {
         };
         chat::append(tr("Du", "You"), text);
         let today = {
-            let mut st = SYSTEMTIME::default();
-            unsafe { GetLocalTime(&mut st) };
-            st.wYear as i64 * 400 + st.wMonth as i64 * 32 + st.wDay as i64
+            let t = sys::local_now();
+            t.year as i64 * 400 + t.month as i64 * 32 + t.day as i64
         };
         // A new day: a new conversation (what matters is in the notes).
         if today != self.history_day {
@@ -1247,8 +1167,11 @@ impl Ki {
         if c.ai_vision && !self.status[1].is_empty() {
             m.push(Item::Label(format!("   {}", self.status[1])));
         }
-        m.push(Item::Check(ID_CLOUD, tr("Gespräche über Claude (Cloud)", "Talking through Claude (cloud)").into(), c.ai_cloud));
-        if c.ai_cloud {
+        // Talking needs the chat window, which not every system has yet.
+        if chat::AVAILABLE {
+            m.push(Item::Check(ID_CLOUD, tr("Gespräche über Claude (Cloud)", "Talking through Claude (cloud)").into(), c.ai_cloud));
+        }
+        if c.ai_cloud && chat::AVAILABLE {
             let talk = if english() { format!("Talk to {} …", c.name) } else { format!("Mit {} reden …", c.name) };
             m.push(Item::Action(ID_TALK, talk, true));
             m.push(Item::Action(ID_KEY, tr("API-Schlüssel ändern …", "Change API key …").into(), true));
@@ -1265,8 +1188,7 @@ impl Ki {
     }
 
     fn consent(&self, text: &str) -> bool {
-        let title = wide(tr("KI einschalten", "Switch on AI"));
-        unsafe { MessageBoxW(0, wide(text).as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES }
+        sys::confirm(tr("KI einschalten", "Switch on AI"), text)
     }
 
     /// A menu command; a changed configuration is returned for the host to apply and save.
@@ -1299,12 +1221,12 @@ impl Ki {
                 self.next_vision = Instant::now() + Duration::from_secs(10);
             }
             ID_CLOUD => {
-                if !c.ai_cloud
-                    && !self.consent(tr(
-                        "Gespräche mit der Katze laufen dann über Claude (Anthropic, Cloud). Gesendet wird nur, was du im Gesprächsfenster schreibst, dazu ihre Stimmung, die Uhrzeit und ein paar Notizen, die sie sich über frühere Gespräche gemerkt hat. Nie Bildschirminhalte oder Fenstertitel. Es braucht einen eigenen API-Schlüssel (kostenpflichtig); er wird verschlüsselt für deinen Windows-Benutzer gespeichert.\n\nEinschalten?",
-                        "Talking with the cat then goes through Claude (Anthropic, cloud). Only what you write in the chat window is sent, with her mood, the time and a few notes she kept from earlier chats. Never screen content or window titles. It needs your own API key (paid); it is stored encrypted for your Windows user.\n\nSwitch on?",
-                    ))
-                {
+                let note = if english() {
+                    format!("Talking with the cat then goes through Claude (Anthropic, cloud). Only what you write in the chat window is sent, with her mood, the time and a few notes she kept from earlier chats. Never screen content or window titles. It needs your own API key (paid); it is stored {}.\n\nSwitch on?", sys::SECRET_KEPT.1)
+                } else {
+                    format!("Gespräche mit der Katze laufen dann über Claude (Anthropic, Cloud). Gesendet wird nur, was du im Gesprächsfenster schreibst, dazu ihre Stimmung, die Uhrzeit und ein paar Notizen, die sie sich über frühere Gespräche gemerkt hat. Nie Bildschirminhalte oder Fenstertitel. Es braucht einen eigenen API-Schlüssel (kostenpflichtig); er wird {} gespeichert.\n\nEinschalten?", sys::SECRET_KEPT.0)
+                };
+                if !c.ai_cloud && !self.consent(&note) {
                     return None;
                 }
                 c.ai_cloud = !c.ai_cloud;
@@ -1329,7 +1251,7 @@ impl Ki {
                 if !path.exists() {
                     append_log(&self.dir, "Protokoll angelegt");
                 }
-                unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide("notepad.exe").as_ptr(), wide(&format!("\"{}\"", path.display())).as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
+                sys::edit_file(&path);
                 return None;
             }
             ID_FORGET => {

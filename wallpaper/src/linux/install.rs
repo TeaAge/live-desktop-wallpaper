@@ -117,6 +117,11 @@ pub fn autostart_enabled() -> bool {
     Places::get().is_ok_and(|p| p.autostart(false).exists())
 }
 
+/// Whether the cat starts with the session.
+pub fn cat_autostart_enabled() -> bool {
+    Places::get().is_ok_and(|p| p.autostart(true).exists())
+}
+
 /// An entry of an earlier version starts the wallpaper without a switch: add it.
 pub fn upgrade_autostart() {
     let Ok(path) = Places::get().map(|p| p.autostart(false)) else { return };

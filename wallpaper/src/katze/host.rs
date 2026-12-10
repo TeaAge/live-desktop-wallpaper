@@ -1,28 +1,30 @@
-//! The cat's own process (`Windmuehle.exe --katze`): her windows above the desktop, what she
-//! learns about windows, monitors and the pointer, the tray menu, sound and saving her
-//! memory. The cat herself (behaviour, animation, drawing) is `windmill-cat`.
+//! The cat's own process (`--katze`): her windows above the desktop, what she learns about
+//! windows, monitors and the pointer, the tray menu, sound and saving her memory. The cat
+//! herself (behaviour, animation, drawing) is `windmill-cat`.
+//!
+//! This file is the same on every system. What it needs from the system comes from
+//! [`super::sys`] (`katze/windows/` or `katze/linux/`), which offers the same names on each.
+//! A new feature of the cat is written here once; only a new kind of system call needs code
+//! in both of them.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::config::{self, Config, COMPANION_SLOTS, SIZE_CHOICES};
-use super::desk::DeskWatch;
 use super::dragon::DragonHost;
-use super::slide::SlideHost;
-use super::ffi::*;
 use super::ki::{self, Ki};
-use super::{bubble, chat, hand, icons};
-use super::sprite::Sprite;
-use crate::i18n::{english, tr};
+use super::slide::SlideHost;
+use super::sys::{self, hand, house, icons, DeskWatch, Shell, Sprite};
+use super::{bubble, ARG};
 use crate::house_guest::Handoff;
-use crate::house_link::{self, Link as HouseLink};
 use crate::house_protocol::{Intent, Mood as HouseMood, Request, Resident, Room};
+use crate::i18n::{english, tr};
+use crate::menu::{Item, Menu};
 use crate::settings;
-use crate::win32::*;
 use windmill_cat::brain::Kind;
 use windmill_cat::coat::COATS;
 use windmill_cat::guest::{Guest, Home, Schedule, Welcome};
@@ -35,28 +37,9 @@ use windmill_cat::toys::ToyKind;
 use windmill_cat::typing::Typing;
 use windmill_cat::world::Icon;
 
-/// The command-line switch that starts the cat.
-pub const ARG: &str = "--katze";
-const CTRL_CLASS: &str = "WindmillCatCtrl";
-const CAT_CLASS: &str = "WindmillCat";
-const TOY_CLASS: &str = "WindmillCatToy";
-const MUTEX: &str = "Local\\WindmillCat";
-const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "WindmuehleKatze";
 const MEMORY_FILE: &str = "katze-gedaechtnis.txt";
 /// How often the places of the desktop icons are asked for.
 const ICONS_EVERY: Duration = Duration::from_secs(30);
-
-const WM_TRAY: u32 = WM_APP + 1;
-/// From a second start (or the wallpaper's menu): come here.
-const WM_CALL: u32 = WM_APP + 2;
-/// The wallpaper's tray menu asks for hers (she has no icon of her own inside it).
-const WM_MENU: u32 = WM_APP + 4;
-/// From the AI worker: a result is waiting.
-pub const WM_KI: u32 = WM_APP + 3;
-const HOTKEY_HIDE: i32 = 1;
-
-const GUID_CONSOLE_DISPLAY_STATE: GUID = crate::com::guid(0x6fe69556, 0x704a, 0x47a0, [0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47]);
 
 // ---- menu ids --------------------------------------------------------------------------------
 
@@ -99,7 +82,6 @@ const ID_COMPANION_FIRST: u32 = 500;
 const ID_QUIT: u32 = 999;
 
 const SENSITIVITIES: [&str; 4] = ["aus", "gelassen", "normal", "diva"];
-static HOUSE_TICKETS: AtomicU32 = AtomicU32::new(1);
 
 // ---- log --------------------------------------------------------------------------------------
 
@@ -126,174 +108,82 @@ fn init_log() {
     LOG.with(|l| *l.borrow_mut() = Some((path, Instant::now())));
 }
 
-// ---- events from the window procedures --------------------------------------------------------
 
-enum Ev {
-    Tray(u32),
+// ---- what the system layer hands over ----------------------------------------------------------
+
+/// Something that happened, reported by [`Shell::pump`].
+pub enum Ev {
+    /// Open her menu (tray icon, right click on her, the wallpaper's menu).
+    Menu,
+    /// A command picked in a menu the system shows by itself (the tray menu on Linux).
+    #[cfg_attr(windows, allow(dead_code))]
+    Command(u32),
+    /// The left button went down on a cat (0: her, else a companion's slot) or came up.
     CatDown(u8),
     CatUp(u8),
-    CatMenu,
     ToyDown(u32),
     ToyUp(u32),
     Hotkey,
+    /// Windows moved, opened or closed; `foreground`: another one came to the front.
     Desk { foreground: bool },
+    /// Monitors, scaling or colours changed.
     Display,
     Call,
     Quit,
+    /// The tray came back (Explorer restarted): her icon has to be added again.
     Taskbar,
     EndSession,
     DisplayPower(bool),
+    /// An AI answer is waiting.
     Ki,
 }
 
-thread_local! {
-    static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) };
-    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
-    static CAT_DOWN: Cell<bool> = const { Cell::new(false) };
-    static TOY_DOWN: Cell<u32> = const { Cell::new(0) };
+/// What a sprite window shows; clicks on it are reported with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A cat: 0 is her, else a companion's slot.
+    Cat(u8),
+    /// A toy, by its id.
+    Toy(u32),
+    /// Anything that never takes clicks (bubble -1, visitor -2, dragon -3, slide -4).
+    Other(isize),
 }
 
-fn push(e: Ev) {
-    EVENTS.with(|q| q.borrow_mut().push(e));
+/// A rectangle in screen pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
-fn take_events() -> Vec<Ev> {
-    EVENTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
-}
+impl ScreenRect {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
 
-unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_TRAY => {
-            push(Ev::Tray(lp as u32 & 0xFFFF));
-            0
-        }
-        WM_CALL => {
-            push(Ev::Call);
-            0
-        }
-        WM_MENU => {
-            push(Ev::CatMenu);
-            0
-        }
-        WM_KI => {
-            push(Ev::Ki);
-            0
-        }
-        WM_HOTKEY => {
-            if wp as i32 == HOTKEY_HIDE {
-                push(Ev::Hotkey);
-            }
-            0
-        }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED => {
-            push(Ev::Display);
-            DefWindowProcW(hwnd, msg, wp, lp)
-        }
-        WM_POWERBROADCAST => {
-            if wp == PBT_POWERSETTINGCHANGE && lp != 0 {
-                let s = &*(lp as *const POWERBROADCAST_SETTING);
-                if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
-                    push(Ev::DisplayPower(s.Data[0] != 0));
-                }
-            }
-            1
-        }
-        WM_QUERYENDSESSION => {
-            push(Ev::EndSession);
-            1
-        }
-        WM_ENDSESSION => {
-            if wp != 0 {
-                push(Ev::EndSession);
-                push(Ev::Quit);
-            }
-            0
-        }
-        WM_CLOSE => {
-            push(Ev::Quit);
-            0
-        }
-        m if m != 0 && m == TASKBAR_CREATED.with(|t| t.get()) => {
-            push(Ev::Taskbar);
-            0
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
     }
 }
 
-unsafe extern "system" fn cat_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => MA_NOACTIVATE,
-        WM_LBUTTONDOWN => {
-            SetCapture(hwnd);
-            CAT_DOWN.with(|d| d.set(true));
-            push(Ev::CatDown(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u8));
-            0
-        }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            if CAT_DOWN.with(|d| d.replace(false)) {
-                push(Ev::CatUp(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u8));
-                if msg == WM_LBUTTONUP {
-                    ReleaseCapture();
-                }
-            }
-            0
-        }
-        WM_RBUTTONUP => {
-            push(Ev::CatMenu);
-            0
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
+/// The local date and time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalTime {
+    pub year: i32,
+    /// 1..=12
+    pub month: u32,
+    pub day: u32,
+    /// 0 = Sunday
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
 }
 
-unsafe extern "system" fn toy_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => MA_NOACTIVATE,
-        WM_LBUTTONDOWN => {
-            let id = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32;
-            SetCapture(hwnd);
-            TOY_DOWN.with(|d| d.set(id));
-            push(Ev::ToyDown(id));
-            0
-        }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            let id = TOY_DOWN.with(|d| d.replace(0));
-            if id != 0 {
-                push(Ev::ToyUp(id));
-                if msg == WM_LBUTTONUP {
-                    ReleaseCapture();
-                }
-            }
-            0
-        }
-        _ => DefWindowProcW(hwnd, msg, wp, lp),
-    }
-}
 
-unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, obj: i32, child: i32, _: u32, _: u32) {
-    if hwnd == 0 {
-        return;
-    }
-    match event {
-        EVENT_SYSTEM_FOREGROUND => push(Ev::Desk { foreground: true }),
-        EVENT_OBJECT_LOCATIONCHANGE | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY => {
-            // Only whole top-level windows, not carets, scrollbars or controls.
-            if obj == OBJID_WINDOW && child == 0 && GetAncestor(hwnd, GA_ROOT) == hwnd {
-                push(Ev::Desk { foreground: false });
-            }
-        }
-        _ => push(Ev::Desk { foreground: false }),
-    }
-}
-
-// ---- starting, stopping, autostart -------------------------------------------------------------
-
-/// A game with the screen to itself, or a presentation: not the moment to restart anything.
-pub fn game_in_front() -> bool {
-    let mut state = 0;
-    unsafe { SHQueryUserNotificationState(&mut state) == 0 && matches!(state, QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE) }
-}
+// ---- whether she is wanted ----------------------------------------------------------------------
 
 /// Whether she is wanted on the desktop (`katze.ini`, on unless switched off).
 pub fn wanted() -> bool {
@@ -310,129 +200,10 @@ pub fn set_wanted(on: bool) {
         let _ = c.save(&path);
     }
     if !on {
-        set_autostart(false);
+        sys::set_autostart(false);
     }
 }
 
-/// Call her over.
-pub fn call() {
-    let h = running();
-    if h != 0 {
-        unsafe { PostMessageW(h, WM_CALL, 0, 0) };
-    }
-}
-
-/// Open her menu (at the mouse pointer).
-pub fn open_menu() {
-    let h = running();
-    if h != 0 {
-        unsafe { PostMessageW(h, WM_MENU, 0, 0) };
-    }
-}
-
-/// Whether the running cat is a thread of this process.
-pub fn is_embedded_here() -> bool {
-    let h = running();
-    let mut pid = 0;
-    if h != 0 {
-        unsafe { GetWindowThreadProcessId(h, &mut pid) };
-    }
-    h != 0 && pid == unsafe { GetCurrentProcessId() }
-}
-
-/// Something she wants said while she has no tray icon: the wallpaper shows it.
-static NOTE: Mutex<Option<(String, String)>> = Mutex::new(None);
-
-pub fn take_note() -> Option<(String, String)> {
-    NOTE.lock().ok().and_then(|mut n| n.take())
-}
-
-/// The running cat's control window, or 0.
-pub fn running() -> HWND {
-    unsafe { FindWindowW(wide(CTRL_CLASS).as_ptr(), std::ptr::null()) }
-}
-
-/// Start the cat (or call her, if she is there already). A running wallpaper takes her in;
-/// without one she runs on her own, started from `exe`.
-pub fn start(exe: &Path) -> Result<(), String> {
-    set_wanted(true);
-    if crate::install::cat_to_wallpaper() {
-        return Ok(());
-    }
-    std::process::Command::new(exe).arg(ARG).spawn().map(|_| ()).map_err(|e| format!("{}: {e}", exe.display()))
-}
-
-/// Ask the running cat to say goodbye (she saves her memory first). True if none is left.
-pub fn stop() -> bool {
-    let h = running();
-    if h == 0 {
-        return true;
-    }
-    unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
-    let until = Instant::now() + Duration::from_secs(4);
-    while running() != 0 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    running() == 0
-}
-
-/// Ask the running cat to go, without waiting for her.
-pub fn dismiss() {
-    let h = running();
-    if h != 0 {
-        unsafe { PostMessageW(h, WM_CLOSE, 0, 0) };
-    }
-}
-
-/// Remove what the cat set up outside the settings folder (her autostart entry).
-pub fn uninstall() {
-    stop();
-    set_autostart(false);
-}
-
-fn run_value() -> Option<String> {
-    unsafe {
-        let mut key: HKEY = 0;
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_READ, &mut key) != 0 {
-            return None;
-        }
-        let mut buf = [0u16; 1024];
-        let mut len = (buf.len() * 2) as u32;
-        let mut kind = 0;
-        let ok = RegQueryValueExW(key, wide(RUN_VALUE).as_ptr(), std::ptr::null_mut(), &mut kind, buf.as_mut_ptr() as *mut u8, &mut len) == 0;
-        RegCloseKey(key);
-        ok.then(|| from_wide(&buf[..(len as usize / 2).min(buf.len())]))
-    }
-}
-
-/// Does Windows start the cat at sign-in (from this exe)?
-pub fn autostart() -> bool {
-    let Some(v) = run_value() else { return false };
-    let Ok(me) = std::env::current_exe() else { return false };
-    v.to_lowercase().contains(&me.display().to_string().to_lowercase())
-}
-
-pub fn set_autostart(on: bool) -> bool {
-    unsafe {
-        let mut key: HKEY = 0;
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_WRITE, &mut key) != 0 {
-            return false;
-        }
-        let ok = if on {
-            let Ok(exe) = std::env::current_exe() else {
-                RegCloseKey(key);
-                return false;
-            };
-            let value = wide(&format!("\"{}\" {ARG}", exe.display()));
-            RegSetValueExW(key, wide(RUN_VALUE).as_ptr(), 0, REG_SZ, value.as_ptr() as *const u8, (value.len() * 2) as u32) == 0
-        } else {
-            let r = RegDeleteValueW(key, wide(RUN_VALUE).as_ptr());
-            r == 0 || r == 2
-        };
-        RegCloseKey(key);
-        ok
-    }
-}
 
 // ---- time ------------------------------------------------------------------------------------
 
@@ -440,10 +211,12 @@ fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+static HOUSE_TICKETS: AtomicU32 = AtomicU32::new(1);
+
 fn new_house_ticket() -> u32 {
     let counter = HOUSE_TICKETS.fetch_add(1, Ordering::Relaxed);
-    let pid = unsafe { GetCurrentProcessId() };
-    let ticket = pid.rotate_left(11) ^ unsafe { GetTickCount() } ^ counter.rotate_left(19);
+    let pid = std::process::id();
+    let ticket = pid.rotate_left(11) ^ house::tick() ^ counter.rotate_left(19);
     ticket.max(1)
 }
 
@@ -460,43 +233,11 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// Local hour of the day and local day number.
 pub(super) fn local_time() -> (f32, i64) {
-    let mut st = SYSTEMTIME::default();
-    unsafe { GetLocalTime(&mut st) };
-    let hour = st.wHour as f32 + st.wMinute as f32 / 60.0 + st.wSecond as f32 / 3600.0;
-    (hour, days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64))
+    let t = sys::local_now();
+    let hour = t.hour as f32 + t.minute as f32 / 60.0 + t.second as f32 / 3600.0;
+    (hour, days_from_civil(t.year as i64, t.month as i64, t.day as i64))
 }
 
-// ---- menu ------------------------------------------------------------------------------------
-
-struct Menu(HMENU);
-
-impl Menu {
-    fn new() -> Self {
-        Self(unsafe { CreatePopupMenu() })
-    }
-    fn item(&self, id: u32, text: &str, checked: bool, radio: bool) {
-        let mut flags = MF_STRING;
-        if checked {
-            flags |= MF_CHECKED;
-        }
-        if radio {
-            flags |= MFT_RADIOCHECK;
-        }
-        unsafe { AppendMenuW(self.0, flags, id as usize, wide(text).as_ptr()) };
-    }
-    fn grayed(&self, id: u32, text: &str) {
-        unsafe { AppendMenuW(self.0, MF_STRING | MF_GRAYED, id as usize, wide(text).as_ptr()) };
-    }
-    fn label(&self, text: &str) {
-        self.grayed(0, text);
-    }
-    fn separator(&self) {
-        unsafe { AppendMenuW(self.0, MF_SEPARATOR, 0, std::ptr::null()) };
-    }
-    fn submenu(&self, text: &str, sub: Menu) {
-        unsafe { AppendMenuW(self.0, MF_POPUP, sub.0 as usize, wide(text).as_ptr()) };
-    }
-}
 
 /// What she is doing, for the menu and the tooltip ("Minka schläft").
 fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
@@ -623,7 +364,7 @@ fn cat_settings(c: &Config) -> Settings {
 
 fn new_seed() -> u64 {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
-    let mut x = t ^ (unsafe { GetCurrentProcessId() } as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut x = t ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15;
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
     x ^= x >> 33;
@@ -632,9 +373,10 @@ fn new_seed() -> u64 {
 
 // ---- the tray icon: a cat's head in her colour ------------------------------------------------
 
-/// `looking`: a small blue dot while the AI looks at the screen next to her.
-fn make_icon(size: i32, coat: usize, looking: bool) -> HICON {
-    let s = size.max(16) as usize;
+/// `size`×`size` BGRA with straight alpha. `looking`: a small blue dot while the AI looks at
+/// the screen next to her.
+fn tray_icon(size: usize, coat: usize, looking: bool) -> Vec<u8> {
+    let s = size.max(16);
     let c = COATS[coat % COATS.len()].base;
     let rgb = [(c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8];
     let mut bgra = super::icon_bgra(s, rgb);
@@ -659,24 +401,15 @@ fn make_icon(size: i32, coat: usize, looking: bool) -> HICON {
             }
         }
     }
-    let mask = vec![0u8; s.div_ceil(16) * 2 * s];
-    unsafe {
-        let color = CreateBitmap(s as i32, s as i32, 1, 32, bgra.as_ptr() as *const std::ffi::c_void);
-        let mask = CreateBitmap(s as i32, s as i32, 1, 1, mask.as_ptr() as *const std::ffi::c_void);
-        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-        let icon = CreateIconIndirect(&info);
-        DeleteObject(color);
-        DeleteObject(mask);
-        icon
-    }
+    bgra
 }
 
 // ---- the app ---------------------------------------------------------------------------------
 
 struct Audio {
-    out: crate::sound::SoundOut,
-    stream: Arc<crate::sound::Stream>,
-    sessions: Option<crate::sound::SessionWatch>,
+    out: sys::SoundOut,
+    stream: Arc<sys::Stream>,
+    sessions: Option<sys::SessionWatch>,
     others: bool,
     checked: Instant,
 }
@@ -699,7 +432,7 @@ struct Companion {
 }
 
 impl Companion {
-    fn open(slot: u8, dir: &Path, class: &[u16], desk: &windmill_cat::world::Desk, template: &Config, now: f64) -> Result<Self, String> {
+    fn open(slot: u8, dir: &Path, shell: &Shell, desk: &windmill_cat::world::Desk, template: &Config, now: f64) -> Result<Self, String> {
         let path = dir.join(format!("katze-{slot}.ini"));
         let mut cfg = Config::load(&path);
         if cfg.seed == 0 {
@@ -714,7 +447,7 @@ impl Companion {
         let memory_path = dir.join(format!("katze-{slot}-gedaechtnis.txt"));
         let memory = std::fs::read_to_string(&memory_path).ok();
         let cat = Cat::new(cat_settings(&cfg), &Self::scale_desk(desk, template.size, cfg.size), memory.as_deref(), now);
-        let sprite = Sprite::new(class, slot as isize)?;
+        let sprite = shell.sprite(Role::Cat(slot))?;
         sprite.exclude_from_capture(template.hide_from_capture);
         Ok(Self { slot, cfg, cat, sprite, toy_sprites: Vec::new(), memory_path, pressing: false })
     }
@@ -733,7 +466,7 @@ impl Companion {
         }
     }
 
-    fn frame(&mut self, dt: f32, input: &Input, toy_class: &[u16], exclude: bool, toy_img: &mut Image) {
+    fn frame(&mut self, dt: f32, input: &Input, shell: &Shell, exclude: bool, toy_img: &mut Image) {
         self.cat.update(dt, input);
         let opacity = self.cat.opacity();
         match self.cat.render() {
@@ -747,7 +480,7 @@ impl Companion {
             let window = if let Some(i) = self.toy_sprites.iter().position(|(id, _)| *id == toy.id) {
                 &mut self.toy_sprites[i].1
             } else {
-                let Ok(sprite) = Sprite::new(toy_class, 0) else { continue };
+                let Ok(sprite) = shell.sprite(Role::Toy(0)) else { continue };
                 sprite.exclude_from_capture(exclude);
                 self.toy_sprites.push((toy.id, sprite));
                 &mut self.toy_sprites.last_mut().unwrap().1
@@ -770,7 +503,8 @@ enum HouseAction {
 }
 
 struct App {
-    ctrl: HWND,
+    /// The system side: windows, tray, events.
+    shell: Shell,
     cfg: Config,
     cfg_path: PathBuf,
     cfg_stamp: Option<SystemTime>,
@@ -780,12 +514,7 @@ struct App {
     sprite: Sprite,
     toys: Vec<(u32, Sprite)>,
     toy_img: Image,
-    toy_class: Vec<u16>,
-    icon: HICON,
-    tray: bool,
     tip: String,
-    hooks: Vec<HWINEVENTHOOK>,
-    power: HANDLE,
     hotkey: bool,
     audio: Option<Audio>,
     mono: Vec<f32>,
@@ -793,7 +522,7 @@ struct App {
     input: Input,
     /// Tells typing from mouse use (never which key).
     typing: Typing,
-    last_cursor: POINT,
+    last_cursor: (i32, i32),
     last_button: bool,
     pressing_cat: bool,
     last_frame: Instant,
@@ -806,7 +535,6 @@ struct App {
     screen: windmill_cat::slide::Screen,
     away: bool,
     display_off: bool,
-    timer: HANDLE,
     quit: bool,
     ki: Ki,
     /// The thought bubble: its window, picture, anchor point and since when / how long.
@@ -818,7 +546,6 @@ struct App {
     bubble_time: Option<(Instant, f32)>,
     looking: bool,
     visitor: Option<Visitor>,
-    companion_class: Vec<u16>,
     companions: Vec<Companion>,
     social: windmill_cat::encounter::SocialGroup,
     social_path: PathBuf,
@@ -827,9 +554,9 @@ struct App {
     schedule: Schedule,
     /// The menu asked for a guest right now.
     invite_now: bool,
-    house_link: Option<HouseLink>,
+    house_link: Option<house::Link>,
     /// For the light only, also when she does not live there: the link, and the room's last sign.
-    house_watch: Option<HouseLink>,
+    house_watch: Option<house::Link>,
     house_seen: Option<u32>,
     handoff: Option<Handoff>,
     house_try_at: u32,
@@ -846,61 +573,25 @@ struct App {
     icons_coming: Option<Receiver<Vec<Icon>>>,
 }
 
+/// `--katze`: her own process. `--katze --beenden` (or `--quit`) sends her away for good.
 pub fn run() {
     crate::i18n::set_language(crate::settings::Settings::load(&settings::path()).language);
-    let args: Vec<String> = std::env::args().skip(2).collect();
+    let args: Vec<String> = std::env::args().skip_while(|a| a != ARG).skip(1).collect();
     if args.iter().any(|a| a == "--beenden" || a == "--quit") {
         set_wanted(false);
-        stop();
+        sys::stop();
         return;
     }
     set_wanted(true);
-    if crate::install::cat_to_wallpaper() {
-        return;
-    }
-    unsafe {
-        let mutex = CreateMutexW(std::ptr::null(), 0, wide(MUTEX).as_ptr());
-        if mutex != 0 && GetLastError() == ERROR_ALREADY_EXISTS {
-            // She is here already: she comes when called.
-            let h = running();
-            if h != 0 {
-                PostMessageW(h, WM_CALL, 0, 0);
-            }
-            return;
-        }
-        // The mutex lives as long as the process.
-        CoInitializeEx(std::ptr::null_mut(), 0);
-    }
-    if !per_monitor_dpi() {
-        unsafe { SetProcessDPIAware() };
-    }
+    // She is here already (then she comes over), or a running wallpaper took her in.
+    let Some(_instance) = sys::claim() else { return };
     live(false);
 }
 
-/// Her life as a thread of the wallpaper: the same windows and menu, no tray icon of her
-/// own. Returns when she is closed; false if she could not start.
-pub fn run_embedded() -> bool {
-    unsafe {
-        let mutex = CreateMutexW(std::ptr::null(), 0, wide(MUTEX).as_ptr());
-        if mutex != 0 && GetLastError() == ERROR_ALREADY_EXISTS {
-            // Another cat process is still on its way out: try again later.
-            CloseHandle(mutex);
-            return true;
-        }
-        CoInitializeEx(std::ptr::null_mut(), 0);
-        // Per thread, so the wallpaper's own windows keep their setting.
-        per_monitor_dpi();
-        let started = live(true);
-        if mutex != 0 {
-            CloseHandle(mutex);
-        }
-        started
-    }
-}
-
-fn live(embedded: bool) -> bool {
+/// Her life until she is closed. False if she could not start.
+pub(super) fn live(embedded: bool) -> bool {
     init_log();
-    log(&format!("Katze startet (Version {})", crate::install::VERSION));
+    log(&format!("Katze startet (Version {})", sys::VERSION));
     match App::new(embedded) {
         Ok(mut app) => {
             app.run();
@@ -908,35 +599,10 @@ fn live(embedded: bool) -> bool {
         }
         Err(e) => {
             log(&format!("Start fehlgeschlagen: {e}"));
-            crate::app::message_box(&format!("{}\n{e}", tr("Die Katze konnte nicht starten:", "The cat could not start:")), true);
+            sys::message_box(&format!("{}\n{e}", tr("Die Katze konnte nicht starten:", "The cat could not start:")), true);
             false
         }
     }
-}
-
-fn register_class(name: &str, proc_: WNDPROC, cursor: usize) -> Result<Vec<u16>, String> {
-    let class = wide(name);
-    unsafe {
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
-            lpfnWndProc: Some(proc_),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: GetModuleHandleW(std::ptr::null()),
-            hIcon: 0,
-            hCursor: if cursor != 0 { LoadCursorW(0, cursor as *const u16) } else { 0 },
-            hbrBackground: 0,
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class.as_ptr(),
-            hIconSm: 0,
-        };
-        // 1410: the class is there from an earlier life in this process.
-        if RegisterClassExW(&wc) == 0 && GetLastError() != 1410 {
-            return Err(format!("RegisterClassExW {name}: {}", GetLastError()));
-        }
-    }
-    Ok(class)
 }
 
 impl App {
@@ -959,16 +625,7 @@ impl App {
         let cfg_stamp = std::fs::metadata(&cfg_path).and_then(|m| m.modified()).ok();
         let mem_path = dir.join(MEMORY_FILE);
 
-        let ctrl_class = register_class(CTRL_CLASS, ctrl_proc, 0)?;
-        let cat_class = register_class(CAT_CLASS, cat_proc, IDC_HAND)?;
-        let toy_class = register_class(TOY_CLASS, toy_proc, IDC_HAND)?;
-        let ctrl = unsafe {
-            CreateWindowExW(0, ctrl_class.as_ptr(), wide("Windmühle Katze").as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, 0, 0, GetModuleHandleW(std::ptr::null()), std::ptr::null_mut())
-        };
-        if ctrl == 0 {
-            return Err(format!("CreateWindowExW: {}", unsafe { GetLastError() }));
-        }
-        TASKBAR_CREATED.with(|t| t.set(unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) }));
+        let shell = Shell::new(embedded)?;
 
         let now = unix_now();
         let mut watch = DeskWatch::new(cfg.size, cfg.primary_only);
@@ -976,42 +633,23 @@ impl App {
         log(&format!("{} Monitor(e), {} Fenster", desk.monitors.len(), desk.windows.len()));
         let memory = std::fs::read_to_string(&mem_path).ok();
         let cat = Cat::new(cat_settings(&cfg), &desk, memory.as_deref(), now);
-        let sprite = Sprite::new(&cat_class, 0)?;
+        let sprite = shell.sprite(Role::Cat(0))?;
         sprite.exclude_from_capture(cfg.hide_from_capture);
 
-        let hooks = unsafe {
-            let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-            vec![
-                SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0, win_event, 0, 0, flags),
-                SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, 0, win_event, 0, 0, flags),
-                SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, 0, win_event, 0, 0, flags),
-                SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, 0, win_event, 0, 0, flags),
-                SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, 0, win_event, 0, 0, flags),
-            ]
-        };
-        let power = unsafe { RegisterPowerSettingNotification(ctrl, &GUID_CONSOLE_DISPLAY_STATE, 0) };
-        let timer = unsafe {
-            let t = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-            if t != 0 {
-                t
-            } else {
-                CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0, TIMER_ALL_ACCESS)
-            }
-        };
-        let tick = unsafe { GetTickCount() };
-        let ki = Ki::new(ctrl, &dir, &cfg);
-        let bubble = Sprite::new(&toy_class, -1)?;
+        let tick = shell.sample().tick;
+        let ki = Ki::new(shell.notifier(), &dir, &cfg);
+        let bubble = shell.sprite(Role::Other(-1))?;
         bubble.exclude_from_capture(cfg.hide_from_capture);
-        let mut dragon = match DragonHost::new(&toy_class, &dir, cfg.seed, cfg.hide_from_capture) {
+        let mut dragon = match DragonHost::new(&shell, &dir, cfg.seed, cfg.hide_from_capture) {
             Ok(d) => Some(d),
             Err(e) => { log(&format!("Dragon window: {e}")); None }
         };
         if let Some(d) = dragon.as_mut() { d.set_frequency(cfg.dragon_frequency); }
-        let slide = match SlideHost::new(&toy_class, &dir, cfg.seed, cfg.slide_frequency, cfg.hide_from_capture, unix_now()) {
+        let slide = match SlideHost::new(&shell, &dir, cfg.seed, cfg.slide_frequency, cfg.hide_from_capture, unix_now()) {
             Ok(s) => Some(s),
             Err(e) => { log(&format!("Slide window: {e}")); None }
         };
-        let house_link = if cfg.live_in_cat_house { HouseLink::open() } else { None };
+        let house_link = if cfg.live_in_cat_house { house::Link::open() } else { None };
         let social_path = dir.join("katze-beziehungen.txt");
         let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::encounter::SocialGroup::default, |s| windmill_cat::encounter::SocialGroup::load(&s));
         let schedule = {
@@ -1023,8 +661,7 @@ impl App {
             s
         };
         let mut app = App {
-            ctrl,
-            icon: make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) * 2, cfg.coat, false),
+            shell,
             cfg,
             cfg_path,
             cfg_stamp,
@@ -1034,18 +671,14 @@ impl App {
             sprite,
             toys: Vec::new(),
             toy_img: Image::default(),
-            toy_class,
-            tray: false,
             tip: String::new(),
-            hooks,
-            power,
             hotkey: false,
             audio: None,
             mono: Vec::new(),
             stereo: Vec::new(),
             input: Input::default(),
             typing: Typing::new(tick),
-            last_cursor: POINT::default(),
+            last_cursor: (0, 0),
             last_button: false,
             pressing_cat: false,
             last_frame: Instant::now(),
@@ -1058,7 +691,6 @@ impl App {
             screen: windmill_cat::slide::Screen::Desktop,
             away: false,
             display_off: false,
-            timer,
             quit: false,
             ki,
             bubble,
@@ -1069,7 +701,6 @@ impl App {
             bubble_time: None,
             looking: false,
             visitor: None,
-            companion_class: cat_class,
             companions: Vec::new(),
             social,
             social_path,
@@ -1079,10 +710,10 @@ impl App {
             schedule,
             invite_now: false,
             house_link,
-            house_watch: HouseLink::open(),
+            house_watch: house::Link::open(),
             house_seen: None,
             handoff: None,
-            house_try_at: house_link::tick(),
+            house_try_at: house::tick(),
             last_house_clicks: 0,
             pending_house_actions: Vec::new(),
             embedded,
@@ -1092,7 +723,7 @@ impl App {
             last_icons: Instant::now() - (ICONS_EVERY - Duration::from_secs(5)),
             icons_coming: None,
         };
-        crate::theme::refresh_saved();
+        app.refresh_icon();
         app.refresh_companions();
         app.apply_hotkey();
         app.apply_sound();
@@ -1133,35 +764,11 @@ impl App {
     }
 
     fn wait(&self, d: Duration) {
-        unsafe {
-            let ms = d.as_millis().min(1000) as u32;
-            if self.timer != 0 {
-                let due = -((d.as_nanos() / 100).max(1) as i64);
-                SetWaitableTimer(self.timer, &due, 0, std::ptr::null(), std::ptr::null(), 0);
-                MsgWaitForMultipleObjectsEx(1, &self.timer, ms + 20, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            } else {
-                MsgWaitForMultipleObjectsEx(0, std::ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            }
-        }
+        self.shell.wait(d);
     }
 
     fn pump(&mut self) {
-        unsafe {
-            let mut msg: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT {
-                    self.quit = true;
-                }
-                // Tab, Enter and Escape in the chat window.
-                let dlg = chat::window();
-                if dlg != 0 && IsDialogMessageW(dlg, &mut msg) != 0 {
-                    continue;
-                }
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
-        let events = take_events();
+        let events = self.shell.pump();
         if !events.is_empty() {
             self.sample_input();
         }
@@ -1173,11 +780,8 @@ impl App {
     fn handle(&mut self, e: Ev) {
         let input = self.input;
         match e {
-            Ev::Tray(m) => {
-                if m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_CONTEXTMENU {
-                    self.show_menu();
-                }
-            }
+            Ev::Menu => self.show_menu(),
+            Ev::Command(id) => self.command(id),
             Ev::CatDown(0) => {
                 self.pressing_cat = true;
                 self.cat.event(Event::Press(input.cursor), &input);
@@ -1198,7 +802,6 @@ impl App {
                     c.cat.event(Event::Release(input.cursor), &input);
                 }
             }
-            Ev::CatMenu => self.show_menu(),
             Ev::ToyDown(id) => {
                 self.cat.event(Event::ToyPress(id), &input);
             }
@@ -1233,7 +836,7 @@ impl App {
             }
             Ev::Quit => self.quit = true,
             Ev::Taskbar => {
-                self.tray = false;
+                self.shell.tray_lost();
                 self.add_tray();
             }
             Ev::EndSession => self.save_memory(),
@@ -1248,31 +851,24 @@ impl App {
     // ---- input ----------------------------------------------------------------------------
 
     fn sample_input(&mut self) {
-        unsafe {
-            let mut p = POINT::default();
-            GetCursorPos(&mut p);
-            let swap = GetSystemMetrics(SM_SWAPBUTTON) != 0;
-            let button = GetAsyncKeyState(if swap { VK_RBUTTON } else { VK_LBUTTON }) as u16 & 0x8000 != 0;
-            let mut lii = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
-            GetLastInputInfo(&mut lii);
-            let tick = GetTickCount();
-            let mouse = p.x != self.last_cursor.x || p.y != self.last_cursor.y || button != self.last_button;
-            let keys = self.typing.sample(tick, lii.dwTime, mouse);
-            self.last_cursor = p;
-            self.last_button = button;
-            let (hour, day) = local_time();
-            self.input = Input {
-                now: unix_now(),
-                hour,
-                day,
-                cursor: v2(p.x as f32, p.y as f32),
-                button,
-                idle: tick.wrapping_sub(lii.dwTime) as f32 / 1000.0,
-                keys,
-                fullscreen: self.fullscreen,
-                away: self.away || self.display_off,
-            };
-        }
+        let now = self.shell.sample();
+        let (x, y) = now.cursor;
+        let mouse = now.cursor != self.last_cursor || now.button != self.last_button;
+        let keys = self.typing.sample(now.tick, now.last_input, mouse);
+        self.last_cursor = now.cursor;
+        self.last_button = now.button;
+        let (hour, day) = local_time();
+        self.input = Input {
+            now: unix_now(),
+            hour,
+            day,
+            cursor: v2(x as f32, y as f32),
+            button: now.button,
+            idle: now.tick.wrapping_sub(now.last_input) as f32 / 1000.0,
+            keys,
+            fullscreen: self.fullscreen,
+            away: self.away || self.display_off,
+        };
     }
 
     // ---- one frame --------------------------------------------------------------------------
@@ -1292,7 +888,7 @@ impl App {
         // one in front.
         let fullscreen = self.input.away || self.watch.screen() != windmill_cat::slide::Screen::Desktop || self.watch.anything_fills_a_screen();
         // The first time she has to be able to say what that was.
-        let explainable = self.cfg.push_explained || self.embedded || self.tray;
+        let explainable = self.cfg.push_explained || self.embedded || self.shell.tray_shown();
         let facts = hand::facts(self.cfg.push_pointer, fullscreen, self.input.keys, explainable);
         let now = self.born.elapsed().as_secs_f64();
         if self.paw.strike(now, nudge, &hand, hand::area(hand.pointer), facts).is_ok() && !self.cfg.push_explained {
@@ -1339,7 +935,7 @@ impl App {
             self.last_slow = Instant::now();
             self.screen = self.watch.screen();
             self.fullscreen = self.screen != windmill_cat::slide::Screen::Desktop;
-            self.away = crate::desktop::locked() || unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+            self.away = sys::away();
             self.input.fullscreen = self.fullscreen;
             self.input.away = self.away || self.display_off;
             self.check_config_file();
@@ -1388,9 +984,9 @@ impl App {
         }
         if self.ki.active() {
             let rect = match self.handoff {
-                Some(_) => self.house_position().filter(|p| !p.inside).map_or(RECT::default(), |p| {
+                Some(_) => self.house_position().filter(|p| !p.inside).map_or(ScreenRect::default(), |p| {
                     let z = p.zoom as i32;
-                    RECT { left: p.x - 12 * z, top: p.y - 20 * z, right: p.x + 12 * z, bottom: p.y + z }
+                    ScreenRect { left: p.x - 12 * z, top: p.y - 20 * z, right: p.x + 12 * z, bottom: p.y + z }
                 }),
                 None => self.sprite.rect(),
             };
@@ -1437,7 +1033,7 @@ impl App {
             if self.companions.iter().any(|c| c.slot == slot) {
                 continue;
             }
-            match Companion::open(slot, dir, &self.companion_class, desk, &self.cfg, self.input.now.max(unix_now())) {
+            match Companion::open(slot, dir, &self.shell, desk, &self.cfg, self.input.now.max(unix_now())) {
                 Ok(c) => self.companions.push(c),
                 Err(e) => log(&format!("Companion {slot}: {e}")),
             }
@@ -1479,7 +1075,7 @@ impl App {
             }
         }
         for c in &mut self.companions {
-            c.frame(dt, &self.input, &self.toy_class, self.cfg.hide_from_capture, &mut self.toy_img);
+            c.frame(dt, &self.input, &self.shell, self.cfg.hide_from_capture, &mut self.toy_img);
         }
     }
 
@@ -1525,10 +1121,10 @@ impl App {
     /// While the cat house wallpaper runs, the desktop cats get its light.
     fn light_cats(&mut self) {
         // A read that meets the writer fails; the last report then still counts.
-        if let Some(report) = self.house_watch.as_ref().and_then(HouseLink::report) {
+        if let Some(report) = self.house_watch.as_ref().and_then(house::Link::report) {
             self.house_seen = (!report.rooms.is_empty()).then_some(report.tick);
         }
-        let now = house_link::tick();
+        let now = house::tick();
         let on = self.house_seen.is_some_and(|tick| now.wrapping_sub(tick) < crate::house_protocol::TIMEOUT_MS);
         for cat in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)) {
             cat.room_light = on;
@@ -1544,7 +1140,7 @@ impl App {
     fn house_frame(&mut self) {
         let Some(link) = self.house_link.as_ref() else { return };
         let report = link.report();
-        let now = house_link::tick();
+        let now = house::tick();
         if let Some(p) = report.as_ref().filter(|r| r.fresh(now)).and_then(|r| r.resident) {
             if let Some(handoff) = self.handoff.as_ref().filter(|h| h.ticket == p.ticket && h.intent() == Intent::Enter) {
                 self.cat.house_memory.learn_from(p.memory);
@@ -1673,7 +1269,7 @@ impl App {
             }
             let st = cat_settings(&self.cfg);
             let home = Home { settings: &st, desk: &desk, at: self.cat.pos(), now: unix_now() };
-            match Sprite::new(&self.toy_class, -2) {
+            match self.shell.sprite(Role::Other(-2)) {
                 Ok(sprite) => {
                     sprite.exclude_from_capture(self.cfg.hide_from_capture);
                     log(&format!("Besuch kommt: {:?}, bleibt {} min", invitation.who, (invitation.stay / 60.0) as u32));
@@ -1725,7 +1321,7 @@ impl App {
         for toy in &self.cat.toys {
             let i = match self.toys.iter().position(|(id, _)| *id == toy.id) {
                 Some(i) => i,
-                None => match Sprite::new(&self.toy_class, toy.id as isize) {
+                None => match self.shell.sprite(Role::Toy(toy.id)) {
                     Ok(s) => {
                         s.exclude_from_capture(self.cfg.hide_from_capture);
                         self.toys.push((toy.id, s));
@@ -1790,20 +1386,23 @@ impl App {
     }
 
     fn refresh_theme(&mut self) {
-        crate::theme::refresh_saved();
-        crate::theme::redraw(chat::window());
+        self.shell.refresh_theme();
         if self.bubble_time.is_some() {
-            let pos = self.house_position().map_or_else(|| self.cat.pos(), |p| v2(p.x as f32, p.y as f32));
-            let dpi = unsafe { monitor_dpi(MonitorFromPoint(POINT { x: pos.x as i32, y: pos.y as i32 }, super::desk::MONITOR_DEFAULTTONEAREST)) };
-            self.bubble_anchor = bubble::render(&self.bubble_text, dpi as f32 / 96.0, &mut self.bubble_img);
+            let scale = self.bubble_scale();
+            self.bubble_anchor = bubble::render(&self.bubble_text, scale, &mut self.bubble_img);
         }
+    }
+
+    /// The scale of the screen her head is on, for the thought bubble.
+    fn bubble_scale(&self) -> f32 {
+        let pos = self.house_position().map_or_else(|| self.cat.pos(), |p| v2(p.x as f32, p.y as f32));
+        sys::scale_at((pos.x as i32, pos.y as i32))
     }
 
     fn show_bubble(&mut self, text: &str) {
         self.bubble_text = text.to_owned();
-        let pos = self.house_position().map_or_else(|| self.cat.pos(), |p| v2(p.x as f32, p.y as f32));
-        let dpi = unsafe { monitor_dpi(MonitorFromPoint(POINT { x: pos.x as i32, y: pos.y as i32 }, super::desk::MONITOR_DEFAULTTONEAREST)) };
-        self.bubble_anchor = bubble::render(text, dpi as f32 / 96.0, &mut self.bubble_img);
+        let scale = self.bubble_scale();
+        self.bubble_anchor = bubble::render(text, scale, &mut self.bubble_img);
         let life = (5.0 + text.chars().count() as f32 * 0.07).min(11.0);
         self.bubble_time = Some((Instant::now(), life));
         self.bubble.raise();
@@ -1811,7 +1410,7 @@ impl App {
     }
 
     fn sound(&mut self, dt: f32) {
-        const RATE: usize = crate::sound::RATE as usize;
+        const RATE: usize = sys::RATE as usize;
         let want = match &self.audio {
             Some(a) => ((0.12 - a.stream.buffered_seconds()).max(0.0) * RATE as f32) as usize,
             None => (dt * RATE as f32) as usize,
@@ -1876,26 +1475,18 @@ impl App {
     fn apply_sound(&mut self) {
         let want = self.cfg.sounds || self.cfg.play_sounds || self.companions.iter().any(|c| c.cfg.sounds || c.cfg.play_sounds);
         if want && self.audio.is_none() {
-            let out = crate::sound::SoundOut::new(self.cfg.volume);
+            let out = sys::SoundOut::new(self.cfg.volume);
             let stream = out.add_stream();
-            self.audio = Some(Audio { out, stream, sessions: crate::sound::SessionWatch::new(), others: false, checked: Instant::now() });
+            self.audio = Some(Audio { out, stream, sessions: sys::SessionWatch::new(), others: false, checked: Instant::now() });
         } else if !want {
             self.audio = None;
         }
     }
 
     fn apply_hotkey(&mut self) {
-        unsafe {
-            if self.hotkey {
-                UnregisterHotKey(self.ctrl, HOTKEY_HIDE);
-                self.hotkey = false;
-            }
-            if self.cfg.hotkey {
-                self.hotkey = RegisterHotKey(self.ctrl, HOTKEY_HIDE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'K' as u32) != 0;
-                if !self.hotkey {
-                    log("Strg+Alt+K ist schon belegt");
-                }
-            }
+        self.hotkey = self.shell.set_hotkey(self.cfg.hotkey);
+        if self.cfg.hotkey && !self.hotkey {
+            log(&format!("{} ist schon belegt", sys::HOTKEY_LABEL.0));
         }
     }
 
@@ -1938,8 +1529,8 @@ impl App {
         }
         if self.cfg.live_in_cat_house != old.live_in_cat_house {
             if self.cfg.live_in_cat_house {
-                self.house_link = HouseLink::open();
-                self.house_try_at = house_link::tick();
+                self.house_link = house::Link::open();
+                self.house_try_at = house::tick();
             } else if let Some(h) = self.handoff.as_mut() {
                 h.leave();
             } else {
@@ -2051,13 +1642,9 @@ impl App {
     }
 
     fn refresh_icon(&mut self) {
-        unsafe { DestroyIcon(self.icon) };
-        self.icon = make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) * 2, self.cfg.coat, self.looking);
-        if self.tray {
-            self.tip = self.status();
-            let d = self.tray_data();
-            unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
-        }
+        self.tip = self.status();
+        let (coat, looking) = (self.cfg.coat, self.looking);
+        self.shell.set_icon(&|size| tray_icon(size, coat, looking), &self.tip);
     }
 
     fn mood_line(&self) -> String {
@@ -2089,77 +1676,54 @@ impl App {
         format!("{}: {}", tr("Stimmung", "Mood"), parts.join(", "))
     }
 
-    fn tray_data(&self) -> NOTIFYICONDATAW {
-        let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-        d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        d.hWnd = self.ctrl;
-        d.uID = 1;
-        d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        d.uCallbackMessage = WM_TRAY;
-        d.hIcon = self.icon;
-        for (dst, src) in d.szTip.iter_mut().zip(self.tip.encode_utf16().take(127)) {
-            *dst = src;
-        }
-        d
+    /// The menu for the tray where the tray keeps it (on Linux), else nothing.
+    fn tray_menu(&self) -> Option<Item> {
+        self.shell.tray_wants_menu().then(|| self.build_menu())
     }
 
     fn add_tray(&mut self) {
-        if self.embedded {
+        self.tip = self.status();
+        if !self.shell.add_tray(&self.tip) {
+            if !self.embedded {
+                log("Symbol im Infobereich: noch nicht möglich");
+            }
             return;
         }
-        self.tip = self.status();
-        let d = self.tray_data();
-        self.tray = unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0;
-        if !self.tray {
-            log("Symbol im Infobereich: noch nicht möglich");
+        let menu = self.tray_menu();
+        if menu.is_some() {
+            self.shell.update_tray(&self.tip, menu);
         }
     }
 
     fn update_tray(&mut self) {
-        if !self.tray {
+        if self.embedded {
+            return;
+        }
+        if !self.shell.tray_shown() {
             self.add_tray();
             return;
         }
         let tip = self.status();
-        if tip != self.tip {
+        let menu = self.tray_menu();
+        if tip != self.tip || menu.is_some() {
             self.tip = tip;
-            let d = self.tray_data();
-            unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+            self.shell.update_tray(&self.tip, menu);
         }
     }
 
     fn notify(&self, title: &str, text: &str) {
-        if self.embedded {
-            if let Ok(mut n) = NOTE.lock() {
-                *n = Some((title.to_string(), text.to_string()));
-            }
-            return;
-        }
-        if !self.tray {
-            return;
-        }
-        let mut d = self.tray_data();
-        d.uFlags |= NIF_INFO;
-        for (dst, src) in d.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
-            *dst = src;
-        }
-        for (dst, src) in d.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
-            *dst = src;
-        }
-        d.dwInfoFlags = 0x10; // NIIF_NOSOUND, no icon
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+        self.shell.notify(title, text, &self.tip);
     }
 
-    fn show_menu(&mut self) {
-        crate::theme::refresh_saved();
-        crate::theme::menu();
-        let c = self.cfg.clone();
-        let root = Menu::new();
+    /// Her menu: the same on every system, shown as a popup or kept by the tray.
+    fn build_menu(&self) -> Item {
+        let c = &self.cfg;
+        let mut root = Menu::new();
         root.label(&self.status());
         root.label(&self.mood_line());
         root.separator();
 
-        let play = Menu::new();
+        let mut play = Menu::new();
         play.item(ID_FEATHER, tr("Federangel", "Feather wand"), false, false);
         play.item(ID_LASER, tr("Laserpunkt", "Laser dot"), false, false);
         play.item(ID_BALL, tr("Ball", "Ball"), false, false);
@@ -2181,89 +1745,94 @@ impl App {
         }
         root.item(ID_CALL, tr("Rufen", "Call her"), false, false);
         let hide = if self.cat.hidden { tr("Aufwecken", "Wake her up") } else { tr("Ins Körbchen schicken", "Send her to her basket") };
-        let hide = if self.hotkey { format!("{hide}\t{}", tr("Strg+Alt+K", "Ctrl+Alt+K")) } else { hide.to_string() };
+        let hide = if self.hotkey { format!("{hide}\t{}", tr(sys::HOTKEY_LABEL.0, sys::HOTKEY_LABEL.1)) } else { hide.to_string() };
         root.item(ID_HIDE, &hide, false, false);
         root.separator();
         root.item(ID_PUSH, tr("Katze darf den Mauszeiger schubsen", "The cat may push the mouse pointer"), c.push_pointer, false);
         root.label(tr("Selten und nur ein Stück, nie beim Klicken, Tippen oder Spielen", "Rarely and only a little, never while you click, type or play"));
         root.separator();
 
-        let set = Menu::new();
-        let size = Menu::new();
+        let mut set = Menu::new();
+        let mut size = Menu::new();
         for (i, (s, (de, en))) in SIZE_CHOICES.iter().zip([("Klein", "Small"), ("Normal", "Normal"), ("Groß", "Large"), ("Sehr groß", "Very large")]).enumerate() {
             size.item(ID_SIZE + i as u32, tr(de, en), (c.size - s).abs() < 0.01, true);
         }
         set.submenu(tr("Größe", "Size"), size);
-        let coat = Menu::new();
+        let mut coat = Menu::new();
         for (i, co) in COATS.iter().enumerate() {
             coat.item(ID_COAT + i as u32, tr(co.name_de, co.name_en), c.coat % COATS.len() == i, true);
         }
         set.submenu(tr("Fell", "Coat"), coat);
-        let character = Menu::new();
+        let mut character = Menu::new();
         let chosen = Character::parse(&c.character);
         for (i, k) in Character::ALL.iter().enumerate() {
             let (de, en) = character_label(*k);
             character.item(ID_CHARACTER + i as u32, tr(de, en), chosen == *k, true);
         }
         set.submenu(tr("Charakter", "Personality"), character);
-        let sens = Menu::new();
+        let mut sens = Menu::new();
         for (i, (de, en)) in [("Nie beleidigt", "Never offended"), ("Gelassen", "Relaxed"), ("Normal", "Normal"), ("Diva", "Diva")].iter().enumerate() {
             sens.item(ID_SENS + i as u32, tr(de, en), c.sensitivity == SENSITIVITIES[i], true);
         }
         set.submenu(tr("Empfindlichkeit", "Sensitivity"), sens);
-        let snd = Menu::new();
+        let mut snd = Menu::new();
         snd.item(ID_SOUND_PLAY, tr("Beim Spielen", "While playing"), c.play_sounds, false);
         snd.item(ID_SOUND_ALWAYS, tr("Auch sonst (Schnurren, Miauen)", "At other times too (purring, meowing)"), c.sounds, false);
         set.submenu(tr("Töne", "Sounds"), snd);
-        let q = Menu::new();
+        let mut q = Menu::new();
         for (i, (de, en)) in [("Sparsam", "Light"), ("Normal", "Normal"), ("Hoch", "High")].iter().enumerate() {
             q.item(ID_QUALITY + i as u32, tr(de, en), c.quality as usize == i, true);
         }
         set.submenu(tr("Bildrate", "Frame rate"), q);
         set.separator();
-        set.item(ID_CAT_HOUSE, tr("Im Katzenhaus wohnen", "Live in the cat house"), c.live_in_cat_house, false);
+        if house::AVAILABLE {
+            set.item(ID_CAT_HOUSE, tr("Im Katzenhaus wohnen", "Live in the cat house"), c.live_in_cat_house, false);
+        }
         set.item(ID_GUESTS, tr("Besuch von anderen Katzen und Tieren", "Visits from other cats and animals"), c.visitors, false);
-        let guest_frequency = Menu::new();
+        let mut guest_frequency = Menu::new();
         for (i, (de, en)) in [("Selten (etwa alle 3 Stunden)", "Rare (about every 3 hours)"), ("Normal (etwa stündlich)", "Normal (about hourly)"), ("Öfter (etwa alle halbe Stunde)", "Often (about every half hour)")].iter().enumerate() {
             guest_frequency.item(ID_GUEST_FREQ + i as u32, tr(de, en), c.visit_frequency as usize == i, true);
         }
         set.submenu(tr("Häufigkeit der Besuche", "Visit frequency"), guest_frequency);
         set.item(ID_GUEST_NOW, tr("Jetzt Besuch einladen", "Invite a guest now"), false, false);
         set.item(ID_DRAGON, tr("Seltenen Drachenbesuch erlauben", "Allow rare dragon visits"), c.dragon, false);
-        let dragon_frequency = Menu::new();
+        let mut dragon_frequency = Menu::new();
         for (i,(de,en)) in [("Selten", "Rare"), ("Gelegentlich", "Occasional"), ("Etwas öfter", "A little more often")].iter().enumerate() {
             dragon_frequency.item(ID_DRAGON_FREQ+i as u32, tr(de,en), c.dragon_frequency as usize==i, true);
         }
         set.submenu(tr("Drachenbesuche", "Dragon visits"), dragon_frequency);
         set.item(ID_SLIDE, tr("Zufällige Katzen-Rutsche über den Bildschirm", "Random cat slide down the screen"), c.slide, false);
-        let slide_frequency = Menu::new();
+        let mut slide_frequency = Menu::new();
         for (i, (de, en)) in [("Selten (etwa alle 2 Stunden)", "Rare (about every 2 hours)"), ("Normal (etwa stündlich)", "Normal (about hourly)"), ("Öfter (etwa alle 30 Minuten)", "Often (about every 30 minutes)")].iter().enumerate() {
             slide_frequency.item(ID_SLIDE_FREQ + i as u32, tr(de, en), c.slide_frequency as usize == i, true);
         }
         set.submenu(tr("Häufigkeit der Rutsche", "Slide frequency"), slide_frequency);
         set.item(ID_SLIDE_FULLSCREEN, tr("Rutsche auch über Vollbild-Apps und Spielen (nie bei exklusivem Vollbild)", "Slide also over fullscreen apps and games (never over exclusive fullscreen)"), c.slide_fullscreen, false);
         set.item(ID_PRIMARY, tr("Nur auf dem Hauptmonitor", "Main monitor only"), c.primary_only, false);
-        set.item(ID_CAPTURE, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), c.hide_from_capture, false);
-        set.item(ID_HOTKEY, tr("Tastenkürzel Strg+Alt+K", "Shortcut Ctrl+Alt+K"), c.hotkey, false);
+        if sys::CAN_HIDE_FROM_CAPTURE {
+            set.item(ID_CAPTURE, tr("In Bildschirmaufnahmen verstecken", "Hide from screenshots and sharing"), c.hide_from_capture, false);
+        }
+        let shortcut = format!("{} {}", tr("Tastenkürzel", "Shortcut"), tr(sys::HOTKEY_LABEL.0, sys::HOTKEY_LABEL.1));
+        set.item(ID_HOTKEY, &shortcut, c.hotkey, false);
         if !self.embedded {
-            set.item(ID_AUTOSTART, tr("Mit Windows starten", "Start with Windows"), autostart(), false);
+            set.item(ID_AUTOSTART, tr(sys::AUTOSTART_LABEL.0, sys::AUTOSTART_LABEL.1), sys::autostart(), false);
         }
         set.separator();
-        let design = Menu::new();
+        let mut design = Menu::new();
         let current = settings::Settings::load(&settings::path()).design;
-        for (i, label) in [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
+        for (i, label) in [tr(sys::SYSTEM_LABEL.0, sys::SYSTEM_LABEL.1), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
             design.item(ID_DESIGN + i as u32, label, current == i as u32, true);
         }
         set.submenu(tr("Design", "Appearance"), design);
         set.item(ID_OPEN_INI, tr("Einstellungsdatei öffnen", "Open the settings file"), false, false);
         set.item(ID_NEW_CAT, tr("Eine andere Katze …", "A different cat …"), false, false);
         root.submenu(tr("Einstellungen", "Settings"), set);
-        let companion_menu = Menu::new();
+        let mut companion_menu = Menu::new();
         if COMPANION_SLOTS.clone().any(|n| !c.companions.contains(&n)) {
             companion_menu.item(ID_COMPANION_ADD, tr("Katze hinzufügen …", "Add a cat …"), false, false);
         }
         for c in &self.companions {
-            let pet = Menu::new();
+            let mut pet = Menu::new();
             pet.label(&format!("{} {}", c.cfg.name, doing(c.cat.activity(), c.cat.is_asleep(), c.cat.hidden)));
             let id = ID_COMPANION_FIRST + u32::from(c.slot) * 4;
             pet.item(id, tr("Rufen", "Call"), false, false);
@@ -2278,22 +1847,18 @@ impl App {
         root.separator();
         root.item(ID_QUIT, tr("Katze ausschalten", "Turn the cat off"), false, false);
 
-        let cmd = unsafe {
-            let mut pt = POINT::default();
-            GetCursorPos(&mut pt);
-            SetForegroundWindow(self.ctrl);
-            let cmd = TrackPopupMenu(root.0, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, self.ctrl, std::ptr::null());
-            PostMessageW(self.ctrl, WM_NULL, 0, 0);
-            DestroyMenu(root.0);
-            cmd as u32
-        };
-        if cmd != 0 {
+        root.finish()
+    }
+
+    fn show_menu(&mut self) {
+        let menu = self.build_menu();
+        if let Some(cmd) = self.shell.popup(&menu) {
             self.command(cmd);
         }
     }
 
     fn ki_menu(&self) -> Menu {
-        let m = Menu::new();
+        let mut m = Menu::new();
         for item in self.ki.menu() {
             match item {
                 ki::Item::Check(id, text, on) => m.item(id, &text, on, false),
@@ -2442,9 +2007,9 @@ impl App {
                 self.apply(c, true);
             }
             ID_AUTOSTART => {
-                let on = !autostart();
-                if !set_autostart(on) {
-                    crate::app::message_box(tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), true);
+                let on = !sys::autostart();
+                if !sys::set_autostart(on) {
+                    sys::message_box(tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), true);
                 }
             }
             x if (ID_DESIGN..ID_DESIGN + 3).contains(&x) => {
@@ -2453,14 +2018,14 @@ impl App {
                 let mut s = settings::Settings::load(&path);
                 s.design = x - ID_DESIGN;
                 let _ = s.save(&path);
-                crate::install::reload_settings();
+                sys::reload_wallpaper_settings();
                 self.theme_stamp = settings::stamp(&path);
                 self.refresh_theme();
             }
             ID_OPEN_INI => {
                 let _ = self.cfg.save(&self.cfg_path);
                 self.cfg_stamp = std::fs::metadata(&self.cfg_path).and_then(|m| m.modified()).ok();
-                unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide("notepad.exe").as_ptr(), wide(&format!("\"{}\"", self.cfg_path.display())).as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
+                sys::edit_file(&self.cfg_path);
             }
             ID_NEW_CAT => {
                 let text = format!(
@@ -2471,8 +2036,7 @@ impl App {
                         "moves to someone else then, with everything she remembers. A new cat with her own character arrives.\n\nReally?"
                     )
                 );
-                let r = unsafe { MessageBoxW(0, wide(&text).as_ptr(), wide(tr("Eine andere Katze", "A different cat")).as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
-                if r == IDYES {
+                if sys::confirm(tr("Eine andere Katze", "A different cat"), &text) {
                     c.seed = new_seed();
                     c.name = config::default_name(c.seed, english());
                     self.ki.forget();
@@ -2483,7 +2047,7 @@ impl App {
                 let mut c = self.cfg.clone();
                 c.enabled = false;
                 self.apply(c, true);
-                set_autostart(false);
+                sys::set_autostart(false);
                 self.quit = true;
             }
             x if (ID_KI..ID_KI + 100).contains(&x) => {
@@ -2498,28 +2062,10 @@ impl App {
     fn shutdown(&mut self) {
         log("Katze beendet sich");
         if let Some(link) = &self.house_link {
-            link.write_request(&Request { tick: house_link::tick(), ..Request::default() });
+            link.write_request(&Request { tick: house::tick(), ..Request::default() });
         }
         self.save_memory();
-        if self.tray {
-            let d = self.tray_data();
-            unsafe { Shell_NotifyIconW(NIM_DELETE, &d) };
-            self.tray = false;
-        }
-        unsafe {
-            for h in self.hooks.drain(..) {
-                if h != 0 {
-                    UnhookWinEvent(h);
-                }
-            }
-            if self.power != 0 {
-                UnregisterPowerSettingNotification(self.power);
-            }
-            if self.hotkey {
-                UnregisterHotKey(self.ctrl, HOTKEY_HIDE);
-            }
-            DestroyIcon(self.icon);
-        }
+        self.shell.shutdown(&self.tip);
         self.ki.shutdown();
         self.bubble.hide();
         if let Some(d) = self.dragon.as_mut() { d.shutdown(); }

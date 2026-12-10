@@ -16,6 +16,8 @@ mod katze;
 mod library;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mesh;
+#[cfg(any(windows, target_os = "linux", test))]
+mod menu;
 mod mixing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mp4;
@@ -48,9 +50,11 @@ mod dxva;
 mod icon;
 #[cfg(windows)]
 mod house_link;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod house_guest;
-#[cfg(any(windows, test))]
+// The cat house is a Windows program: on Linux the cat's host only names these types.
+#[cfg(any(windows, target_os = "linux", test))]
+#[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
 mod house_protocol;
 #[cfg(windows)]
 mod install;
