@@ -17,8 +17,8 @@ use crate::settings::Settings;
 use crate::vcall;
 use crate::win32::*;
 
-pub const W: u32 = 160;
-pub const H: u32 = 90;
+pub const W: u32 = 256;
+pub const H: u32 = 144;
 
 /// Posted to the window with the entry index in `wparam` when its picture is ready.
 pub const WM_THUMB: u32 = WM_APP + 5;
@@ -113,14 +113,14 @@ unsafe fn render(value: &str, gpu: &mut Option<Rc<Gpu>>, settings: &Settings) ->
     let target = gpu.texture(w, h, FMT_BGRA8, None, true).ok()?;
     let mut s = Settings { sound: false, ..settings.clone() };
     s.fps = 30;
-    let mut sc = scene::create(value, gpu, Area { w, h, scale: 0.5, hwnd: 0 }, &s, None).ok()?;
+    let mut sc = scene::create(value, gpu, Area { w, h, scale: 0.8, hwnd: 0 }, &s, None).ok()?;
     if let Some(wm) = sc.as_windmill() {
         wm.fast_forward(600.0);
     }
     let start = Instant::now();
     let t = target.target();
     while start.elapsed() < Duration::from_millis(1500) {
-        let mut ctx = Ctx { gpu, target: t, now: Instant::now(), scale: 0.5, mouse: None, audio: None, sound: None, force: true };
+        let mut ctx = Ctx { gpu, target: t, now: Instant::now(), scale: 0.8, mouse: None, audio: None, sound: None, force: true };
         sc.render(&mut ctx).ok()?;
         gpu.flush();
         std::thread::sleep(Duration::from_millis(30));

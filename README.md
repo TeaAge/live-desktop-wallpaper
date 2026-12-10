@@ -14,7 +14,7 @@ parentheses.
 - **Parkour runner**: a small figure sprints endlessly over procedurally generated rooftops,
   jumping gaps, vaulting crates, sliding under ducts, running up and kicking off walls and
   somersaulting on the long drops, with speed, theme (dusk, night, sunrise) and seed settings on
-  the Look tab.
+  the Look page.
 
   ![Parkour runner](docs/parkour.png)
 - **Shaders**: custom HLSL files and Shadertoy GLSL (`mainImage`, `iTime`, `iMouse`, audio
@@ -147,17 +147,21 @@ preview or the Windows thumbnail. Choose what to run at the top:
   and use **„Hoch“** and **„Runter“** (Move up, Move down) to change its position. Set the
   interval and random order above the list.
 
-Files and folders can be dragged into the window. Four tabs are on the right.
-**„Abschnitt zurücksetzen …“** (Reset section) restores the defaults for the active tab:
+Files and folders can be dragged into the window. A navigation on the left leads to six pages:
+„Hintergrund“ (Wallpaper, the gallery above) and the five below. **„Abschnitt zurücksetzen …“**
+(Reset section) restores the defaults for the active page:
 
 - **„Darstellung“** (Look): video and image adjustments, frame rate for all animations (videos keep
   their own); for the windmill, style, points, speed, direction, starting line, trail,
   brightness, automatic transitions, and progress.
 - **„Ton“** (Sound): on/off, volume, windmill sound, and when audio is allowed (see below).
 - **„Wechsel“** (Changing): crossfade, schedule (e.g. windmill from 7 a.m., night video from 8 p.m.), custom folders.
+- **„Katze“** (Cat): the cat on the desktop on or off, coat, size, sensitivity, personality and
+  her sounds. Changes are written to her own file and apply at once. Until the program is
+  installed, the choice „Katze auf dem Desktop“ is also offered at the bottom of the navigation.
 - **System**: battery mode, pause when the desktop is obscured, remote access and selected
   programs, hand still images to Windows, mouse, keyboard shortcuts, language (German/English),
-  appearance, update checks, startup, and the desktop cat. **„Design“** (Appearance) follows
+  appearance, update checks and startup. **„Design“** (Appearance) follows
   Windows by default, with light and dark overrides. Windows high contrast takes precedence.
 
 While a wallpaper is running, every change takes effect immediately without a restart. The
@@ -262,19 +266,19 @@ program starts (at most once every ten minutes), again every 12 hours while the 
 running, and when the settings window opens. It only requests `api.github.com` with a generic
 user agent and sends no identifiers. On a metered connection (a mobile hotspot or data plan, as
 Windows reports it) the automatic check waits for a free connection. You can switch it off in
-the System tab; then nothing is contacted unless you ask.
+the System page; then nothing is contacted unless you ask.
 
 A new version that the running, installed wallpaper finds is installed by itself, with a short
 tray notice; while a game with exclusive fullscreen or a presentation is in front it waits.
 Each version is tried only once. With „Neue Versionen von selbst installieren“ (Install new
-versions by itself) switched off in the System tab, the tray icon says so once and its menu
-offers „Update installieren“ (Install update). The System tab has „Jetzt nach Updates sehen“
+versions by itself) switched off on the System page, the tray icon says so once and its menu
+offers „Update installieren“ (Install update). The System page has „Jetzt nach Updates sehen“
 (Look for updates now) with a status line; once a version is found, the same button installs it. Installing downloads the
 executable in the background, checks its SHA-256 against the release notes, stops the wallpaper
 and the cat, replaces the installed version and starts the wallpaper again. Settings are
 preserved, and nothing is installed when the checksum does not match.
 
-Preview versions: the System tab option „Auch Vorschauversionen anbieten“ (Also offer preview
+Preview versions: the System page option „Auch Vorschauversionen anbieten“ (Also offer preview
 versions, off by default) also offers prereleases such as `1.2.1-preview.2`. Without it, only
 the latest stable release counts. Existing installs with the check switched off get one quiet
 tray notice pointing to the setting.
@@ -432,7 +436,7 @@ Einstellungen lässt sich die Sprache ändern. Windows meldet
 bei neuen, unsignierten Programmen „Der Computer wurde durch Windows geschützt“: auf „Weitere
 Informationen“ und dann „Trotzdem ausführen“ klicken.
 
-**Einstellungen:** im Einstellungsfenster (Reiter „Darstellung“, „Ton“, „Wechsel“, „System“)
+**Einstellungen:** im Einstellungsfenster (Seiten „Hintergrund“, „Darstellung“, „Ton“, „Wechsel“, „Katze“, „System“)
 und im Menü des Symbols im Infobereich. Gespeichert werden sie in
 `%APPDATA%\Windmill\wallpaper.ini`, das Protokoll steht in `wallpaper.log`. Die
 Einstellungen der Katze liegen in `%APPDATA%\Windmill\katze.ini`.

@@ -1,24 +1,30 @@
 //! The settings window ("launcher"). It opens when the exe is started without arguments
 //! (double-click, Start menu, "Einstellungen …" in the tray menu).
 //!
-//! Left: what should run, one wallpaper or a playlist, and every wallpaper as a preview
-//! picture; one click picks it (or, for a playlist, adds or removes it). Above the pictures the
-//! monitors: all the same, one of them, or spanned. Files and folders can be dropped onto the
-//! window. Right: tabs for the look (the windmill's options appear when it is chosen), sound,
-//! changing wallpapers and the system. "Starten" sets the wallpaper up for the current user
-//! (see [`crate::install`]), saves the settings and starts it; while it runs every change is
-//! saved and shown at once.
+//! A side navigation with six pages: the wallpaper (a gallery of large pictures; one click picks
+//! one or, for a playlist, adds or removes it; above it the monitors: all the same, one of them,
+//! or spanned; files and folders can be dropped onto the window), the look (the windmill's
+//! options appear when it is chosen), sound, changing wallpapers, the cat and the system.
+//! "Starten" sets the wallpaper up for the current user (see [`crate::install`]), saves the
+//! settings and starts it; while it runs every change is saved and shown at once.
+//!
+//! The controls are ordinary Win32 controls, painted by [`crate::launcher_widgets`].
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::katze::character_label;
+use windmill_cat::coat::COATS;
+use windmill_cat::mood::Character;
 use windmill_core::STYLES;
 
 use crate::desktop;
 use crate::i18n::tr;
 use crate::install;
+use crate::katze::config::{Config as CatConfig, SIZE_CHOICES};
+use crate::launcher_widgets::{self as widgets, Role, Surface, Widget};
 use crate::library::{self, Entry, Kind};
 use crate::settings::{self, *};
 use crate::thumbs::{self, WM_THUMB};
@@ -51,7 +57,15 @@ const ID_MOVE_DOWN: u32 = 323;
 const ID_MONITOR_MAP: u32 = 324;
 const ID_PAGE_DEFAULTS: u32 = 325;
 const ID_CAT: u32 = 315;
-const ID_TAB: u32 = 302;
+const ID_NAV: u32 = 400; // + page
+const ID_CAT_COAT: u32 = 360;
+const ID_CAT_SIZE: u32 = 361;
+const ID_CAT_SENS: u32 = 362;
+const ID_CAT_CHARACTER: u32 = 363;
+const ID_CAT_SETUP: u32 = 367;
+const ID_CAT_SOUND_PLAY: u32 = 364;
+const ID_CAT_SOUND_ALWAYS: u32 = 365;
+const ID_CAT_MENU: u32 = 366;
 const ID_ADD_FILE: u32 = 303;
 const ID_ADD_FOLDER: u32 = 304;
 const ID_FOLDERS: u32 = 326;
@@ -80,21 +94,69 @@ const LVM_GETFOCUSEDGROUP: u32 = 0x105D;
 const LVNI_FOCUSED: u32 = 0x1;
 const LVGGR_HEADER: i32 = 1;
 
-// Layout in 96-dpi pixels (scaled to the system DPI).
-const WIDTH: i32 = 920;
-const HEIGHT: i32 = 670;
-const LIST_X: i32 = 20;
-const LIST_Y: i32 = 210;
-const LIST_W: i32 = 470;
-const LIST_H: i32 = 332;
-const TAB_X: i32 = 508;
-const TAB_Y: i32 = 84;
-const TAB_W: i32 = WIDTH - 20 - TAB_X;
-const TAB_H: i32 = 492;
-const PAGE_X: i32 = TAB_X + 14;
-const PAGE_Y: i32 = TAB_Y + 38;
-const ROW_H: i32 = 30;
-const LABEL_W: i32 = 150;
+// Layout in 96-dpi pixels (scaled to the window's DPI).
+const WIDTH: i32 = 960;
+const HEIGHT: i32 = 660;
+const SIDEBAR: i32 = 200;
+/// Left edge and width of what a page shows, and where it starts below the page's header.
+const X: i32 = 224;
+const CW: i32 = 712;
+const TOP: i32 = 84;
+/// The footer (status, "Stop", "Start") starts here.
+const FOOTER: i32 = 598;
+/// The buttons under the gallery.
+const BOTTOM_ROW: i32 = 558;
+const ROW_H: i32 = 36;
+/// Height of a drop-down list (its closed field).
+const COMBO_H: i32 = 28;
+/// A picture of the gallery (the pictures are made larger, see `thumbs`).
+const PICTURE_W: i32 = 196;
+const PICTURE_H: i32 = 110;
+const SS_NOPREFIX: u32 = 0x80;
+const BS_AUTORADIOBUTTON: u32 = 0x9;
+
+const PAGE_WALLPAPER: usize = 0;
+const PAGE_LOOK: usize = 1;
+const PAGE_SOUND: usize = 2;
+const PAGE_CHANGING: usize = 3;
+const PAGE_CAT: usize = 4;
+const PAGE_SYSTEM: usize = 5;
+const PAGES: usize = 6;
+/// Controls that belong to no page (sidebar, header, footer): always shown.
+const GLOBAL: usize = PAGES;
+
+/// The side navigation: name and symbol (a character of Windows' icon font; 0 is the cat's head).
+fn nav_items() -> [(&'static str, u16); PAGES] {
+    [
+        (tr("Hintergrund", "Wallpaper"), 0xE91B),
+        (tr("Darstellung", "Look"), 0xE790),
+        (tr("Ton", "Sound"), 0xE767),
+        (tr("Wechsel", "Changing"), 0xE895),
+        (tr("Katze", "Cat"), 0),
+        ("System", 0xE713),
+    ]
+}
+
+/// The title and the line under it of a page.
+fn page_texts(page: usize) -> (&'static str, &'static str) {
+    match page {
+        PAGE_WALLPAPER => (tr("Hintergrund", "Wallpaper"), ""),
+        PAGE_LOOK => (tr("Darstellung", "Look"), tr("Wie Videos, Bilder und Animationen gezeigt werden.", "How videos, pictures and animations are shown.")),
+        PAGE_SOUND => (tr("Ton", "Sound"), tr("Wann und wie laut etwas zu hören ist.", "When and how loud things are heard.")),
+        PAGE_CHANGING => (tr("Wechsel", "Changing"), tr("Überblenden, Zeitplan und eigene Ordner.", "Crossfade, schedule and your own folders.")),
+        PAGE_CAT => (tr("Katze", "Cat"), tr("Die Katze auf deinem Desktop.", "The cat on your desktop.")),
+        _ => ("System", tr("Strom, Bedienung, Sprache und Updates.", "Power, controls, language and updates.")),
+    }
+}
+
+/// How big the cat can be (the sizes of `katze.ini`).
+const CAT_SIZES: [(&str, &str); 4] = [("Klein", "Small"), ("Normal", "Normal"), ("Groß", "Large"), ("Sehr groß", "Very large")];
+/// How easily she is offended: the word in `katze.ini`, and the labels.
+const CAT_SENSITIVITY: [(&str, &str, &str); 4] = [("aus", "Nie beleidigt", "Never offended"), ("gelassen", "Gelassen", "Relaxed"), ("normal", "Normal", "Normal"), ("diva", "Diva", "Diva")];
+
+fn cat_path() -> PathBuf {
+    CatConfig::path(&settings::dir())
+}
 
 // ---- the windmill's fields ----------------------------------------------------------------------
 
@@ -229,7 +291,6 @@ enum Msg {
     /// A click on a picture (item index).
     Clicked(i32),
     Edited,
-    Tab,
     Thumb(usize),
     /// An update check or download finished.
     Update,
@@ -251,9 +312,6 @@ thread_local! {
     /// Programmatic population must not look like a user edit.
     static SUPPRESS_COMMANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// Static texts drawn in gray (hints).
-static GRAY: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-static STATUS: AtomicIsize = AtomicIsize::new(0);
 /// The library list (to know whose context menu was asked for).
 static LIST_HWND: AtomicIsize = AtomicIsize::new(0);
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -267,12 +325,6 @@ thread_local! {
     static DRAG_OK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The list shows tick boxes: a playlist is being put together.
     static PLAYLIST_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn gray(h: HWND) {
-    if let Ok(mut g) = GRAY.lock() {
-        g.push(h);
-    }
 }
 
 fn push(m: Msg) {
@@ -295,20 +347,16 @@ unsafe fn list_text(h: HWND, i: usize) -> Option<String> {
     Some(from_wide(&buf[..len as usize]))
 }
 
-pub(crate) fn tab_labels() -> [&'static str; 4] {
-    [tr("Darstellung", "Look"), tr("Ton", "Sound"), tr("Wechsel", "Changing"), "System"]
-}
-
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        crate::launcher_colors::DRAW_ITEM if lp != 0 => {
-            crate::launcher_colors::draw_combo(&*(lp as *const crate::launcher_colors::DrawItem)) as LRESULT
+        widgets::DRAW_ITEM if lp != 0 => {
+            widgets::draw_combo(&*(lp as *const widgets::DrawItem)) as LRESULT
         }
-        crate::launcher_colors::MEASURE_ITEM if lp != 0 => {
+        widgets::MEASURE_ITEM if lp != 0 => {
             let dc = GetDC(hwnd);
             let dpi = GetDeviceCaps(dc, LOGPIXELSX).max(96) as u32;
             ReleaseDC(hwnd, dc);
-            crate::launcher_colors::measure_combo(&mut *(lp as *mut crate::launcher_colors::MeasureItem), dpi) as LRESULT
+            widgets::measure_combo(&mut *(lp as *mut widgets::MeasureItem), dpi) as LRESULT
         }
         WM_MOUSEMOVE if DRAGGING.get() => {
             // Escape cancels (its key message goes to the list, not to this window).
@@ -384,8 +432,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 if nm.uChanged & 0x8 != 0 {
                     push(Msg::ListChanged { item: nm.iItem, new: nm.uNewState, old: nm.uOldState });
                 }
-            } else if hdr.code == TCN_SELCHANGE {
-                push(Msg::Tab);
             }
             0
         }
@@ -418,28 +464,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             push(Msg::Timer(wp));
             0
         }
-        WM_ERASEBKGND if crate::theme::dark(false) => {
-            let mut rect = RECT::default();
-            GetClientRect(hwnd, &mut rect);
-            FillRect(wp as HDC, &rect, crate::theme::brush(false));
+        WM_ERASEBKGND => {
+            widgets::paint_window(hwnd, wp as HDC);
             1
         }
-        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORBTN if crate::theme::dark(false) => {
-            crate::theme::control_color(wp as HDC, msg != WM_CTLCOLORBTN)
-        }
-        WM_CTLCOLORSTATIC if crate::theme::dark(false) => {
-            crate::theme::control_color(wp as HDC, false)
-        }
-        WM_CTLCOLORSTATIC => {
-            let hdc = wp as HDC;
-            SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
-            if GRAY.lock().is_ok_and(|g| g.contains(&lp)) {
-                SetTextColor(hdc, GetSysColor(COLOR_GRAYTEXT));
-            } else if lp == STATUS.load(Ordering::Relaxed) && RUNNING.load(Ordering::Relaxed) {
-                SetTextColor(hdc, 0x0050_8A1E); // green (COLORREF is 0x00BBGGRR)
-            }
-            GetSysColorBrush(COLOR_WINDOW)
-        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => widgets::field_color(wp as HDC),
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => widgets::label_color(wp as HDC, lp as HWND),
         WM_SETTINGCHANGE => {
             push(Msg::Theme);
             0
@@ -618,11 +648,49 @@ struct Controls {
     /// The desktop cat (her own process): on and off at once, not with "Apply".
     cat: HWND,
     cat_seen: Option<bool>,
+    // Cat page.
+    cat_coat: HWND,
+    cat_size: HWND,
+    cat_sens: HWND,
+    cat_character: HWND,
+    /// The choice at the first setup (sidebar), shown only until the program is installed.
+    cat_setup: HWND,
+    cat_play: HWND,
+    cat_always: HWND,
+    cat_menu: HWND,
+    cat_name: HWND,
+    portrait: HWND,
 }
 
-/// The list draws its items itself; afterwards the picked one (or, for a playlist, every ticked
-/// one) gets a frame in the system's highlight colour, plain to see wherever the focus is.
+const CDRF_SKIPDEFAULT: isize = 0x4;
+
+/// The gallery draws its pictures and group headers itself (see `launcher_widgets`).
 unsafe fn draw_list_item(cd: &NMLVCUSTOMDRAW) -> LRESULT {
+    if widgets::plain() {
+        return draw_list_item_plain(cd);
+    }
+    let nm = &cd.nmcd;
+    let list = nm.hdr.hwndFrom;
+    match nm.dwDrawStage {
+        CDDS_PREPAINT | CDDS_ITEMPREPAINT if cd.dwItemType == LVCDI_GROUP => {
+            let id = nm.dwItemSpec;
+            let mut r = RECT { left: 0, top: LVGGR_HEADER, right: 0, bottom: 0 };
+            SendMessageW(list, LVM_GETGROUPRECT, id, &mut r as *mut RECT as LPARAM);
+            let folded = SendMessageW(list, LVM_GETGROUPSTATE, id, LVGS_COLLAPSED as LPARAM) as u32 & LVGS_COLLAPSED != 0;
+            widgets::draw_group(list, nm.hdc, id, folded, r);
+            CDRF_SKIPDEFAULT
+        }
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            widgets::draw_picture(list, nm.hdc, nm.dwItemSpec, PLAYLIST_MODE.get());
+            CDRF_SKIPDEFAULT
+        }
+        _ => 0,
+    }
+}
+
+/// High contrast: Windows draws the pictures; the picked ones get a frame in its highlight colour.
+unsafe fn draw_list_item_plain(cd: &NMLVCUSTOMDRAW) -> LRESULT {
     let cd = &cd.nmcd;
     match cd.dwDrawStage {
         CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
@@ -746,11 +814,22 @@ struct Launcher {
     windmill_rows: Vec<HWND>,
     windmill_note: HWND,
     parkour_rows: Vec<HWND>,
-    tab: HWND,
-    tab_index: usize,
+    /// The side navigation, and the page shown.
+    nav: Vec<HWND>,
+    page: usize,
+    title: HWND,
+    subtitle: HWND,
+    page_reset: HWND,
+    /// The heading of the card with the windmill's (or the parkour runner's) options.
+    look_title: HWND,
+    /// The card behind the gallery (index into the window's cards).
+    list_card: usize,
+    head_font: isize,
+    defaults: HWND,
+    cat_stamp: Option<std::time::SystemTime>,
     /// The running wallpaper is another (older) program than this one: "Übernehmen" updates it.
     outdated: bool,
-    pages: [Vec<HWND>; 4],
+    pages: [Vec<HWND>; PAGES + 1],
     c: Controls,
     status: HWND,
     hint: HWND,
@@ -758,6 +837,15 @@ struct Launcher {
     stop: HWND,
     uninstall: HWND,
     note: Option<&'static str>,
+}
+
+/// For the screenshot test (`launcher_shots.rs`): the window is made without touching this
+/// computer: off screen, never focused, with the built-in animations only.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy)]
+struct Offscreen {
+    dpi: i32,
+    monitors: usize,
 }
 
 pub fn run() {
@@ -771,10 +859,10 @@ pub fn run() {
         }
         SetProcessDPIAware();
         CoInitializeEx(std::ptr::null_mut(), 0x2);
-        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES };
+        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES };
         InitCommonControlsEx(&icc);
         SUPPRESS_COMMANDS.set(true);
-        let created = Launcher::create();
+        let created = Launcher::create(None);
         SUPPRESS_COMMANDS.set(false);
         let Some(mut l) = created else {
             message_box(0, tr("Das Einstellungsfenster konnte nicht geöffnet werden.", "The settings window could not be opened."), MB_OK | MB_ICONERROR);
@@ -885,7 +973,7 @@ fn message_box(owner: HWND, text: &str, flags: u32) -> i32 {
 }
 
 impl Launcher {
-    unsafe fn create() -> Option<Self> {
+    unsafe fn create(offscreen: Option<Offscreen>) -> Option<Self> {
         let hinst = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
         let wc = WNDCLASSEXW {
@@ -905,8 +993,11 @@ impl Launcher {
         RegisterClassExW(&wc);
 
         let screen = GetDC(0);
-        let dpi = GetDeviceCaps(screen, LOGPIXELSX).max(96);
+        let mut dpi = GetDeviceCaps(screen, LOGPIXELSX).max(96);
         ReleaseDC(0, screen);
+        if let Some(o) = offscreen {
+            dpi = o.dpi;
+        }
         let scale = dpi as f32 / 96.0;
         let px = |v: i32| (v as f32 * scale).round() as i32;
 
@@ -921,7 +1012,13 @@ impl Launcher {
         let theme_stamp = settings::stamp(&path);
         let settings = Settings::load(&path);
         crate::theme::refresh(settings.design);
-        let hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), wide(&title).as_ptr(), style, m.left + (m.width() - w) / 2, m.top + (m.height() - h) / 2, w, h, 0, 0, hinst, std::ptr::null_mut());
+        let (mut x, mut y) = (m.left + (m.width() - w) / 2, m.top + (m.height() - h) / 2);
+        let mut ex = WS_EX_CONTROLPARENT;
+        if offscreen.is_some() {
+            (x, y) = (-32000, -32000);
+            ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        }
+        let hwnd = CreateWindowExW(ex, class.as_ptr(), wide(&title).as_ptr(), style, x, y, w, h, 0, 0, hinst, std::ptr::null_mut());
         if hwnd == 0 {
             return None;
         }
@@ -929,8 +1026,15 @@ impl Launcher {
         DragAcceptFiles(hwnd, 1);
         let face = wide("Segoe UI");
         let font = |pt: i32, weight: i32| CreateFontW(-(pt * dpi + 36) / 72, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-        let entries = library::scan(&settings);
-        let detected_monitors = desktop::monitors();
+        let (entries, detected_monitors) = match offscreen {
+            // No look into Steam's registry key or the Start menu: only what is built in.
+            Some(o) => {
+                let builtins = library::BUILTINS.iter().filter_map(|b| library::find(&[], b.0)).collect();
+                let one = desktop::primary_monitor();
+                (builtins, (0..o.monitors).map(|i| desktop::Monitor { rect: RECT { left: i as i32 * one.width(), right: (i as i32 + 1) * one.width(), top: 0, bottom: one.height() }, device: Vec::new(), primary: i == 0 }).collect::<Vec<_>>())
+            }
+            None => (library::scan(&settings), desktop::monitors()),
+        };
         let mut l = Launcher {
             hwnd,
             hinst,
@@ -975,8 +1079,16 @@ impl Launcher {
             windmill_rows: Vec::new(),
             windmill_note: 0,
             parkour_rows: Vec::new(),
-            tab: 0,
-            tab_index: 0,
+            nav: Vec::new(),
+            page: 0,
+            title: 0,
+            subtitle: 0,
+            page_reset: 0,
+            look_title: 0,
+            list_card: 0,
+            head_font: font(10, FW_SEMIBOLD),
+            defaults: 0,
+            cat_stamp: None,
             outdated: outdated(),
             pages: Default::default(),
             c: Controls::default(),
@@ -992,12 +1104,14 @@ impl Launcher {
         let s = l.settings.clone();
         l.show(&s, autostart);
         l.refresh_status();
-        // For screenshots of the other tabs: WINDMILL_TAB=1..3.
-        let tab = std::env::var("WINDMILL_TAB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(3);
-        SendMessageW(l.tab, 0x130C, tab, 0); // TCM_SETCURSEL
-        l.tab_index = tab;
-        l.select_tab(tab);
+        // For screenshots of the other pages: WINDMILL_TAB=1..5.
+        let page = std::env::var("WINDMILL_TAB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(PAGES - 1);
+        l.select_page(page);
         l.apply_theme();
+        if offscreen.is_some() {
+            ShowWindow(hwnd, 8); // SW_SHOWNA: drawable, but not activated
+            return Some(l);
+        }
         SetTimer(hwnd, TIMER_REFRESH, 1000, std::ptr::null());
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
@@ -1012,10 +1126,9 @@ impl Launcher {
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn control_ex(&self, ex: u32, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: u32) -> HWND {
-        let style = if class == "COMBOBOX" { style | crate::launcher_colors::OWNER_DRAW_COMBO } else { style };
+        let style = if class == "COMBOBOX" { style | widgets::OWNER_DRAW_COMBO } else { style };
         let c = CreateWindowExW(ex, wide(class).as_ptr(), wide(text).as_ptr(), WS_CHILD | WS_VISIBLE | style, self.px(x), self.px(y), self.px(w), self.px(h), self.hwnd, id as HMENU, self.hinst, std::ptr::null_mut());
         SendMessageW(c, WM_SETFONT, self.font as WPARAM, 1);
-        crate::launcher_colors::attach(c, class, style);
         c
     }
 
@@ -1024,268 +1137,406 @@ impl Launcher {
         self.control_ex(0, class, text, style, x, y, w, h, id)
     }
 
-    /// A row on tab `page`: label left, control right. Returns the control.
-    unsafe fn row_combo(&mut self, page: usize, row: i32, label: &str, items: &[String], id: u32) -> HWND {
-        let y = PAGE_Y + row * ROW_H;
-        let lab = self.control("STATIC", label, SS_LEFT, PAGE_X, y + 4, LABEL_W, 20, 0);
-        let c = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, PAGE_X + LABEL_W, y, TAB_W - 28 - LABEL_W, 300, id);
-        SendMessageW(c, CB_SETMINVISIBLE, 12, 0);
-        for t in items {
-            SendMessageW(c, CB_ADDSTRING, 0, wide(t).as_ptr() as LPARAM);
-        }
-        self.pages[page].extend([lab, c]);
-        c
-    }
+    // ---- the small widget layer: what a page is made of ------------------------------------------
 
-    unsafe fn row_check(&mut self, page: usize, row: i32, text: &str, id: u32) -> HWND {
-        let y = PAGE_Y + row * ROW_H;
-        let c = self.control("BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, PAGE_X, y + 1, TAB_W - 28, 22, id);
+    /// A plain text on `page`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn text_on(&mut self, page: usize, text: &str, x: i32, y: i32, w: i32, h: i32, surface: Surface, role: Role) -> HWND {
+        let c = self.control("STATIC", text, SS_LEFT | SS_NOPREFIX, x, y, w, h, 0);
+        widgets::label(c, surface, role);
         self.pages[page].push(c);
         c
     }
 
-    unsafe fn row_edit(&mut self, page: usize, row: i32, label: &str, x_off: i32) -> HWND {
-        let y = PAGE_Y + row * ROW_H;
-        let mut handles = Vec::new();
-        if !label.is_empty() {
-            handles.push(self.control("STATIC", label, SS_LEFT, PAGE_X, y + 4, LABEL_W, 20, 0));
+    /// A card behind a group of settings, with its heading (returned).
+    unsafe fn card(&mut self, page: usize, x: i32, y: i32, w: i32, h: i32, title: &str) -> HWND {
+        let rect = RECT { left: self.px(x), top: self.px(y), right: self.px(x + w), bottom: self.px(y + h) };
+        widgets::CHROME.with(|c| c.borrow_mut().cards.push((page, rect)));
+        if title.is_empty() {
+            return 0;
         }
-        let x = PAGE_X + if label.is_empty() { x_off } else { LABEL_W };
-        let e = self.control_ex(WS_EX_CLIENTEDGE, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, x, y, PAGE_X + TAB_W - 28 - x, 24, 0);
-        handles.push(e);
-        self.pages[page].extend(handles);
-        e
+        let t = self.text_on(page, title, x + 16, y + 12, w - 32, 22, Surface::Card, Role::Text);
+        SendMessageW(t, WM_SETFONT, self.head_font as WPARAM, 1);
+        t
     }
 
-    unsafe fn note_text(&mut self, page: usize, row: i32, text: &str, lines: i32) {
-        let y = PAGE_Y + row * ROW_H;
-        let n = self.control("STATIC", text, SS_LEFT, PAGE_X, y + 2, TAB_W - 28, 18 * lines, 0);
-        gray(n);
-        self.pages[page].push(n);
+    /// A drop-down list.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn combo(&mut self, page: usize, x: i32, y: i32, w: i32, items: &[String], id: u32, surface: Surface) -> HWND {
+        let c = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x, y, w, 300, id);
+        SendMessageW(c, CB_SETMINVISIBLE, 12, 0);
+        SendMessageW(c, 0x0153, usize::MAX, self.px(COMBO_H - 4) as LPARAM); // CB_SETITEMHEIGHT of the field
+        for t in items {
+            SendMessageW(c, CB_ADDSTRING, 0, wide(t).as_ptr() as LPARAM);
+        }
+        widgets::dress(c, Widget::Combo, surface);
+        self.pages[page].push(c);
+        c
+    }
+
+    /// A setting on a card: its name on the left, its drop-down list on the right.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn field(&mut self, page: usize, x: i32, y: i32, w: i32, label_w: i32, label: &str, items: &[String], id: u32) -> HWND {
+        self.text_on(page, label, x, y + 5, label_w - 8, 20, Surface::Card, Role::Text);
+        self.combo(page, x + label_w, y, w - label_w, items, id, Surface::Card)
+    }
+
+    /// An on/off switch with its text.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn switch(&mut self, page: usize, x: i32, y: i32, w: i32, h: i32, text: &str, id: u32, surface: Surface) -> HWND {
+        let c = self.control("BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, h, id);
+        widgets::dress(c, Widget::Toggle, surface);
+        self.pages[page].push(c);
+        c
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn button(&mut self, page: usize, text: &str, x: i32, y: i32, w: i32, h: i32, id: u32, widget: Widget, surface: Surface) -> HWND {
+        let style = WS_TABSTOP | if widget == Widget::Primary { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
+        let c = self.control("BUTTON", text, style, x, y, w, h, id);
+        widgets::dress(c, widget, surface);
+        self.pages[page].push(c);
+        c
+    }
+
+    /// A one-line text field in a box of the given size (the box is drawn by the window).
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn edit(&mut self, page: usize, x: i32, y: i32, w: i32, id: u32, surface: Surface) -> HWND {
+        let c = self.control("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, x + 8, y + 5, w - 16, 18, id);
+        widgets::CHROME.with(|ch| ch.borrow_mut().boxed.push((c, surface)));
+        self.pages[page].push(c);
+        c
     }
 
     unsafe fn build(&mut self, title_font: isize) {
-        let title = self.control("STATIC", "Windmühle", SS_LEFT, 20, 14, 300, 32, 0);
-        SendMessageW(title, WM_SETFONT, title_font as WPARAM, 1);
-        let version = self.control("STATIC", &format!("Version {}", install::VERSION), SS_RIGHT, WIDTH - 220, 24, 200, 20, 0);
-        gray(version);
-        self.status = self.control("STATIC", "", SS_LEFT, 20, 50, WIDTH - 40, 22, 0);
-        STATUS.store(self.status, Ordering::Relaxed);
+        widgets::CHROME.with(|c| {
+            let mut c = c.borrow_mut();
+            *c = widgets::Chrome { scale: self.scale, sidebar: self.px(SIDEBAR), footer: self.px(FOOTER), ..Default::default() };
+        });
+        // The same on every page: the sidebar, the header and the footer.
+        let (side, win) = (Surface::Sidebar, Surface::Window);
+        let name = self.text_on(GLOBAL, "Windmühle", 20, 20, SIDEBAR - 30, 30, side, Role::Text);
+        SendMessageW(name, WM_SETFONT, title_font as WPARAM, 1);
+        self.text_on(GLOBAL, &format!("Version {}", install::VERSION), 22, 52, SIDEBAR - 30, 18, side, Role::Dim);
+        for (i, (label, symbol)) in nav_items().into_iter().enumerate() {
+            let style = BS_AUTORADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 };
+            let b = self.control("BUTTON", label, style, 10, 92 + i as i32 * 42, SIDEBAR - 20, 38, ID_NAV + i as u32);
+            widgets::dress(b, Widget::Nav(symbol), side);
+            self.nav.push(b);
+        }
+        self.hint = self.text_on(GLOBAL, "", 18, HEIGHT - 112, SIDEBAR - 32, 98, side, Role::Dim);
+        // The one choice that belongs to the first setup: is the cat wanted? (The cat page has it too.)
+        self.c.cat_setup = self.switch(GLOBAL, 12, HEIGHT - 166, SIDEBAR - 24, 46, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT_SETUP, side);
+        self.title = self.text_on(GLOBAL, "", X, 16, CW - 200, 32, win, Role::Text);
+        SendMessageW(self.title, WM_SETFONT, title_font as WPARAM, 1);
+        self.subtitle = self.text_on(GLOBAL, "", X, 50, CW, 22, win, Role::Dim);
+        self.page_reset = self.button(GLOBAL, tr("Abschnitt zurücksetzen …", "Reset section …"), X + CW - 190, 18, 190, 30, ID_PAGE_DEFAULTS, Widget::Button, win);
 
-        // Left, first row: what should run.
+        self.build_wallpaper();
+        self.build_look();
+        self.build_sound();
+        self.build_changing();
+        self.build_cat();
+        self.build_system();
+
+        self.status = self.text_on(GLOBAL, "", X, FOOTER + 13, 396, 38, win, Role::Text);
+        self.stop = self.button(GLOBAL, tr("Hintergrund beenden", "Stop wallpaper"), X + CW - 130 - 8 - 170, FOOTER + 13, 170, 34, ID_STOP, Widget::Button, win);
+        self.start = self.button(GLOBAL, tr("Starten", "Start"), X + CW - 130, FOOTER + 13, 130, 34, ID_START, Widget::Primary, win);
+    }
+
+    /// The gallery of everything that can be shown, and how it is shown.
+    unsafe fn build_wallpaper(&mut self) {
+        let (p, win) = (PAGE_WALLPAPER, Surface::Window);
         let toggle = BS_RADIOBUTTON | BS_PUSHLIKE | WS_TABSTOP;
-        self.mode_buttons[0] = self.control("BUTTON", tr("Ein Hintergrund", "One wallpaper"), toggle | WS_GROUP, LIST_X, TAB_Y, 160, 28, ID_MODE_ONE);
-        self.mode_buttons[1] = self.control("BUTTON", tr("Playlist (wechselt ab)", "Playlist (takes turns)"), toggle, LIST_X + 164, TAB_Y, 160, 28, ID_MODE_PLAYLIST);
-        self.move_buttons[0] = self.control("BUTTON", tr("Hoch", "Move up"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 330, TAB_Y, 67, 28, ID_MOVE_UP);
-        self.move_buttons[1] = self.control("BUTTON", tr("Runter", "Move down"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 402, TAB_Y, 68, 28, ID_MOVE_DOWN);
+        for (k, (label, id, x, w)) in [(tr("Ein Hintergrund", "One wallpaper"), ID_MODE_ONE, X, 150), (tr("Playlist (wechselt ab)", "Playlist (takes turns)"), ID_MODE_PLAYLIST, X + 154, 176)].into_iter().enumerate() {
+            let b = self.control("BUTTON", label, toggle | if k == 0 { WS_GROUP } else { 0 }, x, TOP, w, 30, id);
+            widgets::dress(b, Widget::Segment, win);
+            self.mode_buttons[k] = b;
+            self.pages[p].push(b);
+        }
+        // Search and type, on the right of the first row.
+        // (An empty label before a field names it for screen readers.)
+        self.text_on(p, tr("Suchen", "Search"), X + 348, TOP, 0, 0, win, Role::Text);
+        self.search = self.edit(p, X + 348, TOP + 1, 216, ID_SEARCH, win);
+        SendMessageW(self.search, 0x1501, 1, wide(tr("Suchen …", "Search …")).as_ptr() as LPARAM); // EM_SETCUEBANNER
+        self.text_on(p, tr("Typ", "Type"), X + 576, TOP, 0, 0, win, Role::Text);
+        let kinds: Vec<String> = [tr("Alle Typen", "All types"), tr("Simulationen", "Simulations"), tr("Shader", "Shaders"), tr("Videos", "Videos"), tr("Bilder", "Images"), tr("GIF", "GIF"), tr("Diashows", "Slide shows"), tr("Favoriten", "Favorites")].iter().map(|s| s.to_string()).collect();
+        self.filter = self.combo(p, X + 576, TOP + 1, CW - 576, &kinds, ID_FILTER, win);
+        SendMessageW(self.filter, CB_SETCURSEL, 0, 0);
 
         // Second row: the monitors (one wallpaper) or interval and order (playlist).
-        let row = TAB_Y + 34;
+        let row = TOP + 38;
         if self.monitors > 1 {
             let mut labels = vec![tr("Alle Monitore", "All monitors").to_string()];
             labels.extend((1..=self.monitors).map(|i| format!("{} {i}", tr("Nur Monitor", "Only monitor"))));
             labels.push(tr("Über alle gespannt", "Spanned over all").into());
             let n = labels.len() as i32;
-            let w = (LIST_W - 94 - 4 * (n - 1)) / n;
+            let w = ((CW - 108) - 4 * (n - 1)) / n;
             for (k, label) in labels.iter().enumerate() {
-                let style = if k == 0 { toggle | WS_GROUP } else { toggle };
-                let b = self.control("BUTTON", label, style, LIST_X + k as i32 * (w + 4), row, w, 26, ID_TARGET + k as u32);
+                let b = self.control("BUTTON", label, toggle | if k == 0 { WS_GROUP } else { 0 }, X + k as i32 * (w + 4), row, w, 28, ID_TARGET + k as u32);
+                widgets::dress(b, Widget::Segment, win);
                 self.target_buttons.push(b);
+                self.pages[p].push(b);
             }
-            self.monitor_map = self.control("BUTTON", tr("Anordnung …", "Layout …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + LIST_W - 90, row, 90, 26, ID_MONITOR_MAP);
+            self.monitor_map = self.button(p, tr("Anordnung …", "Layout …"), X + CW - 100, row, 100, 28, ID_MONITOR_MAP, Widget::Button, win);
         }
-        let lab = self.control("STATIC", tr("Wechsel", "Change"), SS_LEFT, LIST_X, row + 4, 60, 20, 0);
+        let lab = self.text_on(p, tr("Wechsel", "Change"), X, row + 5, 60, 20, win, Role::Text);
         let mins: Vec<String> = PLAYLIST_MINUTES.iter().map(|&m| minutes_short(m)).collect();
-        self.c.playlist_minutes = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, LIST_X + 62, row, 150, 300, ID_OTHER);
-        for t in &mins {
-            SendMessageW(self.c.playlist_minutes, CB_ADDSTRING, 0, wide(t).as_ptr() as LPARAM);
-        }
-        self.c.shuffle = self.control("BUTTON", tr("Zufällige Reihenfolge", "Random order"), BS_AUTOCHECKBOX | WS_TABSTOP, LIST_X + 230, row + 2, 220, 22, ID_OTHER);
+        self.c.playlist_minutes = self.combo(p, X + 64, row, 170, &mins, ID_OTHER, win);
+        self.c.shuffle = self.switch(p, X + 252, row, 250, 28, tr("Zufällige Reihenfolge", "Random order"), ID_OTHER, win);
+        self.move_buttons[0] = self.button(p, tr("Hoch", "Move up"), X + CW - 190, row, 92, 28, ID_MOVE_UP, Widget::Button, win);
+        self.move_buttons[1] = self.button(p, tr("Runter", "Move down"), X + CW - 94, row, 94, 28, ID_MOVE_DOWN, Widget::Button, win);
         self.playlist_row = vec![lab, self.c.playlist_minutes, self.c.shuffle];
 
-        // Third row: what a click does. Then the pictures.
-        self.list_hint = self.control("STATIC", "", SS_LEFT, LIST_X, row + 34, 300, 20, 0);
-        self.favorite = self.control("BUTTON", tr("Favorit", "Favorite"), BS_AUTOCHECKBOX | WS_TABSTOP, LIST_X + 310, row + 32, 160, 22, ID_FAVORITE);
-        gray(self.list_hint);
-        self.control("STATIC", tr("Suchen", "Search"), SS_LEFT, LIST_X, 182, 55, 20, 0);
-        self.search = self.control_ex(WS_EX_CLIENTEDGE, "EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, LIST_X + 57, 178, 166, 24, ID_SEARCH);
-        self.control("STATIC", tr("Typ", "Type"), SS_LEFT, LIST_X + 232, 182, 38, 20, 0);
-        self.filter = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, LIST_X + 272, 178, 198, 250, ID_FILTER);
-        for label in [tr("Alle Typen", "All types"), tr("Simulationen", "Simulations"), tr("Shader", "Shaders"), tr("Videos", "Videos"), tr("Bilder", "Images"), tr("GIF", "GIF"), tr("Diashows", "Slide shows"), tr("Favoriten", "Favorites")] {
-            SendMessageW(self.filter, CB_ADDSTRING, 0, wide(label).as_ptr() as LPARAM);
-        }
-        SendMessageW(self.filter, CB_SETCURSEL, 0, 0);
-        self.list = self.control_ex(WS_EX_CLIENTEDGE, "SysListView32", "", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE | WS_TABSTOP | WS_GROUP, LIST_X, LIST_Y, LIST_W, LIST_H, ID_LIST);
+        // What a click does stands where the other pages have their subtitle.
+        self.list_hint = self.text_on(p, "", X, 50, CW, 22, win, Role::Dim);
+
+        // The pictures: on a card whose top depends on the rows above it (see `layout_wallpaper`).
+        let rect = RECT::default();
+        widgets::CHROME.with(|c| c.borrow_mut().cards.push((p, rect)));
+        self.list_card = widgets::CHROME.with(|c| c.borrow().cards.len() - 1);
+        self.list = self.control("SysListView32", "", LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_AUTOARRANGE | WS_TABSTOP | WS_GROUP, X + 8, TOP + 80, CW - 16, 300, ID_LIST);
+        self.pages[p].push(self.list);
         LIST_HWND.store(self.list, Ordering::Relaxed);
         SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_DOUBLEBUFFER as usize, LVS_EX_DOUBLEBUFFER as isize);
-        self.images = ImageList_Create(thumbs::W as i32, thumbs::H as i32, ILC_COLOR32, 64, 32);
+        widgets::track_gallery(self.list);
+        let (pw, ph) = (self.px(PICTURE_W), self.px(PICTURE_H));
+        widgets::PICTURE.set((pw, ph));
+        self.images = ImageList_Create(pw, ph, ILC_COLOR32, 64, 32);
         SendMessageW(self.list, LVM_SETIMAGELIST, 0, self.images);
-        let spacing = ((thumbs::W as i32 + self.px(48)) & 0xFFFF) | ((thumbs::H as i32 + self.px(40)) << 16);
+        let spacing = ((pw + self.px(26)) & 0xFFFF) | ((ph + self.px(46)) << 16);
         SendMessageW(self.list, LVM_SETICONSPACING, 0, spacing as isize);
-        let by = LIST_Y + LIST_H + 8;
-        self.control("BUTTON", tr("Andere Datei …", "Other file …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X, by, 130, 28, ID_ADD_FILE);
-        self.control("BUTTON", tr("Live-Vorschau …", "Live preview …"), BS_PUSHBUTTON | WS_TABSTOP, LIST_X + 138, by, LIST_W - 138, 28, ID_PREVIEW);
 
-        // Right: tabs.
-        self.tab = self.control("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS | WS_GROUP, TAB_X, TAB_Y, TAB_W, TAB_H, ID_TAB);
-        for (i, name) in tab_labels().into_iter().enumerate() {
-            let mut text = wide(name);
-            let item = TCITEMW { mask: TCIF_TEXT, dwState: 0, dwStateMask: 0, pszText: text.as_mut_ptr(), cchTextMax: 0, iImage: -1, lParam: 0 };
-            SendMessageW(self.tab, TCM_INSERTITEMW, i, &item as *const TCITEMW as LPARAM);
-        }
+        let by = BOTTOM_ROW;
+        self.button(p, tr("Andere Datei …", "Other file …"), X, by, 150, 30, ID_ADD_FILE, Widget::Button, win);
+        self.button(p, tr("Live-Vorschau …", "Live preview …"), X + 158, by, 150, 30, ID_PREVIEW, Widget::Button, win);
+        self.favorite = self.switch(p, X + CW - 200, by, 200, 30, tr("Favorit", "Favorite"), ID_FAVORITE, win);
+    }
 
-        // Tab 0: the look. Videos and pictures, then the windmill (only while it is chosen).
+    /// How videos, pictures and animations are shown; the windmill's own options.
+    unsafe fn build_look(&mut self) {
+        let p = PAGE_LOOK;
+        let (x1, x2, w) = (X + 16, X + 16 + 344, 328);
+        self.card(p, X, TOP, CW, 92, tr("Für alle Hintergründe", "For every wallpaper"));
         let fits: Vec<String> = [tr("Füllen (Ränder abschneiden)", "Fill (crop the edges)"), tr("Einpassen (ganzes Bild)", "Fit (whole picture)")].iter().map(|s| s.to_string()).collect();
-        self.c.fit = self.row_combo(0, 0, tr("Videos und Bilder", "Videos and pictures"), &fits, ID_OTHER);
+        self.c.fit = self.field(p, x1, TOP + 44, w, 130, tr("Videos und Bilder", "Videos and pictures"), &fits, ID_OTHER);
         // The frame rate is for every animation (windmill, simulations, shaders); videos keep their own.
         let fps_index = FIELDS.iter().position(|f| *f == Field::Fps).unwrap_or(0);
-        let c = self.row_combo(0, 1, tr("Bildrate (Animationen)", "Frame rate (animations)"), &[], ID_FIELD + fps_index as u32);
+        let c = self.field(p, x2, TOP + 44, w, 130, tr("Bildrate", "Frame rate"), &[], ID_FIELD + fps_index as u32);
         self.c.combos.push((Field::Fps, c, Vec::new()));
-        let before = self.pages[0].len();
-        let mut row = 2;
-        for (k, f) in FIELDS.iter().enumerate() {
-            if *f == Field::Fps {
-                continue;
-            }
-            let c = self.row_combo(0, row, f.label(), &[], ID_FIELD + k as u32);
-            self.c.combos.push((*f, c, Vec::new()));
-            row += 1;
-        }
-        self.c.show_progress = self.row_check(0, row, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER);
-        self.windmill_rows = self.pages[0][before..].to_vec();
-        self.note_text(
-            0,
-            2,
-            tr(
-                "Die Windmühle hat hier viele eigene Einstellungen. Sie erscheinen, sobald du sie links wählst.",
-                "The windmill has many settings of its own here. They appear as soon as you choose it on the left.",
-            ),
-            2,
-        );
-        self.windmill_note = *self.pages[0].last().unwrap_or(&0);
-        // The parkour runner's own rows (same place as the windmill's, shown while it is chosen).
-        let before = self.pages[0].len();
-        let speeds: Vec<String> = [tr("Langsam", "Slow"), tr("Normal", "Normal"), tr("Schnell", "Fast")].iter().map(|s| s.to_string()).collect();
-        self.c.parkour_speed = self.row_combo(0, 2, tr("Tempo", "Speed"), &speeds, ID_OTHER);
-        let themes: Vec<String> = [tr("Automatisch (wechselt unterwegs)", "Automatic (changes along the way)"), tr("Dämmerung", "Dusk"), tr("Nacht", "Night"), tr("Sonnenaufgang", "Sunrise")]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        self.c.parkour_theme = self.row_combo(0, 3, tr("Thema", "Theme"), &themes, ID_OTHER);
-        self.c.parkour_seed = self.row_edit(0, 4, tr("Strecke (Zahl)", "Course (number)"), 0);
-        self.note_text(
-            0,
-            5,
-            tr(
-                "Leer: bei jedem Start eine neue Strecke. Mit einer Zahl läuft sie immer gleich.",
-                "Empty: a new course at every start. With a number the run always repeats.",
-            ),
-            2,
-        );
-        self.parkour_rows = self.pages[0][before..].to_vec();
 
-        // Tab 1: sound.
-        self.c.sound = self.row_check(1, 0, tr("Ton an (Videos mit Tonspur, Töne der Windmühle)", "Sound on (videos with sound, the windmill's notes)"), ID_SOUND);
+        let y = TOP + 104;
+        self.look_title = self.card(p, X, y, CW, 276, tr("Windmühle", "Windmill"));
+        let before = self.pages[p].len();
+        let rest: Vec<(usize, Field)> = FIELDS.iter().copied().enumerate().filter(|(_, f)| *f != Field::Fps).collect();
+        for (n, (k, f)) in rest.into_iter().enumerate() {
+            let (x, row) = if n < 5 { (x1, n as i32) } else { (x2, n as i32 - 5) };
+            let c = self.field(p, x, y + 44 + row * ROW_H, w, 130, f.label(), &[], ID_FIELD + k as u32);
+            self.c.combos.push((f, c, Vec::new()));
+        }
+        self.c.show_progress = self.switch(p, x1, y + 44 + 5 * ROW_H, CW - 32, 28, tr("Fortschritt anzeigen (Punkte wachsen mit jedem Treffer)", "Show progress (points grow with every hit)"), ID_OTHER, Surface::Card);
+        self.windmill_rows = self.pages[p][before..].to_vec();
+        self.windmill_note = self.text_on(
+            p,
+            tr("Die Windmühle hat hier viele eigene Einstellungen. Sie erscheinen, sobald du sie im Hintergrund wählst.", "The windmill has many settings of its own here. They appear as soon as you choose it as the wallpaper."),
+            x1,
+            y + 48,
+            CW - 32,
+            40,
+            Surface::Card,
+            Role::Dim,
+        );
+        // The parkour runner's own rows (same place as the windmill's, shown while it is chosen).
+        let before = self.pages[p].len();
+        let speeds: Vec<String> = [tr("Langsam", "Slow"), tr("Normal", "Normal"), tr("Schnell", "Fast")].iter().map(|s| s.to_string()).collect();
+        self.c.parkour_speed = self.field(p, x1, y + 44, w, 130, tr("Tempo", "Speed"), &speeds, ID_OTHER);
+        let themes: Vec<String> = [tr("Automatisch", "Automatic"), tr("Dämmerung", "Dusk"), tr("Nacht", "Night"), tr("Sonnenaufgang", "Sunrise")].iter().map(|s| s.to_string()).collect();
+        self.c.parkour_theme = self.field(p, x1, y + 44 + ROW_H, w, 130, tr("Thema", "Theme"), &themes, ID_OTHER);
+        self.text_on(p, tr("Strecke (Zahl)", "Course (number)"), x1, y + 49 + 2 * ROW_H, 122, 20, Surface::Card, Role::Text);
+        self.c.parkour_seed = self.edit(p, x1 + 130, y + 44 + 2 * ROW_H, 198, ID_OTHER, Surface::Card);
+        self.text_on(p, tr("Leer: bei jedem Start eine neue Strecke. Mit einer Zahl läuft sie immer gleich.", "Empty: a new course at every start. With a number the run always repeats."), x1, y + 50 + 3 * ROW_H, CW - 32, 40, Surface::Card, Role::Dim);
+        self.parkour_rows = self.pages[p][before..].to_vec();
+    }
+
+    unsafe fn build_sound(&mut self) {
+        let p = PAGE_SOUND;
+        let (x, w) = (X + 16, CW - 32);
+        self.card(p, X, TOP, CW, 168, tr("Ton", "Sound"));
+        self.c.sound = self.switch(p, x, TOP + 40, w, 28, tr("Ton an (Videos mit Tonspur, Töne der Windmühle)", "Sound on (videos with sound, the windmill's notes)"), ID_SOUND, Surface::Card);
         let vols: Vec<String> = VOLUMES.iter().map(|v| format!("{v} %")).collect();
-        self.c.volume = self.row_combo(1, 1, tr("Lautstärke", "Volume"), &vols, ID_OTHER);
+        self.c.volume = self.field(p, x, TOP + 78, 460, 160, tr("Lautstärke", "Volume"), &vols, ID_OTHER);
         let instruments: Vec<String> = [tr("Zupfen", "Pluck"), tr("Glocke", "Bell"), "Marimba", tr("Klick", "Click")].iter().map(|s| s.to_string()).collect();
-        self.c.instrument = self.row_combo(1, 2, tr("Klang der Windmühle", "Windmill sound"), &instruments, ID_OTHER);
-        self.note_text(1, 3, tr("Ton nur, wenn …", "Sound only when …"), 1);
-        self.c.only_free = self.row_check(1, 4, tr("… kein Fenster offen ist (freier Desktop)", "… no window is open (free desktop)"), ID_OTHER);
-        self.c.only_focus = self.row_check(1, 5, tr("… der Desktop im Vordergrund ist", "… the desktop is in front"), ID_OTHER);
-        self.c.sound_yield = self.row_check(1, 6, tr("… kein anderes Programm Ton abspielt", "… no other program plays sound"), ID_OTHER);
-        self.note_text(
-            1,
-            7,
+        self.c.instrument = self.field(p, x, TOP + 78 + ROW_H, 460, 160, tr("Klang der Windmühle", "Windmill sound"), &instruments, ID_OTHER);
+        let y = TOP + 180;
+        self.card(p, X, y, CW, 216, tr("Ton nur, wenn …", "Sound only when …"));
+        self.c.only_free = self.switch(p, x, y + 40, w, 28, tr("… kein Fenster offen ist (freier Desktop)", "… no window is open (free desktop)"), ID_OTHER, Surface::Card);
+        self.c.only_focus = self.switch(p, x, y + 74, w, 28, tr("… der Desktop im Vordergrund ist", "… the desktop is in front"), ID_OTHER, Surface::Card);
+        self.c.sound_yield = self.switch(p, x, y + 108, w, 28, tr("… kein anderes Programm Ton abspielt", "… no other program plays sound"), ID_OTHER, Surface::Card);
+        self.text_on(
+            p,
             tr(
                 "Bei Vollbild, Sperre, Pause und verdecktem Desktop ist es ohnehin still. Strg+Alt+M schaltet stumm.",
                 "Full screen, lock, pause and a covered desktop are silent anyway. Ctrl+Alt+M mutes.",
             ),
-            2,
+            x,
+            y + 152,
+            w,
+            44,
+            Surface::Card,
+            Role::Dim,
         );
+    }
 
-        // Tab 2: changing wallpapers.
+    unsafe fn build_changing(&mut self) {
+        let p = PAGE_CHANGING;
+        let (x, w) = (X + 16, CW - 32);
+        self.card(p, X, TOP, CW, 92, tr("Überblenden", "Crossfade"));
         let fades: Vec<String> = FADES.iter().map(|&f| if f == 0.0 { tr("Hart (kein Überblenden)", "Cut (no crossfade)").into() } else { format!("{} s", number(f as f64)) }).collect();
-        self.c.fade = self.row_combo(2, 0, tr("Überblenden", "Crossfade"), &fades, ID_OTHER);
-        self.c.schedule = self.row_check(2, 2, tr("Zeitplan: ab dieser Uhrzeit diesen Hintergrund zeigen", "Schedule: from this time show this wallpaper"), ID_SCHEDULE);
+        self.c.fade = self.field(p, x, TOP + 44, 460, 160, tr("Beim Wechsel", "When changing"), &fades, ID_OTHER);
+
+        let y = TOP + 104;
+        self.card(p, X, y, CW, 180, tr("Zeitplan", "Schedule"));
+        self.c.schedule = self.switch(p, x, y + 38, w, 28, tr("Ab dieser Uhrzeit diesen Hintergrund zeigen", "From this time show this wallpaper"), ID_SCHEDULE, Surface::Card);
         for k in 0..2 {
-            let y = PAGE_Y + (3 + k as i32) * ROW_H;
-            let e = self.control_ex(WS_EX_CLIENTEDGE, "EDIT", if k == 0 { "07:00" } else { "20:00" }, ES_AUTOHSCROLL | WS_TABSTOP, PAGE_X + 20, y, 60, 24, 0);
-            let c = self.control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, PAGE_X + 90, y, TAB_W - 28 - 90, 300, ID_OTHER);
-            SendMessageW(c, CB_SETMINVISIBLE, 12, 0);
+            let row = y + 76 + k as i32 * 36;
+            let e = self.edit(p, x, row, 72, 0, Surface::Card);
+            SetWindowTextW(e, wide(if k == 0 { "07:00" } else { "20:00" }).as_ptr());
+            let c = self.combo(p, x + 84, row, w - 84, &[], ID_OTHER, Surface::Card);
             self.c.sched_time[k] = e;
             self.c.sched_entry[k] = c;
-            self.pages[2].extend([e, c]);
         }
-        self.note_text(2, 5, tr("Ein Zeitplan geht vor Playlist und Auswahl.", "A schedule comes before the playlist and the choice."), 1);
+        self.text_on(p, tr("Ein Zeitplan geht vor Playlist und Auswahl.", "A schedule comes before the playlist and the choice."), x, y + 150, w, 22, Surface::Card, Role::Dim);
+
         // The added folders: one row each, with "Add" and "Remove" under the list.
-        let y = PAGE_Y + 7 * ROW_H;
-        let label = self.control("STATIC", tr("Eigene Ordner", "Own folders"), SS_LEFT, PAGE_X, y + 4, TAB_W - 28, 20, 0);
-        self.c.folders = self.control_ex(WS_EX_CLIENTEDGE, "LISTBOX", "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, PAGE_X, y + 24, TAB_W - 28, 66, ID_FOLDERS);
-        let add = self.control("BUTTON", tr("Ordner hinzufügen …", "Add folder …"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y + 96, 170, 28, ID_ADD_FOLDER);
-        self.c.remove_folder = self.control("BUTTON", tr("Ordner entfernen", "Remove folder"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X + 180, y + 96, 140, 28, ID_REMOVE_FOLDER);
-        self.pages[2].extend([label, self.c.folders, add, self.c.remove_folder]);
-        self.note_text(
-            2,
-            12,
+        let y = TOP + 296;
+        self.card(p, X, y, CW, 184, tr("Eigene Ordner", "Own folders"));
+        self.c.folders = self.control("LISTBOX", "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, x + 8, y + 44, w - 16, 52, ID_FOLDERS);
+        widgets::CHROME.with(|c| c.borrow_mut().boxed.push((self.c.folders, Surface::Card)));
+        self.pages[p].push(self.c.folders);
+        self.button(p, tr("Ordner hinzufügen …", "Add folder …"), x, y + 108, 170, 30, ID_ADD_FOLDER, Widget::Button, Surface::Card);
+        self.c.remove_folder = self.button(p, tr("Ordner entfernen", "Remove folder"), x + 178, y + 108, 150, 30, ID_REMOVE_FOLDER, Widget::Button, Surface::Card);
+        self.text_on(
+            p,
             tr(
                 "Jeder Ordner erscheint auch als Diashow. Entfernen nimmt ihn nur aus der Liste, gelöscht wird nichts.",
                 "Every folder also appears as a slide show. Remove only takes it off the list; nothing is deleted.",
             ),
-            2,
+            x,
+            y + 146,
+            w,
+            34,
+            Surface::Card,
+            Role::Dim,
         );
-
-        // Tab 3: system.
-        let battery: Vec<String> = [tr("Wie am Netz", "As on mains"), tr("Halbe Bildrate", "Half frame rate"), tr("Pausieren", "Pause")].iter().map(|s| s.to_string()).collect();
-        self.c.battery = self.row_combo(3, 0, tr("Im Akkubetrieb", "On battery"), &battery, ID_OTHER);
-        self.c.pause_covered = self.row_check(3, 1, tr("Ruhen, solange der Desktop verdeckt ist", "Rest while the desktop is covered"), ID_OTHER);
-        self.c.pause_remote = self.row_check(3, 2, tr("Ruhen bei Fernzugriff (Remotedesktop)", "Rest in remote desktop sessions"), ID_OTHER);
-        self.c.programs = self.row_edit(3, 3, tr("Ruhen bei Programmen", "Rest with programs"), 0);
-        self.c.static_native = self.row_check(3, 4, tr("Standbilder an Windows übergeben (0 % CPU)", "Hand still images to Windows (0 % CPU)"), ID_OTHER);
-        self.c.mouse = self.row_check(3, 5, tr("Simulationen reagieren auf die Maus", "Simulations react to the mouse"), ID_OTHER);
-        self.c.hotkeys = self.row_check(3, 6, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER);
-        let langs: Vec<String> = [tr("Wie Windows", "Like Windows"), "Deutsch", "English"].iter().map(|s| s.to_string()).collect();
-        self.c.language = self.row_combo(3, 7, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
-        let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
-        self.c.design = self.row_combo(3, 8, tr("Design", "Appearance"), &designs, ID_DESIGN);
-        self.c.updates = self.row_check(3, 9, tr("Bei jedem Start nach Updates sehen (nur api.github.com)", "Look for updates at every start (only api.github.com)"), ID_OTHER);
-        self.c.update_auto = self.row_check(3, 10, tr("Neue Versionen von selbst installieren", "Install new versions by itself"), ID_OTHER);
-        self.c.update_previews = self.row_check(3, 11, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER);
-        self.c.autostart = self.row_check(3, 12, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART);
-        self.c.cat = self.row_check(3, 13, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT);
-        let y = PAGE_Y + 14 * ROW_H;
-        self.update_button = self.control("BUTTON", tr("Jetzt nach Updates sehen", "Look for updates now"), BS_PUSHBUTTON | WS_TABSTOP, PAGE_X, y, 210, 28, ID_UPDATE_NOW);
-        self.update_status = self.control("STATIC", "", SS_LEFT, PAGE_X + 218, y + 1, TAB_W - 28 - 218, 32, 0);
-        gray(self.update_status);
-        self.pages[3].extend([self.update_button, self.update_status]);
-        self.show_update_state();
-
-        // The tab control goes below its pages (the first child is on top otherwise).
-        SetWindowPos(self.tab, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        self.hint = self.control("STATIC", "", SS_LEFT, TAB_X, TAB_Y + TAB_H + 6, TAB_W, 36, 0);
-        gray(self.hint);
-        let y = HEIGHT - 20 - 30;
-        self.control("BUTTON", tr("Standardwerte …", "Defaults …"), BS_PUSHBUTTON | WS_TABSTOP | WS_GROUP, 20, y, 120, 30, ID_DEFAULTS);
-        self.uninstall = self.control("BUTTON", tr("Deinstallieren …", "Uninstall …"), BS_PUSHBUTTON | WS_TABSTOP, 148, y, 130, 30, ID_UNINSTALL);
-        self.control("BUTTON", tr("Abschnitt zurücksetzen …", "Reset section …"), BS_PUSHBUTTON | WS_TABSTOP, 286, y, 170, 30, ID_PAGE_DEFAULTS);
-        self.stop = self.control("BUTTON", tr("Hintergrund beenden", "Stop wallpaper"), BS_PUSHBUTTON | WS_TABSTOP, WIDTH - 20 - 130 - 8 - 160, y, 160, 30, ID_STOP);
-        self.start = self.control("BUTTON", tr("Starten", "Start"), BS_DEFPUSHBUTTON | WS_TABSTOP, WIDTH - 20 - 130, y, 130, 30, ID_START);
     }
 
-    unsafe fn select_tab(&mut self, i: usize) {
-        self.tab_index = i;
-        for (k, page) in self.pages.iter().enumerate() {
+    /// The cat on the desktop: whether she is there and how she looks. What is saved here goes to
+    /// her own file (`katze.ini`), which the running cat reads again by itself.
+    unsafe fn build_cat(&mut self) {
+        let (p, card) = (PAGE_CAT, Surface::Card);
+        let (x, w) = (X + 16, CW - 32);
+        self.card(p, X, TOP, CW, 100, tr("Anwesenheit", "Presence"));
+        self.c.cat = self.switch(p, x, TOP + 38, w, 28, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT, card);
+        self.text_on(p, tr("Sie geht über den Bildschirm, sitzt auf Fenstern und spielt. Aus und An gelten sofort.", "She walks over the screen, sits on windows and plays. Off and on apply at once."), x, TOP + 70, w, 22, card, Role::Dim);
+
+        let y = TOP + 112;
+        self.card(p, X, y, 468, 192, tr("Aussehen und Wesen", "Looks and character"));
+        let coats: Vec<String> = windmill_cat::coat::COATS.iter().map(|c| tr(c.name_de, c.name_en).to_string()).collect();
+        self.c.cat_coat = self.field(p, x, y + 44, 436, 150, tr("Fell", "Coat"), &coats, ID_CAT_COAT);
+        let sizes: Vec<String> = CAT_SIZES.iter().map(|(de, en)| tr(de, en).to_string()).collect();
+        self.c.cat_size = self.field(p, x, y + 44 + ROW_H, 436, 150, tr("Größe", "Size"), &sizes, ID_CAT_SIZE);
+        let sens: Vec<String> = CAT_SENSITIVITY.iter().map(|(_, de, en)| tr(de, en).to_string()).collect();
+        self.c.cat_sens = self.field(p, x, y + 44 + 2 * ROW_H, 436, 150, tr("Empfindlichkeit", "Sensitivity"), &sens, ID_CAT_SENS);
+        let characters: Vec<String> = Character::ALL.iter().map(|c| tr(character_label(*c).0, character_label(*c).1).to_string()).collect();
+        self.c.cat_character = self.field(p, x, y + 44 + 3 * ROW_H, 436, 150, tr("Charakter", "Personality"), &characters, ID_CAT_CHARACTER);
+
+        self.card(p, X + 480, y, CW - 480, 192, "");
+        self.c.portrait = self.control("STATIC", "", SS_LEFT, X + 496, y + 12, CW - 480 - 32, 100, 0);
+        widgets::dress(self.c.portrait, Widget::Portrait, card);
+        self.pages[p].push(self.c.portrait);
+        self.c.cat_name = self.text_on(p, "", X + 496, y + 118, CW - 480 - 32, 24, card, Role::Text);
+
+        let y = y + 204;
+        self.card(p, X, y, CW, 112, tr("Töne", "Sounds"));
+        self.c.cat_play = self.switch(p, x, y + 38, w, 28, tr("Beim Spielen", "While playing"), ID_CAT_SOUND_PLAY, card);
+        self.c.cat_always = self.switch(p, x, y + 72, w, 28, tr("Auch sonst (Schnurren, Miauen)", "At other times too (purring, meowing)"), ID_CAT_SOUND_ALWAYS, card);
+
+        let y = y + 124;
+        self.c.cat_menu = self.button(p, tr("Katzenmenü öffnen …", "Open the cat's menu …"), X, y, 210, 30, ID_CAT_MENU, Widget::Button, Surface::Window);
+        self.text_on(p, tr("Spielzeug, Leckerli, Begleiter und die KI-Stufen stehen in ihrem Menü (Rechtsklick auf die Katze).", "Toys, treats, companions and the AI stages are in her menu (right-click the cat)."), X + 222, y - 3, CW - 222, 40, Surface::Window, Role::Dim);
+    }
+
+    /// Power, controls, language and updates.
+    unsafe fn build_system(&mut self) {
+        let (p, card) = (PAGE_SYSTEM, Surface::Card);
+        let (left, right, cw) = (X, X + 362, 350);
+        let (lx, rx, iw) = (left + 16, right + 16, 318);
+
+        self.card(p, left, TOP, cw, 226, tr("Strom sparen", "Saving power"));
+        let battery: Vec<String> = [tr("Wie am Netz", "As on mains"), tr("Halbe Bildrate", "Half frame rate"), tr("Pausieren", "Pause")].iter().map(|s| s.to_string()).collect();
+        self.c.battery = self.field(p, lx, TOP + 40, iw, 118, tr("Im Akkubetrieb", "On battery"), &battery, ID_OTHER);
+        self.c.pause_covered = self.switch(p, lx, TOP + 80, iw, 28, tr("Ruhen, solange der Desktop verdeckt ist", "Rest while the desktop is covered"), ID_OTHER, card);
+        self.c.pause_remote = self.switch(p, lx, TOP + 112, iw, 28, tr("Ruhen bei Fernzugriff (Remotedesktop)", "Rest in remote desktop sessions"), ID_OTHER, card);
+        self.text_on(p, tr("Ruhen bei Programmen", "Rest with programs"), lx, TOP + 151, 140, 20, card, Role::Text);
+        self.c.programs = self.edit(p, lx + 150, TOP + 146, iw - 150, ID_OTHER, card);
+        self.c.static_native = self.switch(p, lx, TOP + 184, iw, 28, tr("Standbilder an Windows übergeben (0 % CPU)", "Hand still images to Windows (0 % CPU)"), ID_OTHER, card);
+
+        self.card(p, left, TOP + 238, cw, 150, tr("Bedienung", "Controls"));
+        self.c.mouse = self.switch(p, lx, TOP + 238 + 40, iw, 28, tr("Simulationen reagieren auf die Maus", "Simulations react to the mouse"), ID_OTHER, card);
+        self.c.hotkeys = self.switch(p, lx, TOP + 238 + 72, iw, 28, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER, card);
+        self.c.autostart = self.switch(p, lx, TOP + 238 + 104, iw, 28, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART, card);
+
+        self.card(p, right, TOP, cw, 124, tr("Sprache und Aussehen", "Language and appearance"));
+        let langs: Vec<String> = [tr("Wie Windows", "Like Windows"), "Deutsch", "English"].iter().map(|s| s.to_string()).collect();
+        self.c.language = self.field(p, rx, TOP + 40, iw, 100, tr("Sprache", "Language"), &langs, ID_LANGUAGE);
+        let designs: Vec<String> = [tr("Wie Windows", "Like Windows"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().map(|s| s.to_string()).collect();
+        self.c.design = self.field(p, rx, TOP + 40 + ROW_H, iw, 100, tr("Design", "Appearance"), &designs, ID_DESIGN);
+
+        let y = TOP + 136;
+        self.card(p, right, y, cw, 232, tr("Updates", "Updates"));
+        self.c.updates = self.switch(p, rx, y + 38, iw, 40, tr("Bei jedem Start nach Updates sehen (nur api.github.com)", "Look for updates at every start (only api.github.com)"), ID_OTHER, card);
+        self.c.update_auto = self.switch(p, rx, y + 82, iw, 28, tr("Neue Versionen von selbst installieren", "Install new versions by itself"), ID_OTHER, card);
+        self.c.update_previews = self.switch(p, rx, y + 114, iw, 28, tr("Auch Vorschauversionen anbieten", "Also offer preview versions"), ID_OTHER, card);
+        self.update_button = self.button(p, tr("Jetzt nach Updates sehen", "Look for updates now"), rx, y + 152, 210, 30, ID_UPDATE_NOW, Widget::Button, card);
+        self.update_status = self.text_on(p, "", rx, y + 188, iw, 36, card, Role::Dim);
+        self.show_update_state();
+
+        let y = TOP + 380;
+        self.card(p, right, y, cw, 92, tr("Zurücksetzen und entfernen", "Reset and remove"));
+        self.defaults = self.button(p, tr("Alles zurücksetzen …", "Reset everything …"), rx, y + 44, 156, 30, ID_DEFAULTS, Widget::Button, card);
+        self.uninstall = self.button(p, tr("Deinstallieren …", "Uninstall …"), rx + 162, y + 44, 156, 30, ID_UNINSTALL, Widget::Button, card);
+    }
+
+    /// Show page `i`: its controls, its header, and the matching entry of the navigation.
+    unsafe fn select_page(&mut self, i: usize) {
+        let i = i.min(PAGES - 1);
+        self.page = i;
+        widgets::CHROME.with(|c| c.borrow_mut().page = i);
+        for (k, page) in self.pages.iter().enumerate().take(PAGES) {
             for &h in page {
                 ShowWindow(h, if k == i { SW_SHOW } else { 0 });
             }
         }
+        for (k, &b) in self.nav.iter().enumerate() {
+            SendMessageW(b, BM_SETCHECK, (k == i) as usize, 0);
+        }
+        let (title, about) = page_texts(i);
+        SetWindowTextW(self.title, wide(title).as_ptr());
+        SetWindowTextW(self.subtitle, wide(about).as_ptr());
+        ShowWindow(self.subtitle, if i == PAGE_WALLPAPER { 0 } else { SW_SHOW });
+        ShowWindow(self.page_reset, if matches!(i, PAGE_LOOK | PAGE_SOUND | PAGE_CHANGING | PAGE_SYSTEM) { SW_SHOW } else { 0 });
+        self.layout_wallpaper();
         self.show_windmill_rows();
+        if i == PAGE_CAT {
+            self.show_cat();
+        }
+        RedrawWindow(self.hwnd, std::ptr::null(), 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     }
 
     /// The windmill's rows are shown while it is chosen somewhere, the parkour runner's while it is
     /// (and the windmill is not); else a note says where they are.
     unsafe fn show_windmill_rows(&self) {
-        if self.tab_index != 0 {
+        if self.page != PAGE_LOOK {
             return;
         }
         let chosen_of = |name: &str| {
@@ -1301,6 +1552,46 @@ impl Launcher {
             ShowWindow(h, if parkour { SW_SHOW } else { 0 });
         }
         ShowWindow(self.windmill_note, if chosen || parkour { 0 } else { SW_SHOW });
+        let title = if parkour {
+            tr("Parkour-Läufer", "Parkour runner")
+        } else if chosen {
+            tr("Windmühle", "Windmill")
+        } else {
+            tr("Einstellungen der Animation", "Animation settings")
+        };
+        SetWindowTextW(self.look_title, wide(title).as_ptr());
+        // The boxes around the text fields come and go with their fields.
+        InvalidateRect(self.hwnd, std::ptr::null(), 1);
+    }
+
+    /// Where the gallery and the rows above it stand: a monitor or playlist row is only there
+    /// when it has something to show, so the pictures get the room otherwise.
+    unsafe fn layout_wallpaper(&mut self) {
+        let here = self.page == PAGE_WALLPAPER;
+        let show = |h: HWND, on: bool| {
+            ShowWindow(h, if here && on { SW_SHOW } else { 0 });
+        };
+        let (playlist, multi) = (self.playlist_mode, self.monitors > 1);
+        for &b in &self.target_buttons {
+            show(b, !playlist);
+        }
+        if self.monitor_map != 0 {
+            show(self.monitor_map, !playlist);
+        }
+        for &h in &self.playlist_row {
+            show(h, playlist);
+        }
+        for &b in &self.move_buttons {
+            show(b, playlist);
+        }
+        let top = if playlist || multi { TOP + 76 } else { TOP + 38 };
+        let rect = RECT { left: self.px(X), top: self.px(top), right: self.px(X + CW), bottom: self.px(BOTTOM_ROW - 8) };
+        widgets::CHROME.with(|c| {
+            if let Some(card) = c.borrow_mut().cards.get_mut(self.list_card) {
+                card.1 = rect;
+            }
+        });
+        MoveWindow(self.list, self.px(X + 8), self.px(top + 8), self.px(CW - 16), self.px(BOTTOM_ROW - 8 - top - 16), 1);
     }
 
     // ---- what runs: one wallpaper or a playlist, and the monitors --------------------------
@@ -1317,15 +1608,10 @@ impl Launcher {
         };
         for (k, &b) in self.target_buttons.iter().enumerate() {
             SendMessageW(b, BM_SETCHECK, (k == active) as usize, 0);
-            ShowWindow(b, if self.playlist_mode { 0 } else { SW_SHOW });
-        }
-        if self.monitor_map != 0 { ShowWindow(self.monitor_map, if self.playlist_mode { 0 } else { SW_SHOW }); }
-        for &h in &self.playlist_row {
-            ShowWindow(h, if self.playlist_mode { SW_SHOW } else { 0 });
         }
         let boxes = if self.playlist_mode { LVS_EX_CHECKBOXES } else { 0 };
         SendMessageW(self.list, LVM_SETEXTENDEDLISTVIEWSTYLE, LVS_EX_CHECKBOXES as usize, boxes as isize);
-        for &button in &self.move_buttons { ShowWindow(button, if self.playlist_mode { SW_SHOW } else { 0 }); }
+        self.layout_wallpaper();
         self.update_hint();
         self.update_favorite();
         self.fill_list();
@@ -1390,15 +1676,16 @@ impl Launcher {
         FILLING.set(true);
         SendMessageW(self.list, LVM_DELETEALLITEMS, 0, 0);
         ImageList_Remove(self.images, -1);
-        let blank = vec![40u8; (thumbs::W * thumbs::H * 4) as usize];
-        let pics = self.thumbs.lock().map(|v| v.clone()).unwrap_or_default();
         let query = text(self.search).to_lowercase();
         let kind = SendMessageW(self.filter, CB_GETCURSEL, 0, 0).max(0) as usize;
-        for i in 0..self.entries.len() {
-            let pic = pics.get(i).and_then(|p| p.as_ref()).unwrap_or(&blank);
-            let bmp = CreateBitmap(thumbs::W as i32, thumbs::H as i32, 1, 32, pic.as_ptr() as *const std::ffi::c_void);
-            ImageList_Add(self.images, bmp, 0);
-            DeleteObject(bmp);
+        {
+            let pics = self.thumbs.lock().ok();
+            for i in 0..self.entries.len() {
+                let pic = pics.as_ref().and_then(|v| v.get(i)).and_then(|p| p.as_ref());
+                let bmp = self.picture_bitmap(pic);
+                ImageList_Add(self.images, bmp, 0);
+                DeleteObject(bmp);
+            }
         }
         // The folded-in groups as the user left them, before the groups are made anew.
         self.collapsed = self.collapsed_now();
@@ -1434,6 +1721,7 @@ impl Launcher {
         SendMessageW(self.list, LVM_REMOVEALLGROUPS, 0, 0);
         SendMessageW(self.list, LVM_ENABLEGROUPVIEW, 1, 0);
         self.groups.clear();
+        widgets::GROUPS.with(|g| g.borrow_mut().clear());
         for (g, count) in &order {
             let id = self.groups.len() as i32;
             let mut header = wide(&format!("{} ({count})", g.name));
@@ -1450,6 +1738,7 @@ impl Launcher {
             group.state = LVGS_COLLAPSIBLE | if folded { LVGS_COLLAPSED } else { 0 };
             SendMessageW(self.list, LVM_INSERTGROUP, -1isize as usize, &group as *const LVGROUP as LPARAM);
             self.groups.push((g.key.clone(), id));
+            widgets::GROUPS.with(|list| list.borrow_mut().push((format!("{} ({count})", g.name), g.subtitle.clone())));
         }
         let group_ids: Vec<i32> = grouped.iter().map(|(g, _)| self.groups.iter().find(|(k, _)| k == &g.key).map_or(0, |(_, id)| *id)).collect();
         for (row, &i) in self.visible.iter().enumerate() {
@@ -1484,6 +1773,20 @@ impl Launcher {
         }
         FILLING.set(false);
         self.select_current();
+    }
+
+    /// A gallery picture (made at `thumbs::W`×`thumbs::H`) at the size it is shown; a calm
+    /// background where it is not made yet.
+    unsafe fn picture_bitmap(&self, pic: Option<&Vec<u8>>) -> HBITMAP {
+        let (pw, ph) = (self.px(PICTURE_W) as usize, self.px(PICTURE_H) as usize);
+        let pixels = match pic {
+            Some(p) => widgets::resize_bgra(p, thumbs::W as usize, thumbs::H as usize, pw, ph),
+            None => {
+                let c = widgets::palette().field;
+                [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255].repeat(pw * ph)
+            }
+        };
+        CreateBitmap(pw as i32, ph as i32, 1, 32, pixels.as_ptr() as *const std::ffi::c_void)
     }
 
     /// The folded-in groups: what was known, brought up to date from the groups in the list.
@@ -2220,8 +2523,8 @@ impl Launcher {
         let d = Settings::default();
         let select = |h: HWND, i: usize| { SendMessageW(h, CB_SETCURSEL, i, 0); };
         let check = |h: HWND, b: bool| { SendMessageW(h, BM_SETCHECK, b as usize, 0); };
-        match self.tab_index {
-            0 => {
+        match self.page {
+            PAGE_LOOK => {
                 select(self.c.fit, d.fit as usize);
                 for (field, control, values) in &self.c.combos {
                     let wanted = field.get(&d);
@@ -2232,7 +2535,7 @@ impl Launcher {
                 select(self.c.parkour_theme, d.parkour_theme as usize);
                 SetWindowTextW(self.c.parkour_seed, wide("").as_ptr());
             }
-            1 => {
+            PAGE_SOUND => {
                 check(self.c.sound, d.sound);
                 select(self.c.volume, VOLUMES.iter().position(|&v| v == d.volume).unwrap_or(0));
                 select(self.c.instrument, d.instrument as usize);
@@ -2240,7 +2543,7 @@ impl Launcher {
                 check(self.c.only_focus, d.sound_only_focus);
                 check(self.c.sound_yield, d.sound_yield);
             }
-            2 => {
+            PAGE_CHANGING => {
                 select(self.c.fade, FADES.iter().position(|&v| (v - d.fade).abs() < 1e-6).unwrap_or(0));
                 check(self.c.schedule, false);
                 SetWindowTextW(self.c.sched_time[0], wide("07:00").as_ptr());
@@ -2251,7 +2554,7 @@ impl Launcher {
                 SendMessageW(self.c.folders, LB_RESETCONTENT, 0, 0);
                 self.folders_removed(&removed);
             }
-            3 => {
+            PAGE_SYSTEM => {
                 select(self.c.battery, d.battery as usize);
                 check(self.c.pause_covered, d.pause_when_covered);
                 check(self.c.pause_remote, d.pause_remote);
@@ -2271,14 +2574,64 @@ impl Launcher {
         }
     }
 
+    // ---- the cat's page ----------------------------------------------------------------------------
+
+    /// Show what `katze.ini` says.
+    unsafe fn show_cat(&mut self) {
+        let path = cat_path();
+        self.cat_stamp = settings::stamp(&path);
+        let c = CatConfig::load(&path);
+        let select = |h: HWND, i: usize| {
+            SendMessageW(h, CB_SETCURSEL, i, 0);
+        };
+        let coat = c.coat % COATS.len();
+        select(self.c.cat_coat, coat);
+        select(self.c.cat_character, Character::ALL.iter().position(|k| *k == Character::parse(&c.character)).unwrap_or(1));
+        // A size set by hand shows as the nearest one; it is only changed when this is.
+        let nearest = SIZE_CHOICES.iter().enumerate().min_by(|a, b| (a.1 - c.size).abs().total_cmp(&(b.1 - c.size).abs())).map_or(1, |(i, _)| i);
+        select(self.c.cat_size, nearest);
+        select(self.c.cat_sens, CAT_SENSITIVITY.iter().position(|s| s.0 == c.sensitivity).unwrap_or(2));
+        SendMessageW(self.c.cat_play, BM_SETCHECK, c.play_sounds as usize, 0);
+        SendMessageW(self.c.cat_always, BM_SETCHECK, c.sounds as usize, 0);
+        SetWindowTextW(self.c.cat_name, wide(&c.name).as_ptr());
+        widgets::set_portrait(coat);
+        InvalidateRect(self.c.portrait, std::ptr::null(), 0);
+    }
+
+    /// Something on the cat's page was changed: write it to her file. The running cat reads it
+    /// again by itself, so it takes effect at once and nothing else is touched.
+    unsafe fn cat_changed(&mut self, id: u32) {
+        let path = cat_path();
+        let mut c = CatConfig::load(&path);
+        let sel = |h: HWND| SendMessageW(h, CB_GETCURSEL, 0, 0).max(0) as usize;
+        match id {
+            ID_CAT_COAT => c.coat = sel(self.c.cat_coat),
+            ID_CAT_CHARACTER => c.character = Character::ALL[sel(self.c.cat_character).min(Character::ALL.len() - 1)].name().to_string(),
+            ID_CAT_SIZE => c.size = SIZE_CHOICES[sel(self.c.cat_size).min(SIZE_CHOICES.len() - 1)],
+            ID_CAT_SENS => c.sensitivity = CAT_SENSITIVITY[sel(self.c.cat_sens).min(CAT_SENSITIVITY.len() - 1)].0.to_string(),
+            ID_CAT_SOUND_PLAY => c.play_sounds = self.checked(self.c.cat_play),
+            ID_CAT_SOUND_ALWAYS => c.sounds = self.checked(self.c.cat_always),
+            _ => return,
+        }
+        if let Err(e) = c.save(&path) {
+            message_box(self.hwnd, &format!("{}\n{e}", tr("Die Einstellungen der Katze konnten nicht gespeichert werden:", "The cat's settings could not be saved:")), MB_OK | MB_ICONERROR);
+        }
+        self.cat_stamp = settings::stamp(&path);
+        if id == ID_CAT_COAT {
+            widgets::set_portrait(c.coat % COATS.len());
+            InvalidateRect(self.c.portrait, std::ptr::null(), 0);
+        }
+    }
+
     unsafe fn apply_theme(&self) {
         crate::theme::redraw(self.hwnd);
         crate::launcher_preview::refresh_theme();
-        let (bg, text) = if crate::theme::dark(false) { (crate::theme::BACKGROUND, crate::theme::TEXT) } else { (GetSysColor(COLOR_WINDOW), GetSysColor(8)) };
-        SendMessageW(self.list, 0x1001, 0, bg as isize); // LVM_SETBKCOLOR
-        SendMessageW(self.list, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
-        SendMessageW(self.list, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
+        let p = widgets::palette();
+        SendMessageW(self.list, 0x1001, 0, p.card as isize); // LVM_SETBKCOLOR
+        SendMessageW(self.list, 0x1026, 0, p.card as isize); // LVM_SETTEXTBKCOLOR
+        SendMessageW(self.list, 0x1024, 0, p.text as isize); // LVM_SETTEXTCOLOR
         InvalidateRect(self.list, std::ptr::null(), 1);
+        InvalidateRect(self.hwnd, std::ptr::null(), 1);
     }
 
     unsafe fn checked(&self, h: HWND) -> bool {
@@ -2420,6 +2773,7 @@ impl Launcher {
     unsafe fn refresh_status(&mut self) {
         let running = install::running() != 0;
         RUNNING.store(running, Ordering::Relaxed);
+        widgets::label(self.status, Surface::Window, if running && !self.outdated { Role::Good } else { Role::Text });
         let mut text = if !running {
             tr("○  Läuft gerade nicht. „Starten“ zeigt deine Auswahl als Hintergrund.", "○  Not running. \"Start\" shows your choice as the wallpaper.").to_string()
         } else if self.outdated {
@@ -2451,11 +2805,17 @@ impl Launcher {
         if self.c.cat_seen != Some(cat) {
             self.c.cat_seen = Some(cat);
             SendMessageW(self.c.cat, BM_SETCHECK, cat as usize, 0);
+            SendMessageW(self.c.cat_setup, BM_SETCHECK, cat as usize, 0);
         }
+        ShowWindow(self.c.cat_setup, if install::is_installed() { 0 } else { SW_SHOW });
     }
 
     unsafe fn handle(&mut self, m: Msg) {
         match m {
+            Msg::Command(id) if (ID_NAV..ID_NAV + PAGES as u32).contains(&id) => self.select_page((id - ID_NAV) as usize),
+            Msg::ComboChanged(id) if matches!(id, ID_CAT_COAT | ID_CAT_SIZE | ID_CAT_SENS | ID_CAT_CHARACTER) => self.cat_changed(id),
+            Msg::Command(id) if matches!(id, ID_CAT_SOUND_PLAY | ID_CAT_SOUND_ALWAYS) => self.cat_changed(id),
+            Msg::Command(ID_CAT_MENU) => crate::katze::open_menu(),
             Msg::Theme => {
                 crate::theme::refresh(SendMessageW(self.c.design, CB_GETCURSEL, 0, 0).max(0) as u32);
                 self.apply_theme();
@@ -2474,21 +2834,21 @@ impl Launcher {
                         self.apply_theme();
                     }
                 }
+                // She is changed from her own menu too.
+                if settings::stamp(&cat_path()) != self.cat_stamp {
+                    self.show_cat();
+                }
                 let running = install::running() != 0;
                 if running != RUNNING.load(Ordering::Relaxed) {
                     self.note = None;
                     self.refresh_status();
                 }
             }
-            Msg::Tab => {
-                let i = SendMessageW(self.tab, TCM_GETCURSEL, 0, 0).max(0) as usize;
-                self.select_tab(i);
-            }
             Msg::Thumb(i) => {
                 let pic = self.thumbs.lock().ok().and_then(|v| v.get(i).cloned().flatten());
                 if let Some(pic) = pic {
                     if i < self.entries.len() {
-                        let bmp = CreateBitmap(thumbs::W as i32, thumbs::H as i32, 1, 32, pic.as_ptr() as *const std::ffi::c_void);
+                        let bmp = self.picture_bitmap(Some(&pic));
                         ImageList_Replace(self.images, i as i32, bmp, 0);
                         DeleteObject(bmp);
                         if let Some(row) = self.visible.iter().position(|&n| n == i) {
@@ -2595,6 +2955,13 @@ impl Launcher {
                         message_box(self.hwnd, &e, MB_OK | MB_ICONINFORMATION);
                     }
                 }
+            }
+            // The first-setup choice only says whether she is wanted; the wallpaper starts her.
+            Msg::Command(ID_CAT_SETUP) => {
+                let on = self.checked(self.c.cat_setup);
+                crate::katze::set_wanted(on);
+                self.c.cat_seen = None;
+                self.refresh_status();
             }
             Msg::Command(ID_CAT) => {
                 if self.checked(self.c.cat) {
@@ -2863,6 +3230,10 @@ unsafe fn pick_folder(owner: HWND) -> Option<PathBuf> {
     CoTaskMemFree(pidl);
     ok.then(|| PathBuf::from(from_wide(&path)))
 }
+
+#[cfg(test)]
+#[path = "launcher_shots.rs"]
+mod shots;
 
 #[cfg(test)]
 mod filter_tests {
