@@ -1,6 +1,7 @@
 //! Guests: now and then someone drops by for a few minutes. Usually one of three neighbour cats
 //! that she gets to know over the weeks, sometimes a cat nobody has seen before, a hedgehog in
-//! the evening, a robin in the daytime or a butterfly in the warm hours. They walk in from the edge of the screen and leave the
+//! the evening, a robin in the daytime, a butterfly in the warm hours or a snail in the damp
+//! of the evening and the early morning. They walk in from the edge of the screen and leave the
 //! way they came. Never more than one at a time.
 //!
 //! [`Schedule`] says when and who; [`Guest`] is the visit itself. The host only has to give it a
@@ -28,6 +29,7 @@ pub enum Who {
     Hedgehog,
     Robin,
     Butterfly,
+    Snail,
 }
 
 /// How many neighbour cats there are.
@@ -145,6 +147,7 @@ impl Schedule {
             Who::Hedgehog => self.rng.range(1.5, 3.0),
             Who::Robin => self.rng.range(1.0, 2.0),
             Who::Butterfly => self.rng.range(1.5, 3.0),
+            Who::Snail => self.rng.range(2.0, 3.5),
         } * 60.0;
         Invitation { who, stay, seed: (u64::from(self.rng.u32()) << 32) | u64::from(self.rng.u32()) }
     }
@@ -155,12 +158,14 @@ impl Schedule {
     }
 
     fn pick(&mut self, hour: f32) -> Who {
-        // Hedgehogs come out in the dark, robins in daylight, butterflies in the warm hours.
+        // Hedgehogs come out in the dark, robins in daylight, butterflies in the warm hours,
+        // snails when it is damp: the evening, the night and the early morning.
         let evening = !(6.0..17.5).contains(&hour);
         let daytime = !evening;
         let warm = (10.0..17.0).contains(&hour);
-        let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin, Who::Butterfly];
-        let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }, if warm { 0.16 } else { 0.0 }];
+        let damp = !(9.0..19.0).contains(&hour);
+        let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin, Who::Butterfly, Who::Snail];
+        let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }, if warm { 0.16 } else { 0.0 }, if damp { 0.14 } else { 0.0 }];
         for (w, who) in weights.iter_mut().zip(all) {
             if self.last == Some(who) {
                 *w *= 0.3;
@@ -271,10 +276,11 @@ impl Guest {
                 cat.walk_in(side);
                 Body::Cat(Box::new(cat))
             }
-            Who::Hedgehog | Who::Robin | Who::Butterfly => {
+            Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail => {
                 let species = match who {
                     Who::Hedgehog => Species::Hedgehog,
                     Who::Robin => Species::Robin,
+                    Who::Snail => Species::Snail,
                     _ => Species::Butterfly,
                 };
                 Body::Critter(Box::new(Critter::arrive(species, &world, home.at, side, stay, seed)))
@@ -766,6 +772,33 @@ mod tests {
             batted += (seen.pokes > 0) as u32;
         }
         assert!(watched >= 4 && batted >= 2, "watched {watched}, batted {batted}");
+    }
+
+    #[test]
+    fn she_sniffs_a_snail_pats_it_gently_and_is_never_frightened() {
+        let (mut sniffed, mut patted) = (0, 0);
+        for seed in 1..=6 {
+            let (g, _, seen) = visit(Who::Snail, seed);
+            assert!(g.gone(), "{}", seen.seconds);
+            assert!(seen.visible > 60.0, "{}", seen.visible);
+            sniffed += seen.host.contains("Snail") as u32;
+            patted += (seen.pokes > 0) as u32;
+            // A snail is nothing to be afraid of.
+            assert!(!seen.host.contains("Hiss") && !seen.host.contains("Flee"), "{:?}", seen.host);
+        }
+        assert!(sniffed >= 4 && patted >= 2, "sniffed {sniffed}, patted {patted}");
+    }
+
+    #[test]
+    fn snails_come_when_it_is_damp_not_in_the_day() {
+        let count = |hour: f32| {
+            let mut s = Schedule::new(8, 2);
+            let all = rings(&mut s, 400, &Welcome { hour, ..welcome() });
+            all.iter().filter(|r| r.1.who == Who::Snail).count() as f32 / all.len() as f32
+        };
+        assert!(count(21.0) > 0.04, "{}", count(21.0));
+        assert!(count(7.0) > 0.04, "{}", count(7.0));
+        assert_eq!(count(13.0), 0.0);
     }
 
     #[test]
