@@ -12,9 +12,12 @@ use crate::settings::Settings;
 use crate::win32::*;
 
 const API_HOST: &str = "api.github.com";
-const API_PATH: &str = "/repos/TeaAge/windmill/releases/latest";
+/// The repository under its new name first, then under the old one: it is going to be renamed
+/// (issue #22), and installed versions have to find updates before and after.
+const REPOS: [&str; 2] = ["TeaAge/live-desktop-wallpaper", "TeaAge/windmill"];
+const LATEST: &str = "releases/latest";
 /// With the preview option: the newest releases, prereleases included (picked by version).
-const API_LIST_PATH: &str = "/repos/TeaAge/windmill/releases?per_page=10";
+const LIST: &str = "releases?per_page=10";
 const ASSET: &str = "Windmuehle.exe";
 /// Minimum time between two checks, so quick restarts or a crash loop do not hammer the API.
 const MIN_CHECK_INTERVAL_SECS: u64 = 10 * 60;
@@ -127,7 +130,7 @@ pub fn check(previews: bool) -> Result<Option<UpdateInfo>, String> {
 
 /// The latest release on GitHub, or with `previews` the newest of the recent releases.
 fn latest(previews: bool) -> Result<UpdateInfo, String> {
-    let body = if previews { http_get(API_HOST, API_LIST_PATH)? } else { http_get(API_HOST, API_PATH)? };
+    let body = from_either_name(if previews { LIST } else { LATEST }, |path| http_get(API_HOST, path))?;
     let all = String::from_utf8_lossy(&body);
     let text: &str = if previews { pick_newest(&all).ok_or(tr("kein Release gefunden", "no release found"))? } else { &all };
     let tag = json_top_string(&text, "tag_name").ok_or(tr("keine Version in der Antwort", "no version in the reply"))?;
@@ -143,6 +146,18 @@ fn latest(previews: bool) -> Result<UpdateInfo, String> {
         .ok_or(tr("keine Windmuehle.exe im Release", "no Windmuehle.exe in the release"))?;
     let notes = json_top_string(&text, "body").unwrap_or_default();
     Ok(UpdateInfo { version, url, sha256: find_sha256(&notes) })
+}
+
+/// Ask for `what` under each name of the repository until one of them answers.
+fn from_either_name(what: &str, mut get: impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    let mut error = String::new();
+    for repo in REPOS {
+        match get(&format!("/repos/{repo}/{what}")) {
+            Ok(body) => return Ok(body),
+            Err(e) => error = e,
+        }
+    }
+    Err(error)
 }
 
 /// From a releases list (a JSON array), the release object with the highest version, drafts
@@ -455,6 +470,22 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_repository_is_found_under_either_name() {
+        let mut asked = Vec::new();
+        let renamed = from_either_name(LATEST, |p| {
+            asked.push(p.to_string());
+            Ok(b"new".to_vec())
+        });
+        assert_eq!(renamed.unwrap(), b"new");
+        assert_eq!(asked, ["/repos/TeaAge/live-desktop-wallpaper/releases/latest"]);
+
+        let before = from_either_name(LATEST, |p| if p.contains("/windmill/") { Ok(b"old".to_vec()) } else { Err("HTTP 404".into()) });
+        assert_eq!(before.unwrap(), b"old");
+
+        assert_eq!(from_either_name(LIST, |_| Err("offline".into())), Err("offline".to_string()));
+    }
 
     #[test]
     fn sha256_known_values() {
