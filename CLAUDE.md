@@ -60,8 +60,9 @@ browser debug view and the C interface.
 core/       windmill-core       the windmill simulation, styles, sounds (pure Rust, no unsafe)
 cat/        windmill-cat        the desktop cat: body, animation, behaviour, mood, toys, voice,
                                 software renderer (pure Rust, no dependencies, no unsafe)
-wallpaper/  windmill-wallpaper  the Windows program; src/katze/ is the cat's own process
-docs/       user documentation and plans (KATZE.md, ZUKUNFT-KATZE.md)
+wallpaper/  windmill-wallpaper  the program; src/katze/ is the cat's own process, src/linux/ the
+                                Linux wallpaper and the X11, D-Bus and sound parts the cat uses there
+docs/       user documentation and plans (KATZE.md, ZUKUNFT-KATZE.md, PLATFORMS.md)
 packaging/  winget manifests, signing, release notes
 ```
 
@@ -83,7 +84,7 @@ packaging/  winget manifests, signing, release notes
 - Dependencies (decided by the owner, December 2026):
   - **Windows: no new dependencies.** The only external crate is `cros-codecs` (video parsing).
     Windows APIs are declared by hand in `wallpaper/src/win32.rs` (and
-    `wallpaper/src/katze/ffi.rs` for the cat). Only in a case where a crate is clearly the much
+    `wallpaper/src/katze/windows/ffi.rs` for the cat). Only in a case where a crate is clearly the much
     better choice, propose it to the owner and wait for the answer before adding it.
   - **Linux: crates are allowed** (for example `x11rb`, `wayland-client`, audio or GL bindings).
     Prefer small, well-maintained ones. Declare them only for Linux, under
@@ -93,5 +94,16 @@ packaging/  winget manifests, signing, release notes
   be tested anywhere.
 - Commit messages: a short summary line, then what changed and why.
 - Commit identity (owner's decision, December 2026): agents commit as `Claude <noreply@anthropic.com>` (not as the owner) and end the message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Earlier commits under the owner's name stay as they are.
-- Linux (issue #9): `wallpaper/src/linux/` holds the X11 backend (cat, windmill wallpaper with a software rasterizer, autostart). Its X11 tests start a private `Xvfb` and skip when it is not installed.
+- **One cat on every system: shared code first.** The cat's host (`wallpaper/src/katze/host.rs`
+  and its neighbours `ki.rs`, `bubble.rs`, `dragon.rs`, `slide.rs`, `config.rs`) and her menu
+  (`wallpaper/src/menu.rs`, a menu as data) are shared by Windows and Linux. They reach the
+  system only through `sys`: `katze/windows/` or `katze/linux/`, which offer the same names with
+  the same signatures (no traits, no dynamic dispatch). A new feature of the cat goes into the
+  shared files, so it appears on both systems at once. A platform module only grows when a
+  feature needs a new kind of system call; then add it to both (the other system's build
+  tells you what is missing: `cargo check --target x86_64-pc-windows-gnu` from Linux, `cargo
+  build` on Linux). What one system cannot do is a constant there (`CAN_HIDE_FROM_CAPTURE`,
+  `chat::AVAILABLE`, `house::AVAILABLE`) that the shared code asks, not a `cfg` in the shared
+  files. The wallpaper itself is not shared this way yet; `docs/PLATFORMS.md` has the plan.
+- Linux (issue #9): `wallpaper/src/linux/` holds the X11 backend (the windmill wallpaper with a software rasterizer, autostart, the tray as a StatusNotifierItem in `sni.rs`, sound in `pulse.rs`), and the cat's system layer is `wallpaper/src/katze/linux/`. Its X11 tests start a private `Xvfb` and skip when it is not installed.
   The built-in simulations `wallpaper/src/scenes/sims.rs` and `parkour.rs` are compiled on Linux as they are, against the shim in `wallpaper/src/linux/shared/` (it stands in for `crate::gpu`, `crate::scene` and `crate::scenes`, which `main.rs` imports there). When you change those two files, use only the renderer calls the shim offers (`gpu.batch`, `texture`, `update`, `quad`, `ctx.target/now/scale/mouse`) or extend the shim; `cargo test` on Linux (CI) tells you. The OpenGL tests run on Mesa's software renderer in a private Xvfb, and CI sets `WINDMILL_REQUIRE_GL` so they cannot be skipped there.

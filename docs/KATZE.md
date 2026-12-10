@@ -256,8 +256,8 @@ them.
 - sits down next to it and waits for attention, and turns her back if none comes,
 - swats it.
 
-On Linux she does the same with windows and the pointer, but sees no desktop icons and never
-moves the pointer.
+On Linux she does the same with windows and the pointer, but sees no desktop icons, and she
+moves the pointer only in X11 sessions (on Wayland it belongs to the compositor).
 
 ### The swat
 
@@ -297,7 +297,7 @@ pointer. If any of that matters to you, switch the swat off.
 
 ### Personality
 
-Choose it in her menu under Settings → Personality (on Linux in the wallpaper's tray menu).
+Choose it in her menu under Settings → Personality (on Linux also in the wallpaper's tray menu).
 It takes effect at once and keeps what she remembers. It applies to companions and visitors
 too.
 
@@ -375,6 +375,10 @@ across the whole screen. Pixel art uses just over 1% of one CPU core: 30 frames/
 12 while sitting, 6 while asleep, and 4 in deep sleep. The rendered furred cat runs at up to 60 frames/s and
 uses considerably more. She is invisible and does almost no work in fullscreen, with the
 screen locked or off, and during Remote Desktop.
+
+On Linux she works the same way, with the same frame rates: small windows with an alpha channel,
+filled through memory shared with the X server, and a process that sleeps until the server, the
+session bus or her next frame wakes it. `docs/PLATFORMS.md` has the measurements.
 
 ## Settings
 
