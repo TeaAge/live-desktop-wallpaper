@@ -164,7 +164,10 @@ impl Act for Gesture {
                     c.say(Call::Trill, false);
                 }
                 Kind::SlowBlink => c.body.turn(c.cursor_side(), true),
-                Kind::Yawn => c.anim.yawn(),
+                Kind::Yawn => {
+                    c.anim.yawn();
+                    c.say(Call::Yawn, false);
+                }
                 Kind::TailFlick => {
                     if let Some((_, at)) = c.s.news {
                         c.body.turn(if at.x >= c.body.pos.x { 1.0 } else { -1.0 }, true);
@@ -187,7 +190,7 @@ impl Act for Gesture {
             Kind::Sneeze => {
                 if self.beat == 0 && self.t >= self.duration * 0.5 {
                     self.beat = 1;
-                    c.say(Call::Hmpf, false);
+                    c.say(Call::Sneeze, false);
                 }
                 c.d.lids = 0.15;
             }

@@ -27,6 +27,12 @@ pub enum Call {
     Crunch,
     /// A soft snore in deep sleep.
     Snore,
+    /// A small sneeze: a sniff in, then "tsch".
+    Sneeze,
+    /// A hiss: breath through bared teeth.
+    Hiss,
+    /// A little squeaking yawn.
+    Yawn,
 }
 
 /// Two-pole resonator (band-pass).
@@ -253,6 +259,73 @@ pub fn synth(call: Call, rng: &mut Rng, size: f32) -> Vec<f32> {
             normalize(&mut out, 0.15);
             out
         }
+        Call::Sneeze => {
+            // A short sniff in, a pause of held breath, then the burst and a little squeak.
+            let (sniff, hold, burst) = (rng.range(0.12, 0.15), 0.05, rng.range(0.1, 0.13));
+            let n = ((sniff + hold + burst + 0.06) * RATE) as usize;
+            let mut out = Vec::with_capacity(n);
+            let mut noise = rng.u32() | 1;
+            let (mut r1, mut r2) = (Reso::default(), Reso::default());
+            for i in 0..n {
+                let secs = i as f32 / RATE;
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                let x = if secs < sniff {
+                    // Breath in: rising, thin.
+                    let k = secs / sniff;
+                    r1.run(nz, (1800.0 + 1500.0 * k) * pitch, 1400.0) * 2.4 * k * (1.0 - k * 0.4)
+                } else if secs < sniff + hold {
+                    0.0
+                } else {
+                    // "tsch": a sharp onset that dies away fast, with a faint squeak under it.
+                    let k = (secs - sniff - hold) / burst;
+                    let a = (-k * 5.0).exp() * smooth01(k * 40.0);
+                    let squeak = (secs * TAU * 1250.0 * pitch * (1.0 - 0.25 * k.min(1.0))).sin() * 0.25;
+                    (r2.run(nz, 4300.0, 3200.0) * 3.2 + squeak) * a
+                };
+                out.push(x);
+            }
+            normalize(&mut out, 0.3);
+            out
+        }
+        Call::Hiss => {
+            // Breath through the teeth: filtered noise that swells, holds and trails off.
+            let n = (rng.range(0.85, 1.25) * RATE) as usize;
+            let mut out = Vec::with_capacity(n);
+            let mut noise = rng.u32() | 1;
+            let (mut r1, mut r2) = (Reso::default(), Reso::default());
+            let seed = rng.u32();
+            for i in 0..n {
+                let t = i as f32 / n as f32;
+                let secs = i as f32 / RATE;
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                let nz = (noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                let sh = r1.run(nz, 5200.0, 3800.0) * 2.0 + r2.run(nz, 2600.0, 1800.0) * 0.9;
+                let swell = 0.8 + 0.2 * noise1(secs * 9.0, seed);
+                out.push(sh * swell * env(t, 0.08, 0.5));
+            }
+            normalize(&mut out, 0.28);
+            out
+        }
+        Call::Yawn => {
+            // A breathy "ee-aah" that rises and then slides down.
+            let base = 520.0 * pitch;
+            voiced(
+                Voiced {
+                    dur: rng.range(1.1, 1.5),
+                    f0: Box::new(move |t| base * (1.0 + 0.55 * (t * 1.6).min(1.0) - 0.5 * smooth01((t - 0.5) / 0.5))),
+                    amp: Box::new(|t| env(t, 0.3, 0.45) * 0.5),
+                    vowels: vec![(0.0, I), (0.45, A), (1.0, U)],
+                    breath: 0.35,
+                    roll: 0.0,
+                },
+                rng,
+            )
+        }
         Call::Snore => {
             // One breath in through a soft palate: low noise that flutters, swelling and fading.
             let n = (rng.range(1.0, 1.5) * RATE) as usize;
@@ -384,12 +457,39 @@ mod tests {
     #[test]
     fn calls_are_clean_and_vary() {
         let mut r = Rng::new(3);
-        for c in [Call::Trill, Call::Meow, Call::MeowAsk, Call::MeowComplain, Call::MeowTiny, Call::Chatter, Call::Chirp, Call::Hmpf, Call::Crunch, Call::Snore] {
+        for c in [Call::Trill, Call::Meow, Call::MeowAsk, Call::MeowComplain, Call::MeowTiny, Call::Chatter, Call::Chirp, Call::Hmpf, Call::Crunch, Call::Snore, Call::Sneeze, Call::Hiss, Call::Yawn] {
             let a = synth(c, &mut r, 1.0);
             let b = synth(c, &mut r, 1.0);
             assert!(a.len() > 1000, "{c:?}");
             assert!(a.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{c:?}");
             assert!(a.len() != b.len() || a[a.len() / 2] != b[b.len() / 2], "{c:?} repeats");
+        }
+    }
+
+    /// Crossings of zero per second: high for a hiss, low for a voice.
+    fn crossings(s: &[f32]) -> f32 {
+        s.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count() as f32 / (s.len() as f32 / RATE)
+    }
+
+    #[test]
+    fn the_new_sounds_have_the_right_character_and_stay_quiet() {
+        let mut r = Rng::new(11);
+        for _ in 0..5 {
+            let hiss = synth(Call::Hiss, &mut r, 1.0);
+            let meow = synth(Call::Meow, &mut r, 1.0);
+            assert!(crossings(&hiss) > crossings(&meow) * 2.5, "a hiss is all high noise");
+            assert!(hiss.len() as f32 / RATE > 0.8);
+            // The sneeze: a sniff, a moment of held breath, then the loud burst.
+            let sneeze = synth(Call::Sneeze, &mut r, 1.0);
+            let at = |t: f32| (t * RATE) as usize;
+            let peak = |a: f32, b: f32| sneeze[at(a)..at(b)].iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(peak(0.15, 0.165) < 0.02, "held breath");
+            assert!(peak(0.17, 0.30) > peak(0.0, 0.12), "the burst is louder than the sniff");
+            assert!(sneeze.len() as f32 / RATE < 0.45, "a sneeze is short");
+            // Nothing is louder than the meows (0.5), and the yawn is a soft sound.
+            let yawn = synth(Call::Yawn, &mut r, 1.0);
+            assert!(yawn.iter().fold(0.0f32, |m, x| m.max(x.abs())) <= 0.5 + 1e-3);
+            assert!(hiss.iter().chain(&sneeze).fold(0.0f32, |m, x| m.max(x.abs())) <= 0.31);
         }
     }
 

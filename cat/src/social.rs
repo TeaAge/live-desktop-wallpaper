@@ -140,6 +140,11 @@ impl Bonds {
         b.familiarity = (b.familiarity + dt / FAMILIAR_AFTER * (0.5 + curious)).min(1.0);
     }
 
+    /// Forget one animal (a visitor who will not be back).
+    pub fn forget(&mut self, id: AnimalId) {
+        self.list.retain(|b| b.id != id);
+    }
+
     /// A meeting is over.
     pub fn meet(&mut self, id: AnimalId, outcome: Outcome, now: f64) {
         let b = self.entry(id);
@@ -248,6 +253,16 @@ pub fn urges(c: &Ctx, now: f64) -> Vec<(Kind, f32)> {
         } else {
             v.push((Kind::Ignore, 2.0));
         }
+    } else if let Some(q) = c.s.peers.iter().find(|q| q.playing && !q.asleep && dist_cm(c, q) < 520.0) {
+        // Someone else is being played with: she watches, and would like a turn. Only when she
+        // is not busy herself, knows the other a little and wants attention.
+        let known = c.bonds.get(q.id).familiarity;
+        if c.needs.attention > 0.35 && known > 0.1 && c.stage() == Stage::Fine {
+            v.push((Kind::Envy, 0.55 + c.needs.attention * 0.5 + c.me.cuddly * 0.3));
+        }
+        if !p.asleep && (now - b.last_met) > meet_gap(&b) && d < NOTICE_RANGE {
+            v.push((Kind::Notice, 0.4));
+        }
     } else if !p.asleep && (now - b.last_met) > meet_gap(&b) && d < NOTICE_RANGE && !matches!(p.gesture, Gesture::Hiss(_)) {
         v.push((Kind::Notice, 0.55 + c.me.curious * 0.45 + (1.0 - b.familiarity) * 0.25));
     }
@@ -263,6 +278,10 @@ pub fn make(c: &mut Ctx, k: Kind) -> Option<Box<dyn Act>> {
         Kind::Nose => Box::new(Nose::new(c.rng, target.id, target.gesture.target() == Some(c.s.id))),
         Kind::Hiss => Box::new(Hiss::new(c.rng, target.id)),
         Kind::Ignore => Box::new(Ignore::new(c.rng, target.id, true)),
+        Kind::Envy => {
+            let who = c.s.peers.iter().find(|q| q.playing && !q.asleep)?.id;
+            Box::new(Envy::new(c.rng, who))
+        }
         _ => return None,
     })
 }
@@ -337,6 +356,89 @@ impl Act for Notice {
             c.out.next = Some(Box::new(Ignore::new(c.rng, self.target, true)));
         }
         false
+    }
+}
+
+// ---- envy ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Wish {
+    Watch,
+    /// Gets up and goes over to push in.
+    Push,
+    /// Turns her back on the whole thing.
+    Sulk,
+}
+
+/// Another animal is being played with and she is not: she watches, tail lashing, and then
+/// either pushes in or turns her back, offended.
+pub struct Envy {
+    target: AnimalId,
+    stage: Wish,
+    t: f32,
+    len: f32,
+    push: bool,
+}
+
+impl Envy {
+    pub fn new(rng: &mut Rng, target: AnimalId) -> Envy {
+        Envy { target, stage: Wish::Watch, t: 0.0, len: rng.range(3.5, 7.0), push: rng.chance(0.5) }
+    }
+}
+
+impl Act for Envy {
+    fn kind(&self) -> Kind {
+        Kind::Envy
+    }
+    fn update(&mut self, c: &mut Ctx) -> bool {
+        let Some(p) = peer(c, self.target).cloned() else {
+            c.body.stop();
+            return false;
+        };
+        self.t += c.dt;
+        match self.stage {
+            Wish::Watch => {
+                c.body.stop();
+                face(c, &p);
+                c.d.pose = Pose::sit();
+                look_at(c, &p, 1.0);
+                c.d.ears = EarMode::Forward;
+                c.d.tail = TailMode::Lash;
+                c.d.arousal = 0.55;
+                // She stops watching when the game is over.
+                if !p.playing {
+                    return false;
+                }
+                if self.t > self.len {
+                    self.stage = if self.push { Wish::Push } else { Wish::Sulk };
+                    self.t = 0.0;
+                    self.len = c.rng.range(8.0, 16.0);
+                    if self.stage == Wish::Push {
+                        c.out.next = Some(Box::new(Approach::new(self.target, c)));
+                        return false;
+                    }
+                    c.say(Call::Hmpf, false);
+                }
+            }
+            Wish::Sulk => {
+                c.body.stop();
+                // Back to it, ears to the side.
+                let side = if p.pos.x >= c.body.pos.x { -1.0 } else { 1.0 };
+                if side != c.body.dir {
+                    c.body.turn(side, true);
+                }
+                c.d.pose = Pose::sit();
+                c.look_screen(c.body.pos + v2(side * 200.0, -20.0), 0.5);
+                c.d.ears = EarMode::Side;
+                c.d.tail = TailMode::Swish;
+                if self.t > self.len {
+                    c.out.next = Some(rest_or_groom(c));
+                    return false;
+                }
+            }
+            Wish::Push => return false,
+        }
+        true
     }
 }
 
@@ -583,7 +685,7 @@ impl Act for Hiss {
             if let Some(p) = &p {
                 face(c, p);
             }
-            c.say(Call::Hmpf, false);
+            c.say(Call::Hiss, false);
         }
         self.t += c.dt;
         let k = smooth01((self.t / 0.25).min(1.0));

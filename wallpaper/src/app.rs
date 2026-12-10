@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,8 @@ thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
 }
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// This process is the wallpaper (not a window of its own), so it can take the cat in.
+static HOSTS_CAT: AtomicBool = AtomicBool::new(false);
 
 fn push(e: Event) {
     EVENTS.with(|q| q.borrow_mut().push(e));
@@ -103,8 +105,13 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_CAT_ON => {
+            // Answered with 1 when taken: a wallpaper in a window draws no cat, so she has to
+            // run on her own then.
+            if !HOSTS_CAT.load(Ordering::Relaxed) {
+                return 0;
+            }
             push(Event::CatOn);
-            0
+            1
         }
         WM_UPDATE_FOUND => {
             push(Event::UpdateFound);
@@ -553,6 +560,7 @@ pub fn run() {
     }
     init_log(if args.window { "fenster.log" } else { "wallpaper.log" });
     let wallpaper = !args.window;
+    HOSTS_CAT.store(wallpaper, Ordering::Relaxed);
     if wallpaper {
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, wide("Local\\WindmillWallpaper").as_ptr()) };
         if mutex != 0 && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {

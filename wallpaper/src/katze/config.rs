@@ -30,6 +30,8 @@ pub struct Config {
     pub pixel: bool,
     /// Other cats drop by now and then.
     pub visitors: bool,
+    /// How often guests come: 0 rarely, 1 normally, 2 often.
+    pub visit_frequency: u8,
     pub companions: Vec<u8>,
     /// A rare pixel-art dragon may visit the desktop.
     pub dragon: bool,
@@ -85,6 +87,7 @@ impl Default for Config {
             quality: 1,
             pixel: true,
             visitors: true,
+            visit_frequency: 1,
             companions: Vec::new(),
             dragon: true,
             dragon_frequency: 0,
@@ -167,6 +170,7 @@ impl Config {
                 }
                 "besuch" => c.visitors = !matches!(v.trim().to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
                 "drache" => c.dragon = on(v),
+                "besuchshaeufigkeit" => c.visit_frequency = v.parse().unwrap_or(1).min(2),
                 "drachenhaeufigkeit" => c.dragon_frequency = v.parse().unwrap_or(0).min(2),
                 "rutsche" => c.slide = !matches!(v.to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
                 "rutschhaeufigkeit" => c.slide_frequency = v.parse().unwrap_or(1).min(2),
@@ -221,6 +225,7 @@ impl Config {
         kv("begleiter", &self.companions.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
         kv("besuch", if self.visitors { "an" } else { "aus" });
         kv("drache", word(self.dragon));
+        kv("besuchshaeufigkeit", &self.visit_frequency.min(2).to_string());
         kv("drachenhaeufigkeit", &self.dragon_frequency.min(2).to_string());
         kv("rutsche", word(self.slide));
         kv("rutschhaeufigkeit", &self.slide_frequency.min(2).to_string());
@@ -314,6 +319,20 @@ mod tests {
         assert_eq!(back.dragon, c.dragon);
         assert_eq!(back.dragon_frequency, c.dragon_frequency);
         assert_eq!(Config::parse("drachenhaeufigkeit=-1").dragon_frequency, 0);
+    }
+
+    #[test]
+    fn guest_settings_default_on_normal_and_round_trip() {
+        let d = Config::default();
+        assert!(d.visitors);
+        assert_eq!(d.visit_frequency, 1);
+        let c = Config::parse("besuch=aus\nbesuchshaeufigkeit=99");
+        assert!(!c.visitors);
+        assert_eq!(c.visit_frequency, 2);
+        let back = Config::parse(&c.to_text());
+        assert!(!back.visitors);
+        assert_eq!(back.visit_frequency, 2);
+        assert_eq!(Config::parse("besuchshaeufigkeit=x").visit_frequency, 1);
     }
 
     #[test]

@@ -125,7 +125,13 @@ pub fn reload_settings() -> bool {
 /// Hand the cat to the running wallpaper. False if none is running.
 pub fn cat_to_wallpaper() -> bool {
     let h = running();
-    h != 0 && unsafe { PostMessageW(h, WM_CAT_ON, 0, 0) } != 0
+    if h == 0 {
+        return false;
+    }
+    // Only a wallpaper takes her (it answers 1); one in a window does not.
+    let mut taken = 0usize;
+    let sent = unsafe { SendMessageTimeoutW(h, WM_CAT_ON, 0, 0, SMTO_ABORTIFHUNG, 2000, &mut taken) };
+    sent != 0 && taken == 1
 }
 
 // ---- setup ----------------------------------------------------------------------------------

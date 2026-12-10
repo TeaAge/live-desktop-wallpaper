@@ -308,6 +308,7 @@ pub const SW_SHOWNORMAL: i32 = 1;
 
 pub const PM_REMOVE: u32 = 0x0001;
 pub const SMTO_NORMAL: u32 = 0x0000;
+pub const SMTO_ABORTIFHUNG: u32 = 0x0002;
 pub const MONITOR_DEFAULTTONULL: u32 = 0;
 pub const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
 pub const QS_ALLINPUT: u32 = 0x04FF;

@@ -36,9 +36,33 @@ Windows display scaling and `groesse`.
 
 ## Visitors
 
-Every 25 to 70 minutes, another cat from the pack visits for a few minutes with its own
-personality, then leaves. Visitors are shy: clicks pass through them. Set `besuch=aus` in
-`katze.ini` to disable this.
+Now and then someone drops by for a few minutes, walks in from the edge of the screen, and leaves
+the same way. By default it is about once an hour of real use, day and night,
+never twice at once. Who comes:
+
+- **Three neighbour cats** (always the same three for your cat, each with its own coat). She gets
+  to know them over the weeks: the first meetings are careful, later ones friendlier. They are
+  the most common guests.
+- **A stranger**, a cat nobody has seen before, now and then.
+- **A hedgehog**, mostly in the evening. It snuffles along the taskbar and rolls up when someone
+  comes close. The cat looks, walks over, sniffs it, pats it, gets pricked and licks her paw.
+- **A robin**, mostly by day. It lands on the taskbar or a window's title bar, hops and pecks,
+  and flies off when a cat gets too close. The cat flattens herself and stalks it, always a
+  moment too late.
+
+Guests are shy (clicks pass through them) and they never wake a cat that is sleeping deeply. They
+do not appear while a fullscreen program or game is in front, the screen is locked, or the cat
+is in her basket or in the cat house; a guest that is there when a game starts goes home at once.
+
+You can also shoo them: a hedgehog rolls up when the pointer comes near it, a robin flies off.
+
+Tray menu, Settings: "Visits from other cats and animals" (on/off), "Visit frequency" (rare:
+about every 3 hours, normal: hourly, often: every half hour), and "Invite a guest now". In
+`katze.ini`: `besuch=aus` and `besuchshaeufigkeit=0..2`. Set the environment variable
+`WINDMILL_KATZE_BESUCH` to get the first guest after five seconds (for testing).
+
+`cargo run --release -p windmill-cat --example visit -- out friend|stranger|hedgehog|robin [seed]`
+renders a whole visit as a contact sheet, `--example critters` the animals' pictures.
 
 ## Companion cats and dragon visits
 
@@ -53,6 +77,9 @@ touches noses, ignores the other, or hisses and backs off, depending on mood, ch
 well they know each other (strangers are cautious; the bond is kept in each cat's memory as
 `bindung_<id>=…` lines and grows over the days). This sits beside the meetings the host
 arranges (`encounter.rs`: resting together, grooming, taking turns chasing, keeping apart).
+When one cat is being played with and another who knows her is not, the other may watch with a lashing
+tail (activity `Envy`) and then either push in or turn her back, offended; at most once an hour.
+Visiting neighbours, strangers, a hedgehog and a robin are described under "Visitors".
 `scene.rs` is a map of a cat-themed wallpaper (houses, scratching post, tree levels, beds) that a
 host can give her with `Cat::set_scene`; the wallpaper does not feed one yet. The examples
 `meet` and `home` render these (`cargo run --release -p windmill-cat --example meet -- out`).
@@ -308,7 +335,9 @@ expressed only through body language: no messages or reproaches, even with AI. T
 ## Sound
 
 Synthesized sounds, with no recordings: meows, chirps, purring, chattering at a target, and a
-short “Hmpf”. Sound is on during play; otherwise enable it under „Einstellungen“ → „Töne“ (Settings → Sounds). It comes
+short “Hmpf”, and since the gestures got their own voices a small sneeze (sniff, held breath,
+“tsch”), a hiss when she warns another cat off, and a squeaking yawn. These follow the "also at
+other times" switch, so they are silent by default. Sound is on during play; otherwise enable it under „Einstellungen“ → „Töne“ (Settings → Sounds). It comes
 from the side where she is and is muted while another program plays audio.
 
 ## Performance
