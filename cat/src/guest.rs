@@ -1,7 +1,7 @@
 //! Guests: now and then someone drops by for a few minutes. Usually one of three neighbour cats
 //! that she gets to know over the weeks, sometimes a cat nobody has seen before, a hedgehog in
 //! the evening, a robin in the daytime, a butterfly in the warm hours or a snail in the damp
-//! of the evening and the early morning, a firefly late at night. They walk in from the edge of the screen and leave the
+//! of the evening and the early morning, a firefly late at night, a ladybird by day. They walk in from the edge of the screen and leave the
 //! way they came. Never more than one at a time.
 //!
 //! [`Schedule`] says when and who; [`Guest`] is the visit itself. The host only has to give it a
@@ -31,6 +31,7 @@ pub enum Who {
     Butterfly,
     Snail,
     Firefly,
+    Ladybird,
 }
 
 /// How many neighbour cats there are.
@@ -150,6 +151,7 @@ impl Schedule {
             Who::Butterfly => self.rng.range(1.5, 3.0),
             Who::Snail => self.rng.range(2.0, 3.5),
             Who::Firefly => self.rng.range(1.5, 3.0),
+            Who::Ladybird => self.rng.range(1.5, 3.0),
         } * 60.0;
         Invitation { who, stay, seed: (u64::from(self.rng.u32()) << 32) | u64::from(self.rng.u32()) }
     }
@@ -162,14 +164,14 @@ impl Schedule {
     fn pick(&mut self, hour: f32) -> Who {
         // Hedgehogs come out in the dark, robins in daylight, butterflies in the warm hours,
         // snails when it is damp: the evening, the night and the early morning; fireflies late
-        // at night.
+        // at night, ladybirds by day.
         let evening = !(6.0..17.5).contains(&hour);
         let daytime = !evening;
         let warm = (10.0..17.0).contains(&hour);
         let damp = !(9.0..19.0).contains(&hour);
         let late = !(3.0..21.0).contains(&hour);
-        let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin, Who::Butterfly, Who::Snail, Who::Firefly];
-        let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }, if warm { 0.16 } else { 0.0 }, if damp { 0.14 } else { 0.0 }, if late { 0.14 } else { 0.0 }];
+        let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin, Who::Butterfly, Who::Snail, Who::Firefly, Who::Ladybird];
+        let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }, if warm { 0.16 } else { 0.0 }, if damp { 0.14 } else { 0.0 }, if late { 0.14 } else { 0.0 }, if (9.0..18.0).contains(&hour) { 0.12 } else { 0.0 }];
         for (w, who) in weights.iter_mut().zip(all) {
             if self.last == Some(who) {
                 *w *= 0.3;
@@ -280,9 +282,10 @@ impl Guest {
                 cat.walk_in(side);
                 Body::Cat(Box::new(cat))
             }
-            Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail | Who::Firefly => {
+            Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail | Who::Firefly | Who::Ladybird => {
                 let species = match who {
                     Who::Firefly => Species::Firefly,
+                    Who::Ladybird => Species::Ladybird,
                     Who::Hedgehog => Species::Hedgehog,
                     Who::Robin => Species::Robin,
                     Who::Snail => Species::Snail,
@@ -816,6 +819,19 @@ mod tests {
             watched += seen.host.contains("Firefly") as u32;
         }
         assert!(watched >= 4, "watched {watched}");
+    }
+
+    #[test]
+    fn she_creeps_up_to_a_ladybird_and_pats_it_off() {
+        let (mut watched, mut patted) = (0, 0);
+        for seed in 1..=6 {
+            let (g, _, seen) = visit(Who::Ladybird, seed);
+            assert!(g.gone(), "{}", seen.seconds);
+            assert!(seen.visible > 30.0, "{}", seen.visible);
+            watched += seen.host.contains("Ladybird") as u32;
+            patted += (seen.pokes > 0) as u32;
+        }
+        assert!(watched >= 4 && patted >= 2, "watched {watched}, patted {patted}");
     }
 
     #[test]

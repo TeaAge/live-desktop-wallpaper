@@ -1,5 +1,5 @@
 //! A visit, offline: a guest arrives next to the cat that lives here, they meet, the guest leaves.
-//! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly|snail|firefly] [seed]
+//! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly|snail|firefly|ladybird] [seed]
 //! Writes `out.png`, a contact sheet of twelve moments, and prints what both did when.
 
 use windmill_cat::brain::Kind;
@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("butterfly") => Who::Butterfly,
         Some("snail") => Who::Snail,
         Some("firefly") => Who::Firefly,
+        Some("ladybird") => Who::Ladybird,
         _ => Who::Friend(0),
     };
     let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -71,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = Cat::new(settings.clone(), &desk, None, NOW);
     host.id = 1;
     let mut schedule = Schedule::new(seed, 1);
-    let critter_visit = matches!(who, Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail | Who::Firefly);
+    let critter_visit = matches!(who, Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail | Who::Firefly | Who::Ladybird);
     let invitation = schedule.invite(who);
     let mut guest = Guest::arrive(invitation, Home { settings: &settings, desk: &desk, at: host.pos(), now: NOW }, None);
     // A firefly comes late at night: a dark desktop.

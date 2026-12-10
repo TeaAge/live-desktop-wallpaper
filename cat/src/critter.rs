@@ -25,6 +25,7 @@ pub enum Species {
     Butterfly,
     Snail,
     Firefly,
+    Ladybird,
 }
 
 /// What a cat sees of one.
@@ -55,6 +56,8 @@ const ROBIN_SHY: f32 = 48.0;
 const OFFSTAGE: f32 = 24.0;
 /// Butterfly speed through the air, cm/s.
 const FLUTTER: f32 = 45.0;
+/// Ladybird crawling speed, cm/s.
+const CREEP: f32 = 2.5;
 /// Firefly speed, cm/s: a slow drift.
 const DRIFT: f32 = 16.0;
 /// A cat or a paw closer than this (cm) sends the butterfly off its perch.
@@ -168,7 +171,7 @@ impl Critter {
                 let to = c.perch(w, near).unwrap_or(v2(edge - side * 150.0 * scale, floor));
                 c.fly(to, false);
             }
-            Species::Butterfly | Species::Firefly => {
+            Species::Butterfly | Species::Firefly | Species::Ladybird => {
                 c.pos = v2(c.pos.x, floor - rng.range(90.0, 160.0) * scale);
                 c.rng = rng.clone();
                 let to = c.air_near(w);
@@ -209,7 +212,7 @@ impl Critter {
         if self.species == Species::Robin && !self.flying() {
             self.fly_away(w);
         }
-        if matches!(self.species, Species::Butterfly | Species::Firefly) && !matches!(self.state, State::Flit { away: true, .. }) {
+        if matches!(self.species, Species::Butterfly | Species::Firefly | Species::Ladybird) && !matches!(self.state, State::Flit { away: true, .. }) {
             self.flit_away(w);
         }
     }
@@ -219,7 +222,7 @@ impl Critter {
         match self.species {
             Species::Hedgehog | Species::Snail => self.roll_up(),
             Species::Robin => self.flee(w),
-            Species::Butterfly | Species::Firefly => self.startle(w),
+            Species::Butterfly | Species::Firefly | Species::Ladybird => self.startle(w),
         }
     }
 
@@ -336,7 +339,7 @@ impl Critter {
         self.set(State::Flit { from: self.pos, to, perch: false, away: true }, len);
     }
 
-    fn butterfly(&mut self, w: &World, frightened: bool) {
+    fn butterfly(&mut self, dt: f32, w: &World, frightened: bool) {
         let s = self.scale;
         if let State::Flit { from, to, perch, away } = self.state {
             let k = (self.t / self.len).min(1.0);
@@ -354,9 +357,10 @@ impl Critter {
                 } else if self.leaving {
                     self.flit_away(w);
                 } else if perch {
-                    let len = self.rng.range(5.0, 16.0);
+                    // A ladybird stays a good while, crawling about.
+                    let len = if self.species == Species::Ladybird { self.rng.range(20.0, 45.0) } else { self.rng.range(5.0, 16.0) };
                     self.set(State::Bask, len);
-                } else if self.species == Species::Butterfly && self.rng.chance(0.45) {
+                } else if self.species == Species::Ladybird || self.species == Species::Butterfly && self.rng.chance(0.45) {
                     // A firefly never settles: it only drifts about.
                     match self.perch(w, self.near) {
                         Some(at) => self.flit(at, true),
@@ -382,6 +386,25 @@ impl Critter {
         } else if self.t >= self.len {
             let to = self.air_near(w);
             self.flit(to, false);
+        } else if self.species == Species::Ladybird && self.crawling() {
+            self.crawl(dt, w);
+        }
+    }
+
+    /// A ladybird on something: it crawls a while, stops, crawls on.
+    fn crawling(&self) -> bool {
+        (self.t * 0.45).sin() > -0.3
+    }
+
+    /// Along what it sits on, turning round before the end.
+    fn crawl(&mut self, dt: f32, w: &World) {
+        let s = self.scale;
+        let Some(p) = w.platforms.iter().find(|p| (p.y - self.pos.y).abs() < 2.0 && self.pos.x >= p.x0 - 2.0 && self.pos.x <= p.x1 + 2.0) else { return };
+        let (lo, hi) = (p.x0 + 6.0 * s, (p.x1 - 6.0 * s).max(p.x0 + 6.0 * s));
+        self.pos.x += self.dir * CREEP * s * dt;
+        if self.pos.x <= lo || self.pos.x >= hi {
+            self.pos.x = self.pos.x.clamp(lo, hi);
+            self.dir = -self.dir;
         }
     }
 
@@ -421,9 +444,9 @@ impl Critter {
                 let frightened = close(ROBIN_SHY) || (pointer - self.pos).len() < 30.0 * s;
                 self.robin(w, frightened);
             }
-            Species::Butterfly | Species::Firefly => {
+            Species::Butterfly | Species::Firefly | Species::Ladybird => {
                 let frightened = close(BUTTERFLY_SHY) || (pointer - self.pos).len() < 22.0 * s;
-                self.butterfly(w, frightened);
+                self.butterfly(dt, w, frightened);
             }
         }
     }
@@ -580,6 +603,14 @@ impl Critter {
     }
 
     fn picture(&self) -> Art {
+        if self.species == Species::Ladybird {
+            return match self.state {
+                State::Flit { .. } if (self.t * 14.0) as u32 % 2 == 0 => art::LADYBIRD_FLY_A,
+                State::Flit { .. } => art::LADYBIRD_FLY_B,
+                _ if self.crawling() && (self.t * 4.0) as u32 % 2 == 0 => art::LADYBIRD_B,
+                _ => art::LADYBIRD_A,
+            };
+        }
         if self.species == Species::Firefly {
             return if self.glowing() { art::FIREFLY_GLOW } else { art::FIREFLY_DARK };
         }
@@ -621,8 +652,12 @@ impl Critter {
     /// Draw it; returns the picture and where its top-left corner goes.
     pub fn render(&mut self, hour: f32, room_light: bool) -> (&Image, (i32, i32)) {
         let zoom = ((self.scale / 0.45).round() as usize).clamp(2, 12);
-        // A snail in finer pixels, so that it is not the size of a cat's head.
-        let zoom = if self.species == Species::Snail { (zoom * 2 / 5).max(1) } else { zoom };
+        // A snail and a ladybird in finer pixels, so that they are not the size of a cat's head.
+        let zoom = match self.species {
+            Species::Snail => (zoom * 2 / 5).max(1),
+            Species::Ladybird => (zoom * 3 / 5).max(1),
+            _ => zoom,
+        };
         let frame = art::frame(self.picture());
         let hop = match self.state {
             State::Hop { .. } => (PI * (self.t / self.len).min(1.0)).sin() * 4.0 * self.scale,
@@ -641,6 +676,9 @@ impl Critter {
     }
 
     pub fn fps(&self) -> f32 {
+        if self.species == Species::Ladybird && !self.flying() {
+            return 8.0;
+        }
         if self.species == Species::Firefly {
             // A slow drift and a slow blink.
             return 15.0;
@@ -683,6 +721,7 @@ pub(crate) fn urges(c: &Ctx, since: &dyn Fn(Kind) -> f32) -> Option<(Kind, f32)>
         // Watched with great interest; once it has got away, a while of something else.
         Species::Butterfly => (since(Kind::Butterfly) > 60.0).then_some((Kind::Butterfly, 1.3 + c.me.playful * 0.4)),
         Species::Firefly => (since(Kind::Firefly) > 60.0).then_some((Kind::Firefly, 1.2 + c.me.playful * 0.4)),
+        Species::Ladybird => (since(Kind::Ladybird) > 90.0).then_some((Kind::Ladybird, 1.2 + c.me.curious * 0.4)),
     }
 }
 
@@ -695,6 +734,7 @@ pub(crate) fn make(c: &mut Ctx, k: Kind, may_go: bool) -> Option<Box<dyn Act>> {
         (Kind::Birdwatch, Species::Robin) => Box::new(Birdwatch::new(c.rng, may_go)),
         (Kind::Butterfly, Species::Butterfly) => Box::new(Flutterwatch::new(c.rng, may_go, Species::Butterfly)),
         (Kind::Firefly, Species::Firefly) => Box::new(Flutterwatch::new(c.rng, may_go, Species::Firefly)),
+        (Kind::Ladybird, Species::Ladybird) => Box::new(Flutterwatch::new(c.rng, may_go, Species::Ladybird)),
         _ => return None,
     })
 }
@@ -1024,7 +1064,7 @@ impl Act for Birdwatch {
 
 /// The butterfly: she follows it with her eyes (and her whole head), chatters, edges closer
 /// while it sits, and when it comes down within reach she sits up and bats at it. It always
-/// gets away. A firefly at night the same way.
+/// gets away. A firefly at night and a ladybird the same way.
 pub struct Flutterwatch {
     species: Species,
     stage: Fluttering,
@@ -1062,7 +1102,11 @@ impl Flutterwatch {
 
 impl Act for Flutterwatch {
     fn kind(&self) -> Kind {
-        if self.species == Species::Firefly { Kind::Firefly } else { Kind::Butterfly }
+        match self.species {
+            Species::Firefly => Kind::Firefly,
+            Species::Ladybird => Kind::Ladybird,
+            _ => Kind::Butterfly,
+        }
     }
     fn calm(&self) -> bool {
         false
@@ -1378,9 +1422,33 @@ mod tests {
     }
 
     #[test]
+    fn a_ladybird_lands_crawls_about_on_what_it_sits_on_and_flies_off() {
+        let w = world();
+        let cat = v2(960.0, 1040.0);
+        for seed in 1..5 {
+            let mut b = Critter::arrive(Species::Ladybird, &w, cat, 1.0, 120.0, seed);
+            let (mut t, mut sat, mut crawled, mut last) = (0.0f32, 0.0f32, 0.0f32, b.pos);
+            while !b.gone() && t < 400.0 {
+                b.update(0.1, &w, &[], FAR);
+                t += 0.1;
+                if !b.flying() {
+                    sat += 0.1;
+                    let p = b.pos;
+                    assert!(w.platforms.iter().any(|q| (q.y - p.y).abs() < 2.0 && p.x >= q.x0 - 2.0 && p.x <= q.x1 + 2.0), "{p:?}");
+                    if last.y == p.y {
+                        crawled += (p.x - last.x).abs() / b.scale;
+                    }
+                }
+                last = b.pos;
+            }
+            assert!(b.gone() && sat > 30.0 && crawled > 10.0, "seed {seed}: sat {sat}, crawled {crawled} cm");
+        }
+    }
+
+    #[test]
     fn they_draw() {
         let w = world();
-        for species in [Species::Hedgehog, Species::Robin, Species::Butterfly, Species::Snail, Species::Firefly] {
+        for species in [Species::Hedgehog, Species::Robin, Species::Butterfly, Species::Snail, Species::Firefly, Species::Ladybird] {
             let mut c = Critter::arrive(species, &w, v2(960.0, 1040.0), -1.0, 60.0, 9);
             for _ in 0..50 {
                 c.update(0.1, &w, &[], FAR);

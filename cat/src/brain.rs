@@ -342,9 +342,11 @@ pub enum Kind {
     Snail,
     /// Watches a firefly at night and bats at it.
     Firefly,
+    /// Watches a ladybird, creeps up and pats it.
+    Ladybird,
 }
 
-pub const KINDS: usize = 84;
+pub const KINDS: usize = 85;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -432,6 +434,7 @@ impl Kind {
         Kind::Butterfly,
         Kind::Snail,
         Kind::Firefly,
+        Kind::Ladybird,
     ];
 
     pub const GESTURES: [Kind; 27] = [
@@ -551,6 +554,7 @@ impl Kind {
             Kind::Butterfly => "butterfly",
             Kind::Snail => "snail",
             Kind::Firefly => "firefly",
+            Kind::Ladybird => "ladybird",
         }
     }
 
@@ -1896,7 +1900,7 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | Butterfly | Snail | Firefly | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | Butterfly | Snail | Firefly | Ladybird | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
@@ -2259,7 +2263,7 @@ impl Brain {
             },
             // A visitor is rare and short, so going over to look is allowed even in the middle
             // of a staying-put spell (the trip itself starts a new one).
-            Kind::Hedgehog | Kind::Birdwatch | Kind::Butterfly | Kind::Snail | Kind::Firefly => match crate::critter::make(c, k, true) {
+            Kind::Hedgehog | Kind::Birdwatch | Kind::Butterfly | Kind::Snail | Kind::Firefly | Kind::Ladybird => match crate::critter::make(c, k, true) {
                 Some(a) => a,
                 // It has gone.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),

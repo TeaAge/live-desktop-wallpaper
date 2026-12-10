@@ -46,6 +46,11 @@ fn colour(c: u8) -> Option<[u8; 3]> {
         b'Y' => [238, 255, 150],
         b'i' => [168, 214, 92],
         b'e' => [70, 60, 46],
+        // The ladybird: red, its shaded side, black spots, head and legs, the thin wings.
+        b'A' => [214, 44, 36],
+        b'E' => [156, 28, 28],
+        b'O' => [26, 22, 22],
+        b'Q' => [214, 206, 190],
         _ => return None,
     })
 }
@@ -333,8 +338,46 @@ pub const FIREFLY_DARK: Art = &[
     ".......",
 ];
 
+// ---- the ladybird -----------------------------------------------------------------------------
+
+/// Crawling: the red dome with its spots, the head in front, three legs.
+pub const LADYBIRD_A: Art = &[
+    "..AAAA...",
+    ".AAOAAA..",
+    "AOAAAOAOO",
+    "EEAAEAEOO",
+    ".O.O.O...",
+];
+
+/// The next step.
+pub const LADYBIRD_B: Art = &[
+    "..AAAA...",
+    ".AAOAAA..",
+    "AOAAAOAOO",
+    "EEAAEAEOO",
+    "..O.O.O..",
+];
+
+/// In the air, the wings up.
+pub const LADYBIRD_FLY_A: Art = &[
+    "QQ...QQ..",
+    "..AAAA...",
+    ".AAOAAA..",
+    "AOAAAOAOO",
+    "EEAAEAEOO",
+];
+
+/// In the air, the wings out.
+pub const LADYBIRD_FLY_B: Art = &[
+    ".........",
+    "QQAAAAQQ.",
+    ".AAOAAA..",
+    "AOAAAOAOO",
+    "EEAAEAEOO",
+];
+
 /// Every picture, with a name, for tests and previews.
-pub const ALL: [(&str, Art); 22] = [
+pub const ALL: [(&str, Art); 26] = [
     ("hedgehog walk", HEDGEHOG_WALK_A),
     ("hedgehog step", HEDGEHOG_WALK_B),
     ("hedgehog sniff", HEDGEHOG_SNIFF),
@@ -357,6 +400,10 @@ pub const ALL: [(&str, Art); 22] = [
     ("snail peek", SNAIL_PEEK),
     ("firefly", FIREFLY_GLOW),
     ("firefly dark", FIREFLY_DARK),
+    ("ladybird", LADYBIRD_A),
+    ("ladybird step", LADYBIRD_B),
+    ("ladybird wings up", LADYBIRD_FLY_A),
+    ("ladybird wings out", LADYBIRD_FLY_B),
 ];
 
 /// The picture as a frame of the cats' size, standing on their foot point, so that it is
@@ -388,7 +435,7 @@ mod tests {
             let f = frame(art);
             let drawn = f.px.chunks_exact(4).filter(|p| p[3] > 0).count();
             // Something to see; a firefly is meant to be a speck.
-            let least = if name.starts_with("firefly") { 4 } else { 25 };
+            let least = if name.starts_with("firefly") || name.starts_with("ladybird") { 4 } else { 25 };
             assert!(drawn > least, "{name}: {drawn}");
         }
     }
