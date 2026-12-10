@@ -13,6 +13,17 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+## 1.4.1 (released 2026-12-11)
+
+Tag `v1.4.1`, from `v1.2` after the cat page and monitor chooser were merged. It also brings the
+shared cat host for Windows and Linux that was left out of 1.4.0; the owner tried a test build of
+this state on screen first. User notes: `packaging/release-notes/v1.4.1.md`.
+
+### 2026-12-11
+
+- **Release 1.4.1.** Version 1.4.1 in `wallpaper/Cargo.toml` and `Cargo.lock`, and the release
+  notes. Built and published by the release workflow from the tag.
+
 ### 2026-12-10
 
 - **A desktop shortcut, and a Start menu entry the search finds by any word** (branch
