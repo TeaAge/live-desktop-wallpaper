@@ -4,7 +4,11 @@
 //! A click on a cat makes her sit and meow, a click on the floor calls the nearest awake cat.
 //! The window shows the time of day, and at night the room gets dark around the lamp.
 //!
-//! Everything is drawn into a small picture about 180 pixels high, enlarged without smoothing.
+//! Everything is drawn into a small picture, enlarged without smoothing by a whole number. That
+//! number is the same one the desktop cat uses for her own pixels (`windmill_cat::sprites::zoom_for`
+//! from her size setting and the display scaling), so a cat of the room and the desktop cat are
+//! the same size on screen. The picture is as big as the screen needs; on a big screen the room
+//! has more wall, more floor and more furniture, not bigger things.
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -20,7 +24,6 @@ use crate::win32::{GetLocalTime, SYSTEMTIME};
 
 type Rgb = [u8; 3];
 
-const ROWS: f32 = 180.0;
 const WALK: f32 = 14.0;
 const RUN: f32 = 42.0;
 
@@ -99,10 +102,14 @@ impl Canvas {
 // Ambient light and the lamp's existing warm elliptical blend, cached per canvas pixel.
 fn light_at(x: i32, y: i32, room: &Room, hour: f32) -> [f32; 4] {
     let day = daylight(hour);
-    let dx = (x - room.lamp_x) as f32;
     let dy = (y - (room.floor - 30)) as f32;
-    let d = (dx * dx / 4900.0 + dy * dy / 5000.0).sqrt();
-    let glow = (1.0 - day) * (1.0 - d).max(0.0) * 0.45;
+    // Every lamp lights its own part of the room; where they overlap the light adds up softly.
+    let dark = room.lamps.iter().fold(1.0f32, |dark, &lx| {
+        let dx = (x - lx) as f32;
+        let d = (dx * dx / 4900.0 + dy * dy / 5000.0).sqrt();
+        dark * (1.0 - (1.0 - d).max(0.0))
+    });
+    let glow = (1.0 - day) * (1.0 - dark) * 0.45;
     [ambient(hour) * (1.0 - glow), glow * 255.0, glow * 214.0, glow * 150.0]
 }
 
@@ -121,6 +128,28 @@ fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 }
 
 // ---- the room --------------------------------------------------------------------------------
+//
+// Everything is measured in picture pixels, the same pixels the cats' sprites are made of, so a
+// door, a level or a bed fits a cat at every zoom. Only the size of the picture changes with the
+// screen and the cat's size setting: a bigger room (more wall, more floor, more furniture) on a
+// big screen, a smaller one when the cats are drawn big.
+
+/// Rows a room needs at least: the cat tree, the lamp and a strip of floor must fit.
+const MIN_ROWS: u32 = 128;
+/// Columns a room needs at least: three houses, the cat tree and the lamp side by side.
+const MIN_COLS: u32 = 232;
+
+const HOUSE_W: i32 = 36;
+const HOUSE_H: i32 = 36;
+const ROOF_H: i32 = 12;
+const DOOR_W: i32 = 16;
+/// Tall enough for the walking cat (16 rows) to pass the round top of the door unclipped.
+const DOOR_H: i32 = 24;
+/// How far the front of a house and the furniture stand below the top of the floor.
+const BASE: i32 = 14;
+/// The tree's post is this wide, and its platforms are this tall.
+const POST_W: i32 = 6;
+const LEVEL_H: i32 = 4;
 
 struct House {
     x: i32,
@@ -135,7 +164,7 @@ struct House {
 impl House {
     /// x, y (top), width and height of the door opening.
     fn door(&self) -> (i32, i32, i32, i32) {
-        (self.x + self.w / 2 - 7, self.y - 15, 14, 15)
+        (self.x + self.w / 2 - DOOR_W / 2, self.y - DOOR_H, DOOR_W, DOOR_H)
     }
 
     fn center(&self) -> f32 {
@@ -162,9 +191,8 @@ impl House {
     fn covers(&self, x: i32, y: i32) -> bool {
         let top = self.y - self.h;
         let in_wall = x >= self.x && x < self.x + self.w && y >= top && y < self.y;
-        let roof_h = 12;
-        let in_roof = y >= top - roof_h && y < top && {
-            let k = (y - (top - roof_h)) as f32 / roof_h as f32;
+        let in_roof = y >= top - ROOF_H && y < top && {
+            let k = (y - (top - ROOF_H)) as f32 / ROOF_H as f32;
             let half = (self.w as f32 / 2.0 + 3.0) * k;
             let c = self.x as f32 + self.w as f32 / 2.0;
             (x as f32) >= c - half && (x as f32) < c + half
@@ -192,6 +220,11 @@ impl House {
     /// side she comes from or goes to, past the wall. Never below or beside the far wall.
     fn shows_behind(&self, x: i32, y: i32, left_side: bool) -> bool {
         self.in_door(x, y) || if left_side { x < self.x } else { x >= self.x + self.w }
+    }
+
+    /// The columns the house takes, roof overhang included.
+    fn span(&self) -> (i32, i32) {
+        (self.x - 4, self.x + self.w + 4)
     }
 }
 
@@ -230,6 +263,64 @@ struct Level {
     y: i32,
 }
 
+/// Things on the wall: the box is what they cover, curtains and frames included.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hung {
+    Window,
+    Picture,
+    Poster,
+    Shelf,
+}
+
+impl Hung {
+    fn size(self) -> (i32, i32) {
+        match self {
+            Hung::Window => (82, 64),
+            Hung::Picture => (26, 20),
+            Hung::Poster => (18, 28),
+            Hung::Shelf => (50, 30),
+        }
+    }
+}
+
+/// Things that stand on the floor against the back wall, behind the cats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stood {
+    Sofa,
+    Bookcase,
+    Basket,
+    Plant,
+    Lamp,
+}
+
+impl Stood {
+    fn size(self) -> (i32, i32) {
+        match self {
+            Stood::Sofa => (66, 30),
+            Stood::Bookcase => (30, 62),
+            Stood::Basket => (34, 12),
+            Stood::Plant => (16, 26),
+            Stood::Lamp => (14, 78),
+        }
+    }
+}
+
+/// A little thing on the rug for the cats to find.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Toy {
+    Yarn,
+    Mouse,
+}
+
+impl Toy {
+    fn size(self) -> (i32, i32) {
+        match self {
+            Toy::Yarn => (14, 8),
+            Toy::Mouse => (11, 6),
+        }
+    }
+}
+
 struct Room {
     w: i32,
     h: i32,
@@ -237,23 +328,185 @@ struct Room {
     houses: Vec<House>,
     tree_x: i32,
     levels: Vec<Level>,
+    /// The big lamp by the cat tree.
     lamp_x: i32,
+    /// Every lamp that glows at night, the big one included.
+    lamps: Vec<i32>,
+    hung: Vec<(Hung, i32, i32)>,
+    stood: Vec<(Stood, i32)>,
+    rugs: Vec<[i32; 4]>,
+    toys: Vec<(Toy, i32, i32)>,
     /// The walking cats' extent, for going in and out of the houses.
     reach: Reach,
 }
 
 impl Room {
     fn new(w: i32, h: i32) -> Room {
-        let floor = h - 50;
-        let hw = 36;
-        let houses = vec![
-            House { x: (w as f32 * 0.04) as i32, y: floor + 14, w: hw, h: 30, wall: [168, 72, 60], roof: [104, 44, 40] },
-            House { x: (w as f32 * 0.36) as i32, y: floor + 14, w: hw, h: 30, wall: [72, 112, 154], roof: [44, 70, 102] },
-            House { x: (w as f32 * 0.56) as i32, y: floor + 14, w: hw, h: 30, wall: [201, 162, 74], roof: [136, 104, 44] },
+        // A deeper floor on a bigger screen: that is where the cats live.
+        let floor = h - ((h as f32 * 0.38) as i32).clamp(50, 160);
+        let base = floor + BASE;
+        let lamp_x = ((w as f32 * 0.93) as i32).min(w - 14);
+        let tree_x = ((w as f32 * 0.8) as i32).min(lamp_x - 46);
+        let levels = vec![
+            Level { x0: tree_x - 2, x1: tree_x + 28, y: floor - 24 },
+            Level { x0: tree_x - 24, x1: tree_x + 8, y: floor - 58 },
         ];
-        let tree_x = (w as f32 * 0.8) as i32;
-        let levels = vec![Level { x0: tree_x - 4, x1: tree_x + 22, y: floor - 24 }, Level { x0: tree_x - 22, x1: tree_x + 4, y: floor - 58 }];
-        Room { w, h, floor, houses, tree_x, levels, lamp_x: (w as f32 * 0.93) as i32, reach: Reach { front: 18, back: 18 } }
+        // The houses side by side in the room's left part, spread out as far as is pleasant.
+        let free = tree_x - 38 - 8 - HOUSE_W;
+        let step = (free / 2).min(130);
+        let start = 8 + (free - 2 * step) / 2;
+        let colors = [([168, 72, 60], [104, 44, 40]), ([72, 112, 154], [44, 70, 102]), ([201, 162, 74], [136, 104, 44])];
+        let houses: Vec<House> = colors
+            .iter()
+            .enumerate()
+            .map(|(i, &(wall, roof))| House { x: start + step * i as i32, y: base, w: HOUSE_W, h: HOUSE_H, wall, roof })
+            .collect();
+        let mut room = Room { w, h, floor, houses, tree_x, levels, lamp_x, lamps: vec![lamp_x], hung: Vec::new(), stood: Vec::new(), rugs: Vec::new(), toys: Vec::new(), reach: Reach { front: 18, back: 18 } };
+        room.furnish();
+        room
+    }
+
+    /// The columns of the big things the wall pieces and the furniture must keep clear of.
+    fn obstacles(&self) -> Vec<(i32, i32)> {
+        let mut v: Vec<(i32, i32)> = self.houses.iter().map(House::span).collect();
+        v.push((self.tree_x - 32, self.tree_x + 34));
+        v.push((self.lamp_x - 10, self.lamp_x + 12));
+        v.sort_unstable();
+        v
+    }
+
+    /// Windows, pictures and shelves along the wall, furniture in the gaps, rugs and toys.
+    fn furnish(&mut self) {
+        let (w, floor) = (self.w, self.floor);
+        let obstacles = self.obstacles();
+        // Furniture in every gap between the houses, the tree and the lamp.
+        let order = [Stood::Sofa, Stood::Plant, Stood::Basket, Stood::Bookcase, Stood::Plant, Stood::Basket, Stood::Lamp];
+        let mut edges = vec![(-1_000, 4)];
+        edges.extend(obstacles.iter().copied());
+        edges.push((w - 4, 100_000));
+        for (gap, pair) in edges.windows(2).enumerate() {
+            let mut k = [1, 0, 2, 3, 4, 5, 6][gap % 7];
+            let (g0, g1) = (pair[0].1 + 4, pair[1].0 - 4);
+            let mut chosen: Vec<Stood> = Vec::new();
+            let mut used = 0;
+            for _ in 0..order.len() {
+                let item = order[k % order.len()];
+                k += 1;
+                let need = item.size().0 + 10;
+                let one_more_lamp = item != Stood::Lamp || (self.lamps.len() < 2 && gap < 4);
+                if used + need <= g1 - g0 && !chosen.contains(&item) && one_more_lamp {
+                    used += need;
+                    chosen.push(item);
+                }
+            }
+            if chosen.is_empty() {
+                continue;
+            }
+            let slack = ((g1 - g0 - used) / (chosen.len() as i32 + 1)).min(26);
+            let mut cx = g0 + (g1 - g0 - used - slack * (chosen.len() as i32 - 1)) / 2 + 5;
+            for item in chosen {
+                self.stood.push((item, cx));
+                if item == Stood::Lamp {
+                    self.lamps.push(cx + 6);
+                }
+                cx += item.size().0 + 10 + slack;
+            }
+        }
+        let solids = self.solids();
+        let blocked = |x0: i32, x1: i32, bottom: i32| solids.iter().any(|&(a, b, top)| x1 > a && x0 < b && bottom > top);
+        // Windows, pictures and posters in one row along the top. When the wall is tall enough
+        // the shelves get a row of their own further down, otherwise they join the top row.
+        let shelf_y = (floor - 93).max(10);
+        let two_rows = shelf_y >= 10 + Hung::Window.size().1 + 10;
+        let top_row: &[Hung] = if two_rows {
+            &[Hung::Window, Hung::Picture, Hung::Poster, Hung::Window, Hung::Poster, Hung::Picture]
+        } else {
+            &[Hung::Window, Hung::Picture, Hung::Shelf, Hung::Poster, Hung::Window, Hung::Shelf, Hung::Picture]
+        };
+        let mut x = 14;
+        let mut k = 0;
+        while x + 24 < w {
+            let item = top_row[k % top_row.len()];
+            let (iw, ih) = item.size();
+            let y = match item {
+                Hung::Window => if floor < 110 { 2 } else { 10 },
+                Hung::Shelf => shelf_y,
+                _ => 26,
+            };
+            if x + iw > w - 6 || blocked(x, x + iw, y + ih) {
+                x += 12;
+                continue;
+            }
+            self.hung.push((item, x, y));
+            x += iw + 12 + (k as i32 * 7) % 14;
+            k += 1;
+        }
+        if two_rows {
+            let row_b = [Hung::Shelf, Hung::Picture, Hung::Shelf, Hung::Shelf, Hung::Poster];
+            let mut x = 40;
+            let mut k = 0;
+            while x + 30 < w {
+                let item = row_b[k % row_b.len()];
+                let (iw, ih) = item.size();
+                let y = shelf_y + (30 - ih) / 2;
+                if x + iw <= w - 6 && !blocked(x, x + iw, y + ih) {
+                    self.hung.push((item, x, y));
+                }
+                x += iw + 36 + (k as i32 * 13) % 30;
+                k += 1;
+            }
+        }
+        // A wall taller than that gets more rows of pictures in between.
+        let band_top = 10 + Hung::Window.size().1 + 10;
+        let mut row = 0;
+        while band_top + row * 46 + 28 <= shelf_y - 8 && two_rows {
+            let y = band_top + row * 46;
+            let mut x = 30 + (row * 37) % 60;
+            let mut k = row as usize;
+            while x + 30 < w {
+                let item = if k % 3 == 1 { Hung::Poster } else { Hung::Picture };
+                let (iw, ih) = item.size();
+                if !blocked(x, x + iw, y + ih) {
+                    self.hung.push((item, x, y + (28 - ih) / 2));
+                }
+                x += iw + 40 + (k as i32 * 11) % 24;
+                k += 1;
+            }
+            row += 1;
+        }
+        // Rugs on the floor, and on them a ball of yarn and a toy mouse.
+        let (ry0, ry1) = (floor + 22, self.h - 6);
+        if ry1 - ry0 >= 16 {
+            let n = if w < 420 { 1 } else { 2 };
+            for i in 0..n {
+                let (a, b) = if n == 1 { (0.2, 0.66) } else if i == 0 { (0.07, 0.38) } else { (0.44, 0.75) };
+                self.rugs.push([(w as f32 * a) as i32, ry0, (w as f32 * b) as i32, ry1]);
+            }
+            for (i, r) in self.rugs.clone().iter().enumerate() {
+                let (cx, cy) = ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2);
+                let (ty, ky) = (Toy::Yarn.size(), Toy::Mouse.size());
+                self.toys.push((Toy::Yarn, cx - (r[2] - r[0]) / 4 - ty.0 / 2, cy - ty.1 / 2 + (i as i32) * 2));
+                self.toys.push((Toy::Mouse, cx + (r[2] - r[0]) / 5 - ky.0 / 2, cy - ky.1 / 2 + 3));
+            }
+        }
+    }
+
+    /// What stands up into the wall as (left, right, top): the houses, the tree, the lamps and
+    /// the furniture. Wall pieces keep clear of all of it.
+    fn solids(&self) -> Vec<(i32, i32, i32)> {
+        let floor = self.floor;
+        // A piece may hang partly behind a roof (the houses stand in front of the wall).
+        let mut solids: Vec<(i32, i32, i32)> = self.houses.iter().map(|h| (h.span().0, h.span().1, h.y - h.h - ROOF_H + 24)).collect();
+        solids.push((self.tree_x - 32, self.tree_x + 34, floor - 76));
+        solids.push((self.lamp_x - 10, self.lamp_x + 12, floor - 78));
+        for &(item, x) in &self.stood {
+            solids.push((x - 2, x + item.size().0 + 2, self.base() - item.size().1));
+        }
+        solids
+    }
+
+    fn base(&self) -> i32 {
+        self.floor + BASE
     }
 
     fn floor_band(&self) -> (f32, f32) {
@@ -264,7 +517,6 @@ impl Room {
     fn draw(&self, c: &mut Canvas, hour: f32, seed: u64) {
         let (w, h, floor) = (self.w, self.h, self.floor);
         let light = daylight(hour);
-        let l = |col: Rgb| col;
         // Wallpaper: stripes and a small pattern.
         for y in 0..floor - 4 {
             for x in 0..w {
@@ -273,14 +525,14 @@ impl Room {
                 if !stripe && x % 15 == 7 && y % 12 == 6 {
                     col = [96, 122, 128];
                 }
-                c.set(x, y, l(col));
+                c.set(x, y, col);
             }
         }
-        c.rect(0, 0, w, 3, l([58, 74, 80]));
-        c.rect(0, 3, w, 1, l([98, 122, 128]));
+        c.rect(0, 0, w, 3, [58, 74, 80]);
+        c.rect(0, 3, w, 1, [98, 122, 128]);
         // Baseboard.
-        c.rect(0, floor - 4, w, 4, l([60, 46, 40]));
-        c.rect(0, floor - 4, w, 1, l([96, 76, 62]));
+        c.rect(0, floor - 4, w, 4, [60, 46, 40]);
+        c.rect(0, floor - 4, w, 1, [96, 76, 62]);
         // Floor boards.
         for y in floor..h {
             let row = (y - floor) / 7;
@@ -294,121 +546,65 @@ impl Room {
                 } else {
                     [114, 82, 54]
                 };
-                c.set(x, y, l(col));
+                c.set(x, y, col);
             }
         }
-        // Rug.
-        let (rx0, rx1, ry0, ry1) = ((w as f32 * 0.2) as i32, (w as f32 * 0.66) as i32, floor + 22, h - 6);
-        for y in ry0..ry1 {
-            for x in rx0..rx1 {
-                let edge = y - ry0 < 2 || ry1 - y <= 2 || x - rx0 < 2 || rx1 - x <= 2;
-                let inner = y - ry0 == 4 || ry1 - y == 5 || x - rx0 == 4 || rx1 - x == 5;
-                let dot = (x - rx0) % 8 == 4 && (y - ry0) % 6 == 3 && !edge;
-                let col = if edge {
-                    [108, 48, 44]
-                } else if inner || dot {
-                    [204, 158, 96]
-                } else {
-                    [150, 70, 62]
-                };
-                c.set(x, y, l(col));
-            }
-        }
-        // Window with the sky of the hour.
-        let (wx, wy, ww, wh) = ((w as f32 * 0.16) as i32, 22, 58, 46);
-        let (top_col, bottom_col) = (sky(hour, 0.0), sky(hour, 1.0));
-        for y in 0..wh {
-            for x in 0..ww {
-                c.set(wx + x, wy + y, mix(top_col, bottom_col, y as f32 / wh as f32));
-            }
-        }
-        if light < 0.35 {
-            // Stars and the moon.
-            let mut r = Rng(seed | 1);
-            for _ in 0..14 {
-                let (sx, sy) = (wx + 2 + r.below(ww as usize - 4) as i32, wy + 2 + r.below(wh as usize / 2) as i32);
-                c.set(sx, sy, [230, 230, 210]);
-            }
-            c.rect(wx + ww - 16, wy + 7, 5, 5, [236, 232, 200]);
-            c.rect(wx + ww - 15, wy + 6, 3, 7, [236, 232, 200]);
-            c.rect(wx + ww - 14, wy + 7, 3, 4, top_col);
-        } else {
-            // The sun, lower in the morning and evening, and a hill.
-            let sy = wy + 6 + ((1.0 - light) * 26.0) as i32;
-            c.rect(wx + 12, sy, 6, 6, [252, 226, 130]);
-            c.rect(wx + 11, sy + 1, 8, 4, [252, 226, 130]);
-            for x in 0..ww {
-                let hy = wy + wh - 8 + ((x as f32 * 0.12).sin() * 3.0) as i32;
-                for y in hy..wy + wh {
-                    c.set(wx + x, y, l([92, 134, 88]));
+        // Rugs, with a toy or two.
+        for &[rx0, ry0, rx1, ry1] in &self.rugs {
+            for y in ry0..ry1 {
+                for x in rx0..rx1 {
+                    let edge = y - ry0 < 2 || ry1 - y <= 2 || x - rx0 < 2 || rx1 - x <= 2;
+                    let inner = y - ry0 == 4 || ry1 - y == 5 || x - rx0 == 4 || rx1 - x == 5;
+                    let dot = (x - rx0) % 8 == 4 && (y - ry0) % 6 == 3 && !edge;
+                    let col = if edge {
+                        [108, 48, 44]
+                    } else if inner || dot {
+                        [204, 158, 96]
+                    } else {
+                        [150, 70, 62]
+                    };
+                    c.set(x, y, col);
                 }
             }
         }
-        let frame = l([232, 220, 200]);
-        c.rect(wx - 3, wy - 3, ww + 6, 3, frame);
-        c.rect(wx - 3, wy + wh, ww + 6, 3, frame);
-        c.rect(wx - 3, wy, 3, wh, frame);
-        c.rect(wx + ww, wy, 3, wh, frame);
-        c.rect(wx + ww / 2 - 1, wy, 2, wh, frame);
-        c.rect(wx, wy + wh / 2 - 1, ww, 2, frame);
-        c.rect(wx - 6, wy + wh + 3, ww + 12, 2, l([196, 180, 156]));
-        // Curtains and rod.
-        c.rect(wx - 12, wy - 8, ww + 24, 2, l([90, 70, 58]));
-        for (cx, flip) in [(wx - 12, 0), (wx + ww + 2, 1)] {
-            for y in wy - 6..wy + wh + 10 {
-                for k in 0..10 {
-                    let fold = (k + flip) % 3 == 0;
-                    c.set(cx + k, y, l(if fold { [150, 76, 62] } else { [182, 96, 78] }));
-                }
+        for &(toy, x, y) in &self.toys {
+            draw_toy(c, toy, x, y);
+        }
+        // The wall.
+        for (i, &(item, x, y)) in self.hung.iter().enumerate() {
+            match item {
+                Hung::Window => draw_window(c, x, y, hour, seed.wrapping_add(i as u64 * 7919)),
+                Hung::Picture => draw_picture(c, x, y),
+                Hung::Poster => draw_poster(c, x, y, i),
+                Hung::Shelf => draw_shelf(c, x, y + 21),
             }
         }
-        // A picture on the wall.
-        let (px0, py0) = ((w as f32 * 0.42) as i32, 28);
-        c.rect(px0, py0, 26, 20, l([132, 98, 60]));
-        c.rect(px0 + 2, py0 + 2, 22, 16, l([210, 196, 160]));
-        for x in 0..22 {
-            let y = py0 + 12 - ((x as f32 * 0.5).sin() * 3.0) as i32;
-            c.rect(px0 + 2 + x, y, 1, 2, l([92, 120, 140]));
+        // The furniture.
+        let base = self.base();
+        for &(item, x) in &self.stood {
+            draw_stood(c, item, x, base, floor, light);
         }
-        // Shelf with a plant and books.
-        let (sx, sy) = ((w as f32 * 0.6) as i32, floor - 72);
-        c.rect(sx, sy, 50, 4, l([110, 78, 52]));
-        c.rect(sx, sy, 50, 1, l([144, 106, 72]));
-        c.rect(sx + 6, sy + 4, 2, 5, l([80, 58, 40]));
-        c.rect(sx + 42, sy + 4, 2, 5, l([80, 58, 40]));
-        c.rect(sx + 4, sy - 8, 9, 8, l([184, 98, 70]));
-        c.rect(sx + 3, sy - 9, 11, 2, l([160, 82, 60]));
-        for (dx, dy) in [(0, -14), (3, -18), (6, -15), (9, -19), (11, -13), (1, -11), (8, -12), (5, -21)] {
-            c.rect(sx + 3 + dx, sy + dy, 3, 4, l([86, 144, 82]));
-        }
-        for (i, col) in [[122, 66, 74], [70, 96, 128], [194, 160, 82], [96, 120, 88]].iter().enumerate() {
-            let i = i as i32;
-            c.rect(sx + 24 + i * 5, sy - 11 + i % 2, 4, 11 - i % 2, l(*col));
-        }
-        // The cat tree: base, rope post, two platforms and a top.
+        // The cat tree: base, rope post, two platforms with a cushion each, and a top.
         let tx = self.tree_x;
-        c.rect(tx - 14, floor + 6, 34, 5, l([150, 126, 94]));
-        c.rect(tx - 14, floor + 6, 34, 1, l([176, 150, 114]));
+        c.rect(tx - 14, floor + 6, 34, 5, [150, 126, 94]);
+        c.rect(tx - 14, floor + 6, 34, 1, [176, 150, 114]);
         for y in floor - 70..floor + 6 {
-            for k in 0..6 {
-                c.set(tx + k, y, l(if (y + k) % 4 == 0 { [170, 148, 108] } else { [204, 184, 140] }));
+            for k in 0..POST_W {
+                c.set(tx + k, y, if (y + k) % 4 == 0 { [170, 148, 108] } else { [204, 184, 140] });
             }
         }
         for lv in &self.levels {
-            c.rect(lv.x0, lv.y, lv.x1 - lv.x0, 4, l([122, 98, 140]));
-            c.rect(lv.x0, lv.y, lv.x1 - lv.x0, 1, l([150, 124, 168]));
-            c.rect(lv.x0, lv.y + 4, lv.x1 - lv.x0, 1, l([92, 72, 106]));
+            c.rect(lv.x0, lv.y, lv.x1 - lv.x0, LEVEL_H, [122, 98, 140]);
+            c.rect(lv.x0, lv.y, lv.x1 - lv.x0, 1, [150, 124, 168]);
+            c.rect(lv.x0, lv.y + LEVEL_H, lv.x1 - lv.x0, 1, [92, 72, 106]);
+            // The bed on the level: a round cushion the cat lies on.
+            let mid = (lv.x0 + lv.x1) / 2;
+            c.rect(mid - 9, lv.y - 2, 18, 2, [196, 104, 104]);
+            c.rect(mid - 7, lv.y - 3, 14, 1, [214, 128, 124]);
         }
-        c.rect(tx - 3, floor - 74, 12, 4, l([122, 98, 140]));
-        // The lamp, and the warm light it gives at night.
-        let lx = self.lamp_x;
-        c.rect(lx, floor - 64, 2, 70, l([60, 52, 48]));
-        c.rect(lx - 6, floor + 6, 14, 2, l([60, 52, 48]));
-        let glow = (1.0 - light).clamp(0.0, 1.0);
-        for k in 0..12 {
-            let half = 4 + k / 2;
-            c.rect(lx + 1 - half, floor - 78 + k, half * 2, 1, mix(l([226, 196, 140]), [255, 230, 160], glow));
-        }
+        c.rect(tx - 3, floor - 74, 12, 4, [122, 98, 140]);
+        // The big lamp, and the warm light it gives at night.
+        draw_lamp(c, self.lamp_x, floor, light);
         // The dark insides of the houses, seen through the doors.
         for hs in &self.houses {
             let (dx, dy, dw, dh) = hs.door();
@@ -424,10 +620,9 @@ impl Room {
 
     /// The fronts of the houses, drawn over the cats walking in and out.
     fn draw_houses(&self, c: &mut Canvas) {
-        let l = |col: Rgb| col;
         for hs in &self.houses {
             let top = hs.y - hs.h;
-            for y in top - 12..hs.y {
+            for y in top - ROOF_H..hs.y {
                 for x in hs.x - 4..hs.x + hs.w + 4 {
                     if !hs.covers(x, y) {
                         continue;
@@ -445,7 +640,7 @@ impl Room {
                     } else {
                         hs.wall
                     };
-                    c.set(x, y, l(col));
+                    c.set(x, y, col);
                 }
             }
             // Door frame and a little name plate.
@@ -453,15 +648,198 @@ impl Room {
             for y in dy - 1..dy + dh {
                 for x in dx - 1..dx + dw + 1 {
                     if !hs.in_door(x, y) && (hs.in_door(x + 1, y) || hs.in_door(x - 1, y) || hs.in_door(x, y + 1)) {
-                        c.set(x, y, l(shade(hs.wall, 0.6)));
+                        c.set(x, y, shade(hs.wall, 0.6));
                     }
                 }
             }
-            c.rect(hs.x + hs.w / 2 - 5, top + 4, 10, 4, l([236, 226, 204]));
-            c.rect(hs.x + hs.w / 2 - 3, top + 5, 6, 1, l([120, 100, 90]));
+            c.rect(hs.x + hs.w / 2 - 5, top + 4, 10, 4, [236, 226, 204]);
+            c.rect(hs.x + hs.w / 2 - 3, top + 5, 6, 1, [120, 100, 90]);
         }
     }
 }
+
+fn draw_window(c: &mut Canvas, bx: i32, by: i32, hour: f32, seed: u64) {
+    let light = daylight(hour);
+    let (wx, wy, ww, wh) = (bx + 12, by + 8, 58, 46);
+    let (top_col, bottom_col) = (sky(hour, 0.0), sky(hour, 1.0));
+    for y in 0..wh {
+        for x in 0..ww {
+            c.set(wx + x, wy + y, mix(top_col, bottom_col, y as f32 / wh as f32));
+        }
+    }
+    if light < 0.35 {
+        // Stars and the moon.
+        let mut r = Rng(seed | 1);
+        for _ in 0..14 {
+            let (sx, sy) = (wx + 2 + r.below(ww as usize - 4) as i32, wy + 2 + r.below(wh as usize / 2) as i32);
+            c.set(sx, sy, [230, 230, 210]);
+        }
+        c.rect(wx + ww - 16, wy + 7, 5, 5, [236, 232, 200]);
+        c.rect(wx + ww - 15, wy + 6, 3, 7, [236, 232, 200]);
+        c.rect(wx + ww - 14, wy + 7, 3, 4, top_col);
+    } else {
+        // The sun, lower in the morning and evening, and a hill.
+        let sy = wy + 6 + ((1.0 - light) * 26.0) as i32;
+        c.rect(wx + 12, sy, 6, 6, [252, 226, 130]);
+        c.rect(wx + 11, sy + 1, 8, 4, [252, 226, 130]);
+        for x in 0..ww {
+            let hy = wy + wh - 8 + ((x as f32 * 0.12).sin() * 3.0) as i32;
+            for y in hy..wy + wh {
+                c.set(wx + x, y, [92, 134, 88]);
+            }
+        }
+    }
+    let frame = [232, 220, 200];
+    c.rect(wx - 3, wy - 3, ww + 6, 3, frame);
+    c.rect(wx - 3, wy + wh, ww + 6, 3, frame);
+    c.rect(wx - 3, wy, 3, wh, frame);
+    c.rect(wx + ww, wy, 3, wh, frame);
+    c.rect(wx + ww / 2 - 1, wy, 2, wh, frame);
+    c.rect(wx, wy + wh / 2 - 1, ww, 2, frame);
+    c.rect(wx - 6, wy + wh + 3, ww + 12, 2, [196, 180, 156]);
+    // Curtains and rod.
+    c.rect(wx - 12, wy - 8, ww + 24, 2, [90, 70, 58]);
+    for (cx, flip) in [(wx - 12, 0), (wx + ww + 2, 1)] {
+        for y in wy - 6..wy + wh + 10 {
+            for k in 0..10 {
+                let fold = (k + flip) % 3 == 0;
+                c.set(cx + k, y, if fold { [150, 76, 62] } else { [182, 96, 78] });
+            }
+        }
+    }
+}
+
+fn draw_picture(c: &mut Canvas, px0: i32, py0: i32) {
+    c.rect(px0, py0, 26, 20, [132, 98, 60]);
+    c.rect(px0 + 2, py0 + 2, 22, 16, [210, 196, 160]);
+    for x in 0..22 {
+        let y = py0 + 12 - ((x as f32 * 0.5).sin() * 3.0) as i32;
+        c.rect(px0 + 2 + x, y, 1, 2, [92, 120, 140]);
+    }
+}
+
+fn draw_poster(c: &mut Canvas, x: i32, y: i32, i: usize) {
+    let paper = [[226, 210, 170], [196, 214, 200], [222, 190, 180]][i % 3];
+    let ink = [[150, 76, 62], [72, 112, 154], [96, 120, 88]][i % 3];
+    c.rect(x, y, 18, 28, [132, 98, 60]);
+    c.rect(x + 2, y + 2, 14, 24, paper);
+    c.rect(x + 5, y + 5, 8, 8, ink);
+    c.rect(x + 4, y + 16, 10, 2, ink);
+    c.rect(x + 4, y + 20, 7, 2, ink);
+}
+
+fn draw_shelf(c: &mut Canvas, sx: i32, sy: i32) {
+    c.rect(sx, sy, 50, 4, [110, 78, 52]);
+    c.rect(sx, sy, 50, 1, [144, 106, 72]);
+    c.rect(sx + 6, sy + 4, 2, 5, [80, 58, 40]);
+    c.rect(sx + 42, sy + 4, 2, 5, [80, 58, 40]);
+    c.rect(sx + 4, sy - 8, 9, 8, [184, 98, 70]);
+    c.rect(sx + 3, sy - 9, 11, 2, [160, 82, 60]);
+    for (dx, dy) in [(0, -14), (3, -18), (6, -15), (9, -19), (11, -13), (1, -11), (8, -12), (5, -21)] {
+        c.rect(sx + 3 + dx, sy + dy, 3, 4, [86, 144, 82]);
+    }
+    for (i, col) in [[122, 66, 74], [70, 96, 128], [194, 160, 82], [96, 120, 88]].iter().enumerate() {
+        let i = i as i32;
+        c.rect(sx + 24 + i * 5, sy - 11 + i % 2, 4, 11 - i % 2, *col);
+    }
+}
+
+fn draw_lamp(c: &mut Canvas, lx: i32, floor: i32, light: f32) {
+    c.rect(lx, floor - 64, 2, 70, [60, 52, 48]);
+    c.rect(lx - 6, floor + 6, 14, 2, [60, 52, 48]);
+    let glow = (1.0 - light).clamp(0.0, 1.0);
+    for k in 0..12 {
+        let half = 4 + k / 2;
+        c.rect(lx + 1 - half, floor - 78 + k, half * 2, 1, mix([226, 196, 140], [255, 230, 160], glow));
+    }
+}
+
+fn draw_stood(c: &mut Canvas, item: Stood, x: i32, base: i32, floor: i32, light: f32) {
+    let (w, h) = item.size();
+    match item {
+        Stood::Sofa => {
+            c.rect(x + 2, base - h, w - 4, 16, [132, 60, 68]);
+            c.rect(x + 2, base - h, w - 4, 1, [160, 82, 88]);
+            c.rect(x + 8, base - 16, w - 16, 12, [168, 84, 90]);
+            c.rect(x + 8, base - 16, w - 16, 1, [190, 108, 112]);
+            c.rect(x + w / 2, base - 16, 1, 12, [140, 66, 74]);
+            c.rect(x, base - 22, 9, 20, [116, 52, 60]);
+            c.rect(x + w - 9, base - 22, 9, 20, [116, 52, 60]);
+            c.rect(x, base - 22, 9, 1, [148, 74, 80]);
+            c.rect(x + w - 9, base - 22, 9, 1, [148, 74, 80]);
+            c.rect(x + 3, base - 2, 2, 2, [60, 46, 40]);
+            c.rect(x + w - 5, base - 2, 2, 2, [60, 46, 40]);
+        }
+        Stood::Bookcase => {
+            c.rect(x, base - h, w, h, [110, 78, 52]);
+            c.rect(x, base - h, w, 1, [144, 106, 72]);
+            let colors = [[122, 66, 74], [70, 96, 128], [194, 160, 82], [96, 120, 88], [150, 110, 160]];
+            for shelf in 0..4 {
+                let top = base - h + 3 + shelf * 15;
+                c.rect(x + 2, top, w - 4, 12, [58, 42, 32]);
+                let mut bx = x + 3;
+                let mut k = shelf as usize;
+                while bx + 3 < x + w - 3 {
+                    let bw = 3 + (k % 2) as i32;
+                    let bh = 8 + (k % 3) as i32;
+                    c.rect(bx, top + 12 - bh, bw, bh, colors[k % colors.len()]);
+                    bx += bw;
+                    k += 2;
+                }
+                c.rect(x + 1, top + 12, w - 2, 3, [110, 78, 52]);
+            }
+        }
+        Stood::Basket => {
+            for y in 0..h - 2 {
+                for xx in 0..w {
+                    let round = (xx < 2 || xx >= w - 2) && y < 2;
+                    if !round {
+                        c.set(x + xx, base - h + 2 + y, if (xx + y) % 4 < 2 { [176, 132, 84] } else { [150, 108, 66] });
+                    }
+                }
+            }
+            c.rect(x + 2, base - h, w - 4, 4, [196, 96, 96]);
+            c.rect(x + 4, base - h, w - 8, 1, [220, 130, 124]);
+            c.rect(x + 2, base - 2, w - 4, 2, [110, 78, 52]);
+        }
+        Stood::Plant => {
+            c.rect(x + 3, base - 10, 10, 10, [184, 98, 70]);
+            c.rect(x + 2, base - 11, 12, 2, [160, 82, 60]);
+            for (dx, dy) in [(0, -16), (3, -22), (6, -17), (9, -23), (11, -15), (4, -12), (8, -13)] {
+                c.rect(x + 1 + dx, base + dy, 3, 5, [86, 144, 82]);
+            }
+        }
+        Stood::Lamp => draw_lamp(c, x + 6, floor, light),
+    }
+}
+
+fn draw_toy(c: &mut Canvas, toy: Toy, x: i32, y: i32) {
+    match toy {
+        Toy::Yarn => {
+            // A ball with a thread trailing from it.
+            for dy in 0..6 {
+                for dx in 0..6 {
+                    let (ex, ey) = (dx * 2 - 5, dy * 2 - 5);
+                    if ex * ex + ey * ey <= 28 {
+                        c.set(x + dx, y + dy, if (dx + dy) % 3 == 0 { [92, 142, 190] } else { [120, 170, 216] });
+                    }
+                }
+            }
+            c.rect(x + 6, y + 5, 4, 1, [120, 170, 216]);
+            c.rect(x + 9, y + 6, 5, 1, [120, 170, 216]);
+            c.rect(x + 1, y + 6, 5, 1, [60, 50, 44]);
+        }
+        Toy::Mouse => {
+            c.rect(x + 2, y + 1, 6, 4, [168, 168, 176]);
+            c.rect(x + 7, y + 2, 2, 2, [190, 190, 196]);
+            c.rect(x + 3, y, 2, 1, [220, 150, 160]);
+            c.set(x + 8, y + 2, [40, 40, 44]);
+            c.rect(x, y + 4, 2, 1, [220, 150, 160]);
+            c.rect(x + 2, y + 5, 7, 1, [60, 50, 44]);
+        }
+    }
+}
+
 
 fn sky(hour: f32, t: f32) -> Rgb {
     let day = mix([110, 170, 222], [176, 214, 236], t);
@@ -555,6 +933,11 @@ pub struct CatHouse {
     lighting: Rc<Vec<[f32; 4]>>,
     canvas: Canvas,
     zoom: f32,
+    /// The screen the room fills, in screen pixels, and the display scaling (1.0 = 100 %).
+    screen: (u32, u32),
+    display: f32,
+    /// The desktop cat's size setting (`groesse`); the room is built as big as she is.
+    cat_size: f32,
     tex: Option<Texture>,
     rng: Rng,
     last: Option<Instant>,
@@ -596,6 +979,9 @@ impl CatHouse {
             lighting: Rc::new(Vec::new()),
             canvas: Canvas::new(1, 1),
             zoom: 1.0,
+            screen: (area.w, area.h),
+            display: area.scale.max(0.5),
+            cat_size: 1.0,
             tex: None,
             rng: Rng(seed),
             last: None,
@@ -607,13 +993,37 @@ impl CatHouse {
         Ok(s)
     }
 
+    /// Screen pixels per picture pixel: what the desktop cat of this size uses on this display, so
+    /// that the room's cats are as big as she is, but never so big that the room (the cat tree,
+    /// the lamp, three houses side by side) no longer fits the screen.
+    fn zoom_for(tw: u32, th: u32, cat_size: f32, display: f32) -> u32 {
+        let wanted = windmill_cat::sprites::zoom_for(cat_size, display) as u32;
+        let fits = (th / MIN_ROWS).min(tw / MIN_COLS);
+        wanted.min(fits).max(2)
+    }
+
+    /// The size setting of the cat who may live here. Returns whether the room changed its zoom
+    /// (and was built again) because of it.
+    pub fn set_cat_size(&mut self, size: f32) -> bool {
+        let size = size.clamp(0.25, 4.0);
+        if (size - self.cat_size).abs() < 0.005 {
+            return false;
+        }
+        self.cat_size = size;
+        let before = self.zoom;
+        let (tw, th) = self.screen;
+        self.layout(tw, th);
+        self.zoom != before
+    }
+
     /// How many cats are out at a time, for the width of the room.
     fn wanted(&self) -> usize {
-        self.room.as_ref().map_or(2, |r| ((r.w as f32 / 110.0) as usize).clamp(2, 4))
+        self.room.as_ref().map_or(2, |r| ((r.w as f32 / 110.0) as usize).clamp(2, 5))
     }
 
     fn layout(&mut self, tw: u32, th: u32) {
-        let zoom = (th as f32 / ROWS).round().max(2.0);
+        self.screen = (tw, th);
+        let zoom = Self::zoom_for(tw, th, self.cat_size, self.display) as f32;
         let (w, h) = ((tw as f32 / zoom).ceil() as i32, (th as f32 / zoom).ceil() as i32);
         if self.room.as_ref().is_some_and(|r| (r.w, r.h) == (w, h)) && self.zoom == zoom {
             return;
@@ -1323,7 +1733,9 @@ impl Scene for CatHouse {
         }
     }
 
-    fn resize(&mut self, w: u32, h: u32, _scale: f32) {
+    fn resize(&mut self, w: u32, h: u32, scale: f32) {
+        self.display = scale.max(0.5);
+        self.screen = (w, h);
         self.layout(w, h);
     }
 
@@ -1498,19 +1910,28 @@ mod tests {
         assert!(s.resident().is_none());
     }
 
-    /// A room on a 1080p monitor with only the cat of pack look `look` in it, standing or
-    /// sitting well away from the lamp.
+    /// Foot point of a cat standing on the floor of `s`, at least `from` picture pixels from every
+    /// lamp, `k` slots of 70 pixels along from the left-most such place.
+    fn quiet_spot(s: &CatHouse, from: i32, k: i32) -> (i32, i32) {
+        let room = s.room.as_ref().unwrap();
+        let x = (20..room.w - 40).find(|&x| room.lamps.iter().all(|&l| (x - l).abs() > from)).unwrap();
+        (x + 70 * k, room.floor + 34)
+    }
+
+    /// A room on a 1080p monitor with only the cat of pack look `look` in it, sitting or standing
+    /// at `quiet_spot`.
     fn lone_cat(coat: Option<usize>, look: usize, st: St) -> CatHouse {
         let mut s = CatHouse::new(Area { w: 1920, h: 1080, scale: 1.0, hwnd: 0 }).unwrap();
         if let Some(coat) = coat {
             assert!(s.exchange_guest(Some(Request { ticket: 1, room: 1, intent: Intent::Enter, coat, ..Request::default() }), true));
         }
+        let (x, y) = quiet_spot(&s, 90, 0);
         for p in &mut s.pets {
             p.st = St::Inside(1000.0);
             p.behind = None;
             p.level = None;
             if p.look == look {
-                (p.st, p.x, p.y, p.left, p.t) = (st, 120.0, 160.0, false, 0.0);
+                (p.st, p.x, p.y, p.left, p.t) = (st, x as f32, y as f32, false, 0.0);
             }
         }
         s
@@ -1523,6 +1944,7 @@ mod tests {
         let guests = (0..windmill_cat::coat::COATS.len()).map(|coat| (Some(coat), coat));
         for (guest, coat) in residents.chain(guests) {
             let mut s = lone_cat(guest, tint_for(coat).cat, St::Sit(1000.0));
+            let (spot_x, spot_y) = quiet_spot(&s, 90, 0);
             let sprites = Sprites::for_coat(coat).unwrap();
             for hour in [12.0, 23.0] {
                 s.draw(hour);
@@ -1536,7 +1958,7 @@ mod tests {
                 // Find where the composed picture lies on the room picture.
                 let mut plain = Vec::new();
                 let (_, _, foot) = compose_lit(sprites.frame(Clip::Sitting, 0), 1, false, 0, Light::at(hour, true), &mut plain);
-                let (ox, oy) = (120 - (foot.0), 160 - foot.1);
+                let (ox, oy) = (spot_x - foot.0, spot_y - foot.1);
                 for y in 0..h {
                     for x in 0..w {
                         let p = &desk[(y * w + x) * 4..][..4];
@@ -1555,63 +1977,76 @@ mod tests {
     }
 
     /// With `WM_CATHOUSE_PNG=<folder>` set, writes house cats and desktop cats of the same coats
-    /// side by side (by day above, at night below), at 1080p and 100 % display scaling.
+    /// side by side (by day above, at night below), on a 1080p monitor at 100 % display scaling
+    /// where both are drawn at the same size, and the same at 1440p.
     #[test]
     fn side_by_side_picture() {
         use windmill_cat::sim::{Cat, Input, Settings};
         use windmill_cat::world::{Desk, Monitor, Rect};
         let Ok(dir) = std::env::var("WM_CATHOUSE_PNG") else { return };
-        let (zoom, x0, y0, cw, ch) = (6usize, 4usize, 126usize, 228usize, 46usize);
-        let (w, h) = (cw * zoom, 2 * ch * zoom);
-        let mut out = vec![255u8; w * h * 4];
-        let desk = Desk {
-            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
-            windows: Vec::new(),
-        };
-        // Pairs: the house cat, then the desktop cat of the same coat.
-        let coats = [HOUSE_COATS[0], HOUSE_COATS[5], HOUSE_COATS[1]];
-        for (row, hour) in [12.0f32, 23.0].into_iter().enumerate() {
-            let mut s = lone_cat(None, tint_for(coats[0]).cat, St::Idle(1000.0));
-            for p in &mut s.pets {
-                if let Some(k) = coats.iter().position(|&c| tint_for(c).cat == p.look) {
-                    (p.st, p.x, p.y, p.left, p.t) = (St::Sit(1000.0), 34.0 + 72.0 * k as f32, 162.0, false, 0.0);
+        for (tw, th) in [(1920u32, 1080u32), (2560, 1440)] {
+            let desk = Desk {
+                monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, tw as f32, th as f32), work: Rect::new(0.0, 0.0, tw as f32, th as f32 - 40.0), scale: 2.4 }],
+                windows: Vec::new(),
+            };
+            // Pairs: the house cat, then the desktop cat of the same coat.
+            let coats = [HOUSE_COATS[0], HOUSE_COATS[5], HOUSE_COATS[1]];
+            let (cw, ch) = (230usize, 50usize);
+            let mut pictures = Vec::new();
+            let mut zoom = 0usize;
+            for hour in [12.0f32, 23.0] {
+                let mut s = CatHouse::new(Area { w: tw, h: th, scale: 1.0, hwnd: 0 }).unwrap();
+                let (x0, y) = quiet_spot(&s, 60, 0);
+                for p in &mut s.pets {
+                    p.st = St::Inside(1000.0);
+                    if let Some(k) = coats.iter().position(|&c| tint_for(c).cat == p.look) {
+                        (p.st, p.x, p.y, p.left, p.t) = (St::Sit(1000.0), (x0 + 74 * k as i32) as f32, y as f32, false, 0.0);
+                    }
                 }
-            }
-            s.draw(hour);
-            for y in 0..ch * zoom {
-                for x in 0..w {
-                    let i = ((y0 + y / zoom) * s.canvas.w + x0 + x / zoom) * 4;
-                    out[((row * ch * zoom + y) * w + x) * 4..][..3].copy_from_slice(&s.canvas.px[i..i + 3]);
+                s.draw(hour);
+                zoom = s.zoom as usize;
+                let (left, top) = ((x0 - 30).max(0) as usize, (y - 40) as usize);
+                let (w, h) = (cw * zoom, ch * zoom);
+                let mut out = vec![255u8; w * h * 4];
+                for yy in 0..h {
+                    for xx in 0..w {
+                        let i = ((top + yy / zoom) * s.canvas.w + left + xx / zoom) * 4;
+                        out[(yy * w + xx) * 4..][..3].copy_from_slice(&s.canvas.px[i..i + 3]);
+                    }
                 }
-            }
-            for (k, &coat) in coats.iter().enumerate() {
-                let mut cat = Cat::new(Settings { coat, ..Settings::default() }, &desk, None, 1_700_000_000.0);
-                cat.room_light = true;
-                let mut input = Input { now: 1_700_000_000.0, hour, day: 1, keys: 1e4, idle: 5.0, ..Default::default() };
-                for _ in 0..90 {
-                    input.now += 1.0 / 30.0;
-                    cat.update(1.0 / 30.0, &input);
-                }
-                let pos = cat.pos();
-                let (img, at) = cat.render().expect("desktop cat");
-                let foot = (((34 + 72 * k + 36 - x0) * zoom) as i32, ((row * ch + 162 - y0) * zoom) as i32);
-                let (ox, oy) = (foot.0 + at.0 - pos.x.round() as i32, foot.1 + at.1 - pos.y.round() as i32);
-                for y in 0..img.h {
-                    for x in 0..img.w {
-                        let p = &img.px[(y * img.w + x) * 4..][..4];
-                        let (tx, ty) = (ox + x as i32, oy + y as i32);
-                        if p[3] == 0 || tx < 0 || ty < 0 || tx as usize >= w || ty as usize >= h {
-                            continue;
-                        }
-                        let d = &mut out[(ty as usize * w + tx as usize) * 4..][..3];
-                        for c in 0..3 {
-                            d[c] = (p[2 - c] as u32 + d[c] as u32 * (255 - p[3] as u32) / 255).min(255) as u8;
+                for (k, &coat) in coats.iter().enumerate() {
+                    let mut cat = Cat::new(Settings { coat, ..Settings::default() }, &desk, None, 1_700_000_000.0);
+                    cat.room_light = true;
+                    let mut input = Input { now: 1_700_000_000.0, hour, day: 1, keys: 1e4, idle: 5.0, ..Default::default() };
+                    for _ in 0..90 {
+                        input.now += 1.0 / 30.0;
+                        cat.update(1.0 / 30.0, &input);
+                    }
+                    let pos = cat.pos();
+                    let (img, at) = cat.render().expect("desktop cat");
+                    // Her foot point goes 37 picture pixels right of the house cat's.
+                    let foot = ((((x0 + 74 * k as i32 + 37) as usize - left) * zoom) as i32, ((y as usize - top) * zoom) as i32);
+                    let (ox, oy) = (foot.0 + at.0 - pos.x.round() as i32, foot.1 + at.1 - pos.y.round() as i32);
+                    for yy in 0..img.h {
+                        for xx in 0..img.w {
+                            let p = &img.px[(yy * img.w + xx) * 4..][..4];
+                            let (tx, ty) = (ox + xx as i32, oy + yy as i32);
+                            if p[3] == 0 || tx < 0 || ty < 0 || tx as usize >= w || ty as usize >= h {
+                                continue;
+                            }
+                            let d = &mut out[(ty as usize * w + tx as usize) * 4..][..3];
+                            for c in 0..3 {
+                                d[c] = (p[2 - c] as u32 + d[c] as u32 * (255 - p[3] as u32) / 255).min(255) as u8;
+                            }
                         }
                     }
                 }
+                pictures.push(out);
             }
+            let (w, h) = (cw * zoom, ch * zoom);
+            let both: Vec<u8> = pictures.concat();
+            std::fs::write(format!("{dir}/cats-side-by-side-{tw}x{th}.png"), windmill_cat::png::encode_rgba(w, 2 * h, &both)).unwrap();
         }
-        std::fs::write(format!("{dir}/cats-side-by-side.png"), windmill_cat::png::encode_rgba(w, h, &out)).unwrap();
     }
 
     #[test]
@@ -1660,5 +2095,334 @@ mod tests {
         let out = s.pets.iter().filter(|p| p.out()).count();
         assert_eq!(out, want, "one more cat came out than the room wants");
         assert!(!s.pets.iter().any(|p| matches!(p.st, St::Emerge(_))));
+    }
+
+    const SCREENS: [(u32, u32); 8] = [(1920, 1080), (2560, 1440), (3840, 2160), (1366, 768), (1280, 720), (1080, 1920), (3440, 1440), (2560, 1600)];
+    const DISPLAYS: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+    const SIZES: [f32; 4] = [0.75, 1.0, 1.35, 1.8];
+
+    fn room_for(tw: u32, th: u32, display: f32, size: f32) -> CatHouse {
+        let mut s = CatHouse::new(Area { w: tw, h: th, scale: display, hwnd: 0 }).unwrap();
+        s.set_cat_size(size);
+        s
+    }
+
+    fn overlap(a: (i32, i32), b: (i32, i32)) -> bool {
+        a.0 < b.1 && b.0 < a.1
+    }
+
+    #[test]
+    fn room_cats_are_as_big_as_the_desktop_cat_when_the_screen_allows() {
+        // The headline case: 1440p at 100 % draws the room's pixels 5 screen pixels wide, as the
+        // desktop cat's (it was 8 before).
+        assert_eq!(room_for(2560, 1440, 1.0, 1.0).zoom, 5.0);
+        assert_eq!(windmill_cat::sprites::zoom_for(1.0, 1.0), 5);
+        // The host builds her monitor's scale as size * PX_PER_CM * dpi, the room uses the same.
+        for (tw, th) in SCREENS {
+            for display in DISPLAYS {
+                for size in SIZES {
+                    let s = room_for(tw, th, display, size);
+                    let cat = windmill_cat::sprites::sprite_zoom(size * windmill_cat::sprites::PX_PER_CM * display) as u32;
+                    let fits = (th / MIN_ROWS).min(tw / MIN_COLS).max(2);
+                    assert_eq!(s.zoom as u32, cat.min(fits), "{tw}x{th} dpi {display} size {size}");
+                    if cat <= fits {
+                        assert_eq!(s.zoom as u32, cat, "the room's cats differ from the desktop cat at {tw}x{th} dpi {display} size {size}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_size_reaches_the_room_and_a_resident_stays() {
+        let mut s = CatHouse::new(Area { w: 2560, h: 1440, scale: 1.0, hwnd: 0 }).unwrap();
+        assert!(!s.set_cat_size(1.0), "nothing to change");
+        let request = Request { ticket: 1, room: 1, intent: Intent::Enter, coat: 7, size: Request::size_words(1.8), ..Request::default() };
+        assert!(s.exchange_guest(Some(request), true));
+        assert!(s.set_cat_size(request.size_factor()));
+        assert_eq!(s.zoom, 10.0);
+        let resident = s.resident().expect("she is still in the room");
+        assert_eq!(resident.zoom, 10);
+        assert!(s.set_cat_size(0.75));
+        assert_eq!(s.zoom, 4.0);
+        assert_eq!(s.resident().unwrap().zoom, 4);
+        assert_eq!(s.canvas.w as u32, 2560u32.div_ceil(4));
+    }
+
+    #[test]
+    fn the_room_fits_every_screen_scaling_and_cat_size() {
+        let s0 = CatHouse::new(Area { w: 800, h: 300, scale: 1.0, hwnd: 0 }).unwrap();
+        let (mut max_up, mut max_cat_h) = (0, 0);
+        for sp in &s0.looks {
+            for clip in [Clip::Idle, Clip::Itch, Clip::Laying, Clip::Lick1, Clip::Lick2, Clip::Meow, Clip::Run, Clip::Sitting, Clip::Sleep1, Clip::Sleep2, Clip::Stretching, Clip::Walk] {
+                for f in 0..sp.len(clip) {
+                    let px = &sp.frame(clip, f).px;
+                    for y in 0..CELL as i32 {
+                        for x in 0..CELL as i32 {
+                            if px[((y * CELL as i32 + x) * 4 + 3) as usize] >= 128 {
+                                max_up = max_up.max(FOOT.1 - y);
+                                if matches!(clip, Clip::Walk | Clip::Run) {
+                                    max_cat_h = max_cat_h.max(FOOT.1 - y);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(max_up <= 20 && max_cat_h <= DOOR_H - DOOR_W / 2, "a walking cat must clear the round top of the door: {max_cat_h}");
+        for (tw, th) in SCREENS {
+            for display in DISPLAYS {
+                for size in SIZES {
+                    let what = format!("{tw}x{th} dpi {display} size {size}");
+                    let s = room_for(tw, th, display, size);
+                    let room = s.room.as_ref().unwrap();
+                    let z = s.zoom as u32;
+                    // Whole-pixel scaling that covers the screen with less than one picture pixel to spare.
+                    assert!(z >= 2 && s.zoom.fract() == 0.0, "{what}");
+                    let (cw, ch) = (room.w as u32, room.h as u32);
+                    assert!(cw * z >= tw && cw * z < tw + z && ch * z >= th && ch * z < th + z, "{what}: {cw}x{ch} at {z}");
+                    assert!(room.h as u32 >= MIN_ROWS || z == 2, "{what}");
+                    assert_eq!((s.canvas.w, s.canvas.h), (room.w as usize, room.h as usize), "{what}");
+                    // The tree and the lamp fit under the ceiling, the floor has room for the cats.
+                    assert!(room.floor - 78 >= 0, "{what}: lamp reaches over the top");
+                    assert!(room.floor - 74 >= 0 && room.floor - 74 - 12 >= -12);
+                    let (y0, y1) = room.floor_band();
+                    assert!(y1 - y0 >= 20.0, "{what}: floor band {y0}..{y1}");
+                    assert!(room.base() < room.h);
+                    // Houses: inside the room, apart from each other and from the tree and the lamp.
+                    let spans: Vec<(i32, i32)> = room.houses.iter().map(House::span).collect();
+                    for (i, a) in spans.iter().enumerate() {
+                        assert!(a.0 >= 0 && a.1 <= room.w, "{what}: house {i} {a:?} in {}", room.w);
+                        for b in &spans[i + 1..] {
+                            // Walls 6 pixels apart at least: the roofs, 3 pixels wider each side, stay apart.
+                            assert!(b.0 - a.1 >= 6 - 8, "{what}: houses {a:?} and {b:?} touch");
+                        }
+                        assert!(!overlap(*a, (room.tree_x - 32, room.tree_x + 34)), "{what}: house in the tree");
+                        assert!(!overlap(*a, (room.lamp_x - 10, room.lamp_x + 12)), "{what}: house in the lamp");
+                        assert!(room.houses[i].y - room.houses[i].h - ROOF_H >= 0);
+                    }
+                    assert!(room.tree_x + 34 <= room.lamp_x - 10 && room.lamp_x + 12 <= room.w, "{what}: tree {} lamp {} in {}", room.tree_x, room.lamp_x, room.w);
+                    // Doors: inside the front, cats pass the round top, no wall above or below that clips.
+                    for hs in &room.houses {
+                        let (dx, dy, dw, dh) = hs.door();
+                        assert!(dx > hs.x + 4 && dx + dw < hs.x + hs.w - 4 && dy > hs.y - hs.h + 10 && dy + dh == hs.y, "{what}: door in its house");
+                        assert!(hs.in_door(dx + dw / 2, dy + dh - 1) && !hs.in_door(dx, dy) && !hs.in_door(dx + dw - 1, dy));
+                        assert!(dh - dw / 2 >= max_cat_h, "{what}: a cat does not fit the door");
+                    }
+                    // The cat tree: the platforms cover the post, stay inside the room and clear of the cap.
+                    let post = (room.tree_x, room.tree_x + POST_W);
+                    for (i, lv) in room.levels.iter().enumerate() {
+                        assert!(lv.x0 <= post.0 && lv.x1 >= post.1, "{what}: level {i} misses the post");
+                        assert!(lv.x0 >= 0 && lv.x1 <= room.w, "{what}: level {i} leaves the room");
+                        assert!(lv.y - 3 - max_up >= 0, "{what}: a cat on level {i} is cut off at the top");
+                        assert!(lv.y + LEVEL_H < room.floor + 6);
+                        // A cat standing, sitting, lying or stretching on the middle of the level
+                        // stays on it, facing either way, and nothing of her is below it.
+                        let mid = (lv.x0 + lv.x1) / 2;
+                        for sp in &s.looks {
+                            for clip in [Clip::Idle, Clip::Itch, Clip::Laying, Clip::Lick1, Clip::Lick2, Clip::Meow, Clip::Sitting, Clip::Sleep1, Clip::Sleep2, Clip::Stretching] {
+                                for f in 0..sp.len(clip) {
+                                    for left in [false, true] {
+                                        let px = &sp.frame(clip, f).px;
+                                        let ox = mid - if left { CELL as i32 - 1 - FOOT.0 } else { FOOT.0 };
+                                        for y in 0..CELL as i32 {
+                                            for x in 0..CELL as i32 {
+                                                if px[((y * CELL as i32 + x) * 4 + 3) as usize] >= 128 {
+                                                    let tx = ox + if left { CELL as i32 - 1 - x } else { x };
+                                                    assert!(tx >= lv.x0 && tx < lv.x1, "{what}: {clip:?} {f} hangs off level {i} at {tx} ({}..{})", lv.x0, lv.x1);
+                                                    assert!(y < FOOT.1, "{clip:?} below her feet");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    assert!(room.levels[0].y != room.levels[1].y && (room.levels[0].y - room.levels[1].y).abs() >= 30);
+                    // Furniture: inside the room, apart from each other, the houses, the tree and the lamp.
+                    let mut spans: Vec<(i32, i32)> = Vec::new();
+                    for &(item, x) in &room.stood {
+                        let (iw, ih) = item.size();
+                        assert!(x >= 0 && x + iw <= room.w && room.base() - ih >= 0, "{what}: {item:?} leaves the room");
+                        spans.push((x, x + iw));
+                        for o in room.houses.iter().map(House::span).chain([(room.tree_x - 32, room.tree_x + 34), (room.lamp_x - 10, room.lamp_x + 12)]) {
+                            assert!(!overlap((x - 2, x + iw + 2), o) || item == Stood::Lamp && !overlap((x, x + iw), o), "{what}: {item:?} at {x} stands in {o:?}");
+                        }
+                    }
+                    for (i, a) in spans.iter().enumerate() {
+                        for b in &spans[i + 1..] {
+                            assert!(!overlap(*a, *b), "{what}: furniture overlaps {a:?} {b:?}");
+                        }
+                    }
+                    // Wall pieces: inside the wall, not over each other, not over what stands up into it.
+                    let solids = room.solids();
+                    for (i, &(item, x, y)) in room.hung.iter().enumerate() {
+                        let (iw, ih) = item.size();
+                        assert!(x >= 0 && x + iw <= room.w && y >= 0 && y + ih <= room.floor - 4, "{what}: {item:?} at {x},{y} leaves the wall");
+                        for &(a, b, top) in &solids {
+                            assert!(!(overlap((x, x + iw), (a, b)) && y + ih > top), "{what}: {item:?} at {x},{y} hangs in something standing at {a}..{b} up to {top}");
+                        }
+                        for &(item2, x2, y2) in &room.hung[i + 1..] {
+                            let (w2, h2) = item2.size();
+                            assert!(!(overlap((x, x + iw), (x2, x2 + w2)) && overlap((y, y + ih), (y2, y2 + h2))), "{what}: {item:?} and {item2:?} overlap");
+                        }
+                    }
+                    assert!(room.hung.iter().filter(|h| h.0 == Hung::Window).count() >= 1, "{what}: no window");
+                    // Rugs and toys on the floor, inside the rugs and the room.
+                    for r in &room.rugs {
+                        assert!(r[0] >= 0 && r[2] <= room.w && r[1] >= room.floor + 20 && r[3] <= room.h, "{what}: rug {r:?}");
+                    }
+                    for &(toy, x, y) in &room.toys {
+                        let (tw_, th_) = toy.size();
+                        assert!(room.rugs.iter().any(|r| x >= r[0] && x + tw_ <= r[2] && y >= r[1] && y + th_ <= r[3]), "{what}: {toy:?} is not on a rug");
+                    }
+                    // The lamps' light is inside the room.
+                    assert!(room.lamps.iter().all(|&l| l > 4 && l < room.w - 4));
+                    // The map the host gets: every box has an area and fits the protocol.
+                    let map = s.interaction_map(0, 0).unwrap();
+                    let report = crate::house_protocol::Report { tick: 1, rooms: vec![crate::house_protocol::Room { id: 1, left: 0, top: 0, right: tw as i32, bottom: th as i32, map: Some(map) }], resident: None };
+                    assert_eq!(crate::house_protocol::Report::decode(report.encode()), Some(report), "{what}: the map does not survive the packet");
+                    for (i, d) in map.doors.iter().enumerate() {
+                        assert!(d[0] >= 0 && d[2] <= (cw * z) as i32 && d[1] >= 0 && d[3] <= (ch * z) as i32, "{what}: door {i} {d:?}");
+                        assert_eq!((d[2] - d[0]) % z as i32, 0);
+                    }
+                    for (i, n) in map.naps.iter().enumerate() {
+                        let p = map.platforms[i];
+                        assert!(n[0] > p[0] && n[0] < p[2] && n[1] == p[1], "{what}: nap {i} is not on its platform");
+                    }
+                    assert!(map.post[0] > 0 && map.post[0] < (cw * z) as i32 && map.post[1] < (ch * z) as i32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cats_pass_through_the_doors_whole() {
+        let s = room_for(2560, 1440, 1.0, 1.0);
+        let room = s.room.as_ref().unwrap();
+        for hs in &room.houses {
+            let (dx, _, dw, _) = hs.door();
+            for sp in &s.looks {
+                for clip in [Clip::Walk, Clip::Run] {
+                    for f in 0..sp.len(clip) {
+                        for left in [false, true] {
+                            // The cat's pixels over the door's columns, at every step of her walk through.
+                            for step in -30..30 {
+                                let x = dx + dw / 2 + step;
+                                let px = &sp.frame(clip, f).px;
+                                let ox = x - if left { CELL as i32 - 1 - FOOT.0 } else { FOOT.0 };
+                                for sy in 0..CELL as i32 {
+                                    for sx in 0..CELL as i32 {
+                                        if px[((sy * CELL as i32 + sx) * 4 + 3) as usize] < 128 {
+                                            continue;
+                                        }
+                                        let (tx, ty) = (ox + if left { CELL as i32 - 1 - sx } else { sx }, hs.y - FOOT.1 + sy);
+                                        if tx >= dx && tx < dx + dw {
+                                            assert!(hs.in_door(tx, ty), "{clip:?} {f} is clipped by the door at {tx},{ty} (step {step})");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_size_draws_the_whole_room_without_gaps() {
+        // Draw the room for every size and look for pixels nobody painted: the wall, the floor
+        // and everything on them are drawn fully opaque over a magenta start.
+        for (tw, th) in [(1920, 1080), (2560, 1440), (3840, 2160), (1366, 768)] {
+            for (display, size) in [(1.0, 1.0), (1.5, 1.0), (2.0, 1.0), (1.0, 0.75), (1.0, 1.8)] {
+                for hour in [12.0, 23.0] {
+                    let mut s = room_for(tw, th, display, size);
+                    arrange(&mut s);
+                    s.draw(hour);
+                    let room = s.room.as_ref().unwrap();
+                    let mut bare = Canvas::new(room.w as usize, room.h as usize);
+                    bare.px.fill(0);
+                    room.draw(&mut bare, hour, 1);
+                    assert!(bare.px.chunks_exact(4).all(|p| p[3] == 255), "{tw}x{th} dpi {display} size {size}: unpainted pixels");
+                    assert_eq!(s.canvas.px.len(), room.w as usize * room.h as usize * 4);
+                    assert!(s.canvas.px.chunks_exact(4).all(|p| p[3] == 255));
+                }
+            }
+        }
+    }
+
+    /// Cats spread over the room in typical poses: two on the tree's levels, the rest on the floor.
+    fn arrange(s: &mut CatHouse) {
+        let room = s.room.as_ref().unwrap();
+        let w = room.w as f32;
+        let levels: Vec<(f32, f32)> = room.levels.iter().map(|l| (((l.x0 + l.x1) / 2) as f32, l.y as f32)).collect();
+        let (y0, y1) = room.floor_band();
+        let sts = [St::Lie(1000.0, true), St::Sit(1000.0), St::Walk { tx: 0.0, ty: 0.0, run: false, next: Next::None }, St::Groom(1000.0), St::Meow, St::Idle(1000.0)];
+        for (k, p) in s.pets.iter_mut().enumerate() {
+            p.behind = None;
+            p.level = None;
+            p.t = 0.3 + k as f32 * 0.17;
+            p.left = k % 2 == 1;
+            p.st = sts[k];
+            if k < 2 {
+                (p.x, p.y) = levels[k];
+                p.level = Some(k);
+            } else {
+                p.x = w * (0.1 + 0.19 * (k - 2) as f32) + 20.0;
+                p.y = y0 + (y1 - y0) * (0.25 + 0.4 * ((k * 5) % 3) as f32 / 2.0);
+                if let St::Walk { tx, ty, .. } = &mut p.st {
+                    (*tx, *ty) = (p.x + 100.0, p.y);
+                }
+            }
+        }
+    }
+
+    /// The room as the screen shows it: the picture enlarged by the zoom, cropped to the screen.
+    fn screen_png(s: &CatHouse, tw: usize, th: usize) -> Vec<u8> {
+        let z = s.zoom as usize;
+        let mut out = vec![255u8; tw * th * 4];
+        for y in 0..th {
+            for x in 0..tw {
+                let i = ((y / z) * s.canvas.w + x / z) * 4;
+                out[(y * tw + x) * 4..][..4].copy_from_slice(&s.canvas.px[i..i + 4]);
+            }
+        }
+        windmill_cat::png::encode_rgba(tw, th, &out)
+    }
+
+    /// With `WM_CATHOUSE_PNG=<folder>` set, writes pictures of the room for several screens, display
+    /// scalings and cat sizes. `WM_CATHOUSE_TAG` names the set (before / after).
+    #[test]
+    fn room_pictures() {
+        let Ok(dir) = std::env::var("WM_CATHOUSE_PNG") else { return };
+        let tag = std::env::var("WM_CATHOUSE_TAG").unwrap_or_else(|_| "after".into());
+        // (width, height, display scaling, cat size, hour)
+        let shots: [(u32, u32, f32, f32, f32); 14] = [
+            (2560, 1440, 1.0, 1.0, 12.0),
+            (2560, 1440, 1.0, 1.0, 23.0),
+            (1920, 1080, 1.0, 1.0, 12.0),
+            (1920, 1080, 1.0, 1.0, 23.0),
+            (3840, 2160, 1.0, 1.0, 12.0),
+            (3840, 2160, 2.0, 1.0, 12.0),
+            (1920, 1080, 1.5, 1.0, 12.0),
+            (2560, 1440, 1.5, 1.0, 12.0),
+            (2560, 1440, 1.0, 0.75, 12.0),
+            (2560, 1440, 1.0, 1.35, 12.0),
+            (2560, 1440, 1.0, 1.8, 12.0),
+            (1920, 1080, 1.0, 1.8, 12.0),
+            (1920, 1080, 2.0, 1.0, 12.0),
+            (1080, 1920, 1.0, 1.0, 12.0),
+        ];
+        for (tw, th, display, size, hour) in shots {
+            let mut s = CatHouse::new(Area { w: tw, h: th, scale: display, hwnd: 0 }).unwrap();
+            s.set_cat_size(size);
+            arrange(&mut s);
+            s.draw(hour);
+            let name = format!("{dir}/{tag}-{tw}x{th}-dpi{}-size{}-{}.png", (display * 100.0) as u32, (size * 100.0) as u32, if hour < 18.0 { "day" } else { "night" });
+            std::fs::write(name, screen_png(&s, tw as usize, th as usize)).unwrap();
+        }
     }
 }

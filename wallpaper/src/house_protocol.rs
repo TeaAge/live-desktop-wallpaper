@@ -12,7 +12,7 @@ pub const REQUEST_WORDS: usize = 8 + MEMORY_WORDS;
 pub const REPORT_WORDS: usize = 4 + MAX_ROOMS * ROOM_WORDS + RESIDENT_WORDS;
 pub const TIMEOUT_MS: u32 = 1800;
 
-const REQUEST_MAGIC: u32 = 0x4852_5102;
+const REQUEST_MAGIC: u32 = 0x4852_5103;
 const REPORT_MAGIC: u32 = 0x4852_5002;
 const COORDS: std::ops::RangeInclusive<i32> = -1_000_000..=1_000_000;
 
@@ -42,7 +42,26 @@ pub struct Request {
     pub intent: Intent,
     pub coat: usize,
     pub mood: Mood,
+    /// The cat's size setting (`groesse`) in hundredths, 100 = normal. 0 means "not said": the
+    /// room then draws at the size of a normal cat. The room takes its pixel size from it, so the
+    /// houses, doors and levels are always as big as the cat who lives there.
+    pub size: u32,
     pub memory: HouseMemory,
+}
+
+/// The size packets may carry, in hundredths (0 = not said).
+pub const SIZES: std::ops::RangeInclusive<u32> = 25..=400;
+
+impl Request {
+    /// The size setting as a factor; a normal cat if the request does not say.
+    pub fn size_factor(&self) -> f32 {
+        if self.size == 0 { 1.0 } else { self.size as f32 / 100.0 }
+    }
+
+    /// The packet value for a size factor.
+    pub fn size_words(size: f32) -> u32 {
+        ((size * 100.0).round() as u32).clamp(*SIZES.start(), *SIZES.end())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,14 +150,14 @@ pub struct Report {
 impl Request {
     pub fn encode(&self) -> [u32; REQUEST_WORDS] {
         let mut words = [0; REQUEST_WORDS];
-        words[..8].copy_from_slice(&[REQUEST_MAGIC, self.tick, self.ticket, self.room, self.intent as u32, self.coat as u32, self.mood as u32, 0]);
+        words[..8].copy_from_slice(&[REQUEST_MAGIC, self.tick, self.ticket, self.room, self.intent as u32, self.coat as u32, self.mood as u32, self.size]);
         words[8..].copy_from_slice(&self.memory.values().map(u32::from));
         words
     }
 
     pub fn decode(words: [u32; REQUEST_WORDS]) -> Option<Self> {
-        let [magic, tick, ticket, room, intent, coat, mood, reserved, rest @ ..] = words;
-        if magic != REQUEST_MAGIC || reserved != 0 || coat as usize >= COATS.len() {
+        let [magic, tick, ticket, room, intent, coat, mood, size, rest @ ..] = words;
+        if magic != REQUEST_MAGIC || (size != 0 && !SIZES.contains(&size)) || coat as usize >= COATS.len() {
             return None;
         }
         let intent = match (intent, ticket, room) {
@@ -153,7 +172,7 @@ impl Request {
             2 => Mood::Playful,
             _ => return None,
         };
-        Some(Self { tick, ticket, room, intent, coat: coat as usize, mood, memory: decode_memory(&rest)? })
+        Some(Self { tick, ticket, room, intent, coat: coat as usize, mood, size, memory: decode_memory(&rest)? })
     }
 
     pub fn fresh(&self, now: u32) -> bool {
@@ -248,6 +267,16 @@ mod tests {
             bad[index] = corrupt;
             assert_eq!(Request::decode(bad), None);
         }
+        for (size, factor) in [(0, 1.0), (75, 0.75), (180, 1.8)] {
+            let sized = Request { size, ..r };
+            assert_eq!(Request::decode(sized.encode()), Some(sized));
+            assert_eq!(sized.size_factor(), factor);
+        }
+        assert_eq!(Request::size_words(1.35), 135);
+        assert_eq!((Request::size_words(0.0), Request::size_words(99.0)), (25, 400));
+        let mut bad = r.encode();
+        bad[7] = 401;
+        assert_eq!(Request::decode(bad), None);
     }
 
     #[test]
