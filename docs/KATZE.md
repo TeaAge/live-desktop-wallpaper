@@ -111,7 +111,7 @@ The cat is on by default: she comes with the wallpaper and is part of the same p
 no icon of her own. Switching her off is remembered (`aktiv=nein` in `katze.ini`), also across
 updates.
 
-- **Windmühle settings window**, **System** tab: „Katze auf dem Desktop“ (Cat on the desktop).
+- **Windmühle settings window**, **Katze** (Cat) page: „Katze auf dem Desktop“ (Cat on the desktop), coat, size, sensitivity, personality and sounds.
 - **Windmühle tray menu**: „Katze auf dem Desktop“ (Cat on the desktop) switches her on and
   off, „Katzenmenü …“ (Cat menu …) opens her menu. Right-clicking the cat opens it too.
 - **Her menu**: „Katze ausschalten“ (Turn the cat off). When she goes, she saves what she has

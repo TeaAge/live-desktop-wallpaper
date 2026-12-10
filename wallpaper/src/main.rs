@@ -57,7 +57,7 @@ mod install;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
-mod launcher_colors;
+mod launcher_widgets;
 #[cfg(windows)]
 mod launcher_preview;
 #[cfg(windows)]
