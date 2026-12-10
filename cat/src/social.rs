@@ -685,7 +685,7 @@ impl Act for Hiss {
             if let Some(p) = &p {
                 face(c, p);
             }
-            c.say(Call::Hmpf, false);
+            c.say(Call::Hiss, false);
         }
         self.t += c.dt;
         let k = smooth01((self.t / 0.25).min(1.0));

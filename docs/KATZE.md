@@ -54,6 +54,8 @@ Guests are shy (clicks pass through them) and they never wake a cat that is slee
 do not appear while a fullscreen program or game is in front, the screen is locked, or the cat
 is in her basket or in the cat house; a guest that is there when a game starts goes home at once.
 
+You can also shoo them: a hedgehog rolls up when the pointer comes near it, a robin flies off.
+
 Tray menu, Settings: "Visits from other cats and animals" (on/off), "Visit frequency" (rare:
 about every 3 hours, normal: hourly, often: every half hour), and "Invite a guest now". In
 `katze.ini`: `besuch=aus` and `besuchshaeufigkeit=0..2`. Set the environment variable
@@ -333,7 +335,9 @@ expressed only through body language: no messages or reproaches, even with AI. T
 ## Sound
 
 Synthesized sounds, with no recordings: meows, chirps, purring, chattering at a target, and a
-short “Hmpf”. Sound is on during play; otherwise enable it under „Einstellungen“ → „Töne“ (Settings → Sounds). It comes
+short “Hmpf”, and since the gestures got their own voices a small sneeze (sniff, held breath,
+“tsch”), a hiss when she warns another cat off, and a squeaking yawn. These follow the "also at
+other times" switch, so they are silent by default. Sound is on during play; otherwise enable it under „Einstellungen“ → „Töne“ (Settings → Sounds). It comes
 from the side where she is and is muted while another program plays audio.
 
 ## Performance
