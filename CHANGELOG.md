@@ -64,6 +64,26 @@ code. Releases are listed newest first. Changes made after the last release are 
 - **This changelog** (branch `claude/funny-ramanujan-9jg2cf`). The whole history since
   2026-11-28 is written up from the commits, merges, tags and release notes. `CLAUDE.md` now
   requires an entry for every change.
+## 1.4.0 (released 2026-12-10)
+
+Tag `v1.4.0` points to `5097f87` (`Release 1.4.0` on top of `ad6e958`). It holds everything below
+and not the entries under Unreleased above (the shared cat host for Windows and Linux and this
+changelog), which were merged into `v1.2` minutes before the tag and are left for the next
+release until they have been tried on screen. User notes: `packaging/release-notes/v1.4.0.md`.
+
+### 2026-12-10
+
+- **Release 1.4.0** (`5097f87`). Version 1.4.0 in `wallpaper/Cargo.toml` and `Cargo.lock`, and
+  the release notes. Built and published by the release workflow from the tag.
+- **The cat house at the desktop cat's size** (#24, closed; `issue-24-house-size`, `43bbfab`,
+  merged in `ad6e958`). The room drew 8 screen pixels per sprite pixel at 1440p, the desktop cat
+  5. Both now use `zoom_for(size, display)` in `cat/src/sprites.rs`; the `groesse` setting
+  reaches the room through the house link (`wallpaper/src/house_protocol.rs`, magic bumped) and
+  rebuilds it. The room is composed from the screen size with more furniture, doors are 16x24 and
+  the tree levels hold every pose. A geometry test covers 8 screens, 5 scalings and 4 sizes.
+  Open: on small screens with a large size the room's zoom is capped below the cat's; the room
+  uses system scaling, the cat per-monitor DPI; not seen on a real screen.
+
 - **A ladybird visits by day** (#10, #18; `issue-10-ladybird`, `a9d0d41`, `c48b14c`).
   - It comes from 9 to 18 h, lands on the taskbar or a title bar, and crawls there for 20–45 s
     at 2.5 cm/s, turning before the end of what it sits on.
