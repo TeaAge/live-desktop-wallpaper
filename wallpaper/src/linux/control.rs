@@ -247,6 +247,11 @@ mod tests {
         assert!(matches!(got[..], [Command::Reload, Command::Next, Command::TogglePause, Command::ToggleSound, Command::Quit]));
         drop(first);
         assert!(!send(&dir, "quit"));
+        // A process another test starts at this moment holds the lock until it has run `exec`.
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(5) && claim(&dir).unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(claim(&dir).unwrap().is_some(), "free again");
         let _ = std::fs::remove_dir_all(&dir);
     }

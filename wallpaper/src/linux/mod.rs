@@ -3,7 +3,8 @@
 //! `windmill-wallpaper` runs the wallpaper ([`app`]); `--katze` starts the desktop cat: a
 //! transparent window for her sprite, a map of the desktop's windows to walk on, pointer and idle
 //! time. The wallpaper's parts: [`scene`] and [`scenes`] (what a monitor shows, drawn with
-//! [`gl`] or [`raster`]), [`rotation`] (which one), [`rest`] (when to pause), [`tray`] and
+//! [`gl`] or [`raster`]; [`shared`] holds the simulations written for Windows),
+//! [`rotation`] (which one), [`rest`] (when to pause), [`tray`] and
 //! [`hotkeys`], [`control`] (single instance, commands), [`settings_window`], [`thumbs`] and
 //! [`install`]. See the issue for what is still missing.
 
@@ -23,6 +24,7 @@ mod rotation;
 mod scene;
 mod scenes;
 mod settings_window;
+pub mod shared;
 mod thumbs;
 mod tray;
 mod wake;
@@ -187,6 +189,15 @@ fn local_date() -> [f32; 4] {
     unsafe { localtime_r(&t, &mut tm) };
     let seconds = (tm.hour * 3600 + tm.min * 60 + tm.sec) as f32 + since.subsec_millis() as f32 / 1000.0;
     [(tm.year + 1900) as f32, tm.mon as f32, tm.mday as f32, seconds]
+}
+
+/// How far local standard time (without daylight saving) is ahead of UTC, in hours.
+fn utc_offset_hours() -> f64 {
+    let t = unix_now() as i64;
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 1, mon: 0, year: 70, wday: 0, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    // SAFETY: as in `local_time`. On failure `tm` keeps the values above.
+    unsafe { localtime_r(&t, &mut tm) };
+    (tm.gmtoff - if tm.isdst > 0 { 3600 } else { 0 }) as f64 / 3600.0
 }
 
 pub(super) fn new_seed() -> u64 {

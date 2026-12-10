@@ -490,10 +490,11 @@ impl Scene for WindmillScene {
         Ok(true)
     }
 
-    fn render_software(&mut self, now: Instant) -> Option<(&Frame, &Frame)> {
+    fn render_software(&mut self, now: Instant) -> Option<(&Frame, Option<&Frame>)> {
         self.follow(now);
         self.frames += 1;
-        Some(self.rasterize())
+        let (frame, over) = self.rasterize();
+        Some((frame, Some(over)))
     }
 
     fn as_windmill(&mut self) -> Option<&mut WindmillScene> {

@@ -1,6 +1,6 @@
 //! The pictures behind "Live preview …" (the Windows `launcher_preview.rs`), and the drawing the
-//! small previews share: the windmill really runs, pictures are shown (GIFs move), and the rest
-//! cannot be drawn on Linux yet.
+//! small previews share: the windmill and the other simulations really run, pictures are shown
+//! (GIFs move), and the rest (shaders, videos) has no preview on Linux yet.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -10,6 +10,7 @@ use crate::i18n::tr;
 use crate::library::{self, Kind};
 use crate::linux::scene::Area;
 use crate::linux::scenes::picture::{self, Picture};
+use crate::linux::scenes::simulation;
 use crate::linux::scenes::windmill::WindmillScene;
 use crate::settings::Settings;
 
@@ -68,6 +69,8 @@ pub fn windmill_frame(scene: &mut WindmillScene, seconds: f64) -> Vec<u8> {
 
 enum Content {
     Windmill(Box<WindmillScene>, Instant),
+    /// Another simulation and the seconds since its last frame.
+    Simulation(Box<simulation::Preview>, f64),
     Picture(Picture, Fit, usize),
 }
 
@@ -86,6 +89,8 @@ impl Preview {
         let unavailable = || tr("Dafür gibt es unter Linux noch keine Vorschau.", "There is no preview for this on Linux yet.").to_string();
         let content = if value.eq_ignore_ascii_case(library::WINDMILL) {
             Content::Windmill(Box::new(windmill(w, h, settings)), Instant::now())
+        } else if let Some(p) = library::builtin(value).and_then(|name| simulation::Preview::new(name, w, h, settings)) {
+            Content::Simulation(Box::new(p), 0.0)
         } else {
             let path = match value.strip_prefix(library::FOLDER_PREFIX) {
                 Some(dir) => library::folder_items(Path::new(dir)).first().map(PathBuf::from).ok_or_else(unavailable)?,
@@ -104,7 +109,7 @@ impl Preview {
     fn frame_time(&self) -> Option<std::time::Duration> {
         let ms = |n: u64| Some(std::time::Duration::from_millis(n));
         match &self.content {
-            Content::Windmill(..) => ms(33),
+            Content::Windmill(..) | Content::Simulation(..) => ms(33),
             Content::Picture(p, _, at) if p.frames.len() > 1 => ms(u64::from(p.delays.get(*at).copied().unwrap_or(100)).max(20)),
             Content::Picture(..) => None,
         }
@@ -115,6 +120,7 @@ impl Preview {
         self.last = Instant::now();
         match &mut self.content {
             Content::Windmill(scene, _) => scene.advance(dt),
+            Content::Simulation(_, since) => *since += dt,
             Content::Picture(p, _, at) => *at = (*at + 1) % p.frames.len(),
         }
         self.interval = self.frame_time();
@@ -124,6 +130,7 @@ impl Preview {
         let (w, h) = (self.w as u32, self.h as u32);
         match &mut self.content {
             Content::Windmill(scene, start) => windmill_frame(scene, start.elapsed().as_secs_f64()),
+            Content::Simulation(p, since) => p.frame(std::mem::take(since)),
             Content::Picture(p, fit, at) => scaled(&p.frames[*at], p.width, p.height, w, h, *fit),
         }
     }
@@ -142,6 +149,18 @@ mod tests {
         let fit = scaled(&src, 400, 100, 160, 90, Fit::Fit);
         assert_eq!(&fit[..4], &[0, 0, 0, 255]);
         assert_eq!(&fit[45 * 160 * 4..45 * 160 * 4 + 4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn simulations_have_a_moving_preview_and_shaders_none() {
+        let mut p = Preview::open("parkour", &Settings::default()).unwrap();
+        assert!(p.interval.is_some());
+        let first = p.frame();
+        assert_eq!(first.len(), 640 * 360 * 4);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        p.advance();
+        assert!(p.frame() != first, "the preview stands still");
+        assert!(Preview::open("plasma", &Settings::default()).is_err());
     }
 
     #[test]

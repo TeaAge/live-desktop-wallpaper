@@ -1,6 +1,6 @@
 //! Preview pictures of the library, the counterpart of the Windows `thumbs.rs`: made on a
-//! helper thread and kept in `~/.config/windmill/vorschau`. The windmill is really rendered,
-//! pictures are scaled down, videos use their wallpaper's preview picture or GStreamer's
+//! helper thread and kept in `~/.config/windmill/vorschau`. The windmill and the other
+//! simulations are really rendered, pictures are scaled down, videos use their wallpaper's preview picture or GStreamer's
 //! thumbnailer; what cannot be drawn gets the placeholder of the Windows program.
 
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::scenes::picture;
+use super::scenes::{picture, simulation};
 use super::settings_window::preview;
 use super::wake::Waker;
 use crate::fit::Fit;
@@ -82,7 +82,8 @@ fn deliver(out: &Shared, waker: &Waker, i: usize, picture: Vec<u8>) {
 
 fn make(e: &Entry, settings: &Settings, dir: &Path) -> Option<Vec<u8>> {
     match e.kind {
-        Kind::Simulation => e.value.eq_ignore_ascii_case(library::WINDMILL).then(|| windmill(settings)),
+        Kind::Simulation if e.value.eq_ignore_ascii_case(library::WINDMILL) => Some(windmill(settings)),
+        Kind::Simulation => simulated(&e.value, settings),
         Kind::Shader => None,
         Kind::Image | Kind::Gif => picture_file(e.preview.as_deref().unwrap_or(Path::new(&e.value))),
         Kind::Video => e.preview.as_deref().and_then(picture_file).or_else(|| video(Path::new(&e.value), dir)),
@@ -103,6 +104,14 @@ fn windmill(settings: &Settings) -> Vec<u8> {
     let mut rgba = preview::windmill_frame(&mut scene, 600.0);
     rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
     preview::scaled(&rgba, W * 2, H * 2, W, H, Fit::Fill)
+}
+
+/// Another simulation after a few seconds, drawn at twice the size and scaled down.
+fn simulated(value: &str, settings: &Settings) -> Option<Vec<u8>> {
+    let mut running = simulation::Preview::new(library::builtin(value)?, W * 2, H * 2, settings)?;
+    let mut rgba = running.warm_up(150);
+    rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Some(preview::scaled(&rgba, W * 2, H * 2, W, H, Fit::Fill))
 }
 
 /// An image file, cropped to fill.
@@ -166,6 +175,13 @@ mod tests {
         let w = make(&e, &Settings::default(), &std::env::temp_dir()).unwrap();
         assert_eq!(w.len(), (W * H * 4) as usize);
         assert_ne!(w, placeholder(&e));
+        // The Game of Life is blue: red and blue are not exchanged on the way.
+        let life = library::find(&[], "leben").unwrap();
+        let l = make(&life, &Settings::default(), &std::env::temp_dir()).unwrap();
+        assert_eq!(l.len(), w.len());
+        let sum = |c: usize| l.chunks_exact(4).map(|p| u64::from(p[c])).sum::<u64>();
+        assert!(sum(0) > sum(2), "BGRA: blue {} red {}", sum(0), sum(2));
+        assert!(make(&library::find(&[], "plasma").unwrap(), &Settings::default(), &std::env::temp_dir()).is_none());
         assert!(picture_file(Path::new("/no/such.png")).is_none());
         assert_ne!(cache_name(&e), cache_name(&library::find(&[], "leben").unwrap()));
     }
