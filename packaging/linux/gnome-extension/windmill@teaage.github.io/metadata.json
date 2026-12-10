@@ -3,5 +3,5 @@
   "name": "Windmill wallpaper",
   "description": "Keeps the Windmill wallpaper behind the desktop icons and tells it when windows cover it.",
   "shell-version": ["46", "47", "48", "49", "50"],
-  "url": "https://github.com/TeaAge/windmill"
+  "url": "https://github.com/TeaAge/live-desktop-wallpaper"
 }
