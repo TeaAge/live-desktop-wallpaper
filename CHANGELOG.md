@@ -15,6 +15,19 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-10
 
+- **Gallery previews come at once, and a click leaves no half-drawn frame** (#12; branch
+  `issue-12-fast-thumbs`). The owner saw the previews of the settings window load very slowly
+  and a frame flash when picking another picture.
+  - **Previews** (`wallpaper/src/thumbs.rs`): each built-in scene was rendered for 1.5 seconds of
+    real time (with a 30 ms sleep per frame), one after the other, so the 15 built-ins took over
+    20 seconds on a fresh cache. The 45 frames now run on a made-up clock (`ctx.now` advances
+    33 ms per frame, no sleep); every scene takes its time from `ctx.now`, so the picture is the
+    same, only made as fast as the graphics card draws.
+  - **Selection** (`wallpaper/src/launcher.rs`): a card (frame and name line) is larger than the
+    rectangle the list control repaints for an item, so after a click the old frame stayed half
+    drawn for a moment. A change of selection, focus or tick now repaints the whole list, as hover
+    already did (the list is double-buffered).
+  - Tested: compiles; not yet seen on screen.
 - **The repository is now `TeaAge/live-desktop-wallpaper`** (#22; branch `issue-22-rename`).
   Renamed on GitHub after release 1.4.0, the first release that looks for updates under both
   names (`wallpaper/src/update.rs`, `REPOS`). GitHub forwards the old name, so 1.3.0 still finds

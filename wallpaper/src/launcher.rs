@@ -425,6 +425,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     _ => {}
                 }
             }
+            // A picture's card reaches past the rectangle the list repaints for it (frame, name
+            // line), so a changed selection, focus or tick would leave the old frame half drawn
+            // for a moment: repaint the whole list instead (double-buffered, no flicker).
+            if hdr.code == LVN_ITEMCHANGED && hdr.idFrom == ID_LIST as usize && (*(lp as *const NMLISTVIEW)).uChanged & 0x8 != 0 {
+                InvalidateRect(hdr.hwndFrom, std::ptr::null(), 0);
+            }
             // Changes made by code (FILLING) are not the user's: queued, they would only be seen
             // after the code is done, and select_current would answer them forever.
             if hdr.code == LVN_ITEMCHANGED && hdr.idFrom == ID_LIST as usize && !FILLING.get() {
