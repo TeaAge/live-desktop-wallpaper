@@ -1,6 +1,7 @@
 //! A visit, offline: a guest arrives next to the cat that lives here, they meet, the guest leaves.
 //! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly|snail|firefly|ladybird] [seed]
 //! Writes `out.png`, a contact sheet of twelve moments, and prints what both did when.
+//! LOOK=fell draws the cats in the drawn look.
 
 use windmill_cat::brain::Kind;
 use windmill_cat::guest::{Guest, Home, Schedule, Who};
@@ -68,7 +69,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, W as f32, H as f32), work: Rect::new(0.0, 0.0, W as f32, 1040.0), scale: 2.4 }],
         windows: vec![Window { id: 1, rect: Rect::new(300.0, 600.0, 900.0, 1040.0), foreground: false, caption: 31.0, still: 500.0 }],
     };
-    let settings = Settings { seed: if seed > 100 { seed } else { 3 }, coat: 2, ..Settings::default() };
+    // LOOK=fell: the drawn cat instead of the pixel one.
+    let pixel = std::env::var("LOOK").map(|v| v != "fell").unwrap_or(true);
+    let settings = Settings { seed: if seed > 100 { seed } else { 3 }, coat: 2, pixel, ..Settings::default() };
     let mut host = Cat::new(settings.clone(), &desk, None, NOW);
     host.id = 1;
     let mut schedule = Schedule::new(seed, 1);
