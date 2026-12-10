@@ -25,6 +25,7 @@ use crate::settings;
 use crate::win32::*;
 use windmill_cat::brain::Kind;
 use windmill_cat::coat::COATS;
+use windmill_cat::guest::{Guest, Home, Schedule, Welcome};
 use windmill_cat::math::v2;
 use windmill_cat::mood::{Character, Sensitivity, Stage, TREATS_PER_DAY};
 use windmill_cat::pointer::{Nudge, Paw};
@@ -89,6 +90,9 @@ const ID_SLIDE_FULLSCREEN: u32 = 189;
 const ID_DRAGON_FREQ: u32 = 190;
 const ID_SLIDE_FREQ: u32 = 200;
 const ID_DESIGN: u32 = 195;
+const ID_GUESTS: u32 = 205;
+const ID_GUEST_FREQ: u32 = 206;
+const ID_GUEST_NOW: u32 = 209;
 pub const ID_KI: u32 = 300;
 const ID_COMPANION_ADD: u32 = 490;
 const ID_COMPANION_FIRST: u32 = 500;
@@ -552,6 +556,8 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Nose => tr("begrüßt ein anderes Tier mit der Nase", "is greeting another animal nose to nose"),
         Kind::Ignore => tr("schaut absichtlich weg", "is looking the other way on purpose"),
         Kind::Hiss => tr("faucht", "is hissing"),
+        Kind::Hedgehog => tr("beschnuppert einen Igel", "is sniffing at a hedgehog"),
+        Kind::Birdwatch => tr("pirscht sich an einen Vogel heran", "is stalking a bird"),
         Kind::House => tr("ist beim Katzenhaus", "is at the cat house"),
         Kind::Scratch => tr("kratzt am Kratzbaum", "is scratching the post"),
         Kind::Perch => tr("sitzt hoch oben", "is sitting up high"),
@@ -588,11 +594,6 @@ fn character_label(c: Character) -> (&'static str, &'static str) {
         Character::Lively => ("Wild (viel unterwegs)", "Lively (on the move a lot)"),
         Character::Random => ("Zufällig (je Katze)", "Random (per cat)"),
     }
-}
-
-/// Seconds until the next visit: 25 to 70 minutes.
-fn visit_pause() -> u64 {
-    1500 + (unix_now() * 1000.0) as u64 % 2700
 }
 
 fn cat_settings(c: &Config) -> Settings {
@@ -669,12 +670,11 @@ struct Audio {
     checked: Instant,
 }
 
-/// Another cat that drops by for a while: her own simulation and window, a different pack cat.
-/// Shy: clicks go through her.
+/// Someone who drops by for a while (a neighbour cat, a stranger, a hedgehog, a robin): their
+/// own simulation and window. Shy: clicks go through them.
 struct Visitor {
-    cat: Cat,
+    guest: Guest,
     sprite: Sprite,
-    leave_at: Instant,
 }
 
 struct Companion {
@@ -813,7 +813,9 @@ struct App {
     social_path: PathBuf,
     dragon: Option<DragonHost>,
     slide: Option<SlideHost>,
-    next_visit: Instant,
+    schedule: Schedule,
+    /// The menu asked for a guest right now.
+    invite_now: bool,
     house_link: Option<HouseLink>,
     /// For the light only, also when she does not live there: the link, and the room's last sign.
     house_watch: Option<HouseLink>,
@@ -1001,6 +1003,14 @@ impl App {
         let house_link = if cfg.live_in_cat_house { HouseLink::open() } else { None };
         let social_path = dir.join("katze-beziehungen.txt");
         let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::encounter::SocialGroup::default, |s| windmill_cat::encounter::SocialGroup::load(&s));
+        let schedule = {
+            let mut s = Schedule::new(cfg.seed ^ (unix_now() * 1000.0) as u64, cfg.visit_frequency);
+            // WINDMILL_KATZE_BESUCH: the first guest right away, for tests.
+            if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() {
+                s.soon(5.0);
+            }
+            s
+        };
         let mut app = App {
             ctrl,
             icon: make_icon(unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16) * 2, cfg.coat, false),
@@ -1055,7 +1065,8 @@ impl App {
             dragon,
             slide,
             // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
-            next_visit: Instant::now() + if std::env::var_os("WINDMILL_KATZE_BESUCH").is_some() { Duration::from_secs(5) } else { Duration::from_secs(visit_pause()) },
+            schedule,
+            invite_now: false,
             house_link,
             house_watch: HouseLink::open(),
             house_seen: None,
@@ -1087,7 +1098,7 @@ impl App {
             let base_fps = if self.handoff.is_some() {
                 10.0
             } else {
-                self.cat.fps().max(self.visitor.as_ref().map_or(0.0, |v| v.cat.fps())).clamp(1.0, 60.0)
+                self.cat.fps().max(self.visitor.as_ref().map_or(0.0, |v| v.guest.fps())).clamp(1.0, 60.0)
             };
             let dragon_fps = self.dragon.as_ref()
                 .filter(|_| self.cfg.dragon && !self.input.fullscreen && !self.input.away && self.handoff.is_none())
@@ -1342,7 +1353,7 @@ impl App {
                     c.cat.set_desk(&Companion::scale_desk(&desk, self.cfg.size, c.cfg.size));
                 }
                 if let Some(v) = self.visitor.as_mut() {
-                    v.cat.set_desk(&desk);
+                    v.guest.set_desk(&desk);
                 }
             }
             self.last_sense = Instant::now();
@@ -1428,10 +1439,15 @@ impl App {
         for c in &mut self.companions {
             c.cat.id = u32::from(c.slot);
         }
-        let seen: Vec<_> = std::iter::once(&self.cat).chain(self.companions.iter().map(|c| &c.cat)).filter(|c| c.visible()).map(|c| c.peer()).collect();
+        let mut seen: Vec<_> = std::iter::once(&self.cat).chain(self.companions.iter().map(|c| &c.cat)).filter(|c| c.visible()).map(|c| c.peer()).collect();
+        // A visiting cat is seen by everyone who lives here (the group's own meetings are decided
+        // between the residents only).
+        seen.extend(self.visitor.as_ref().and_then(|v| v.guest.peer()));
+        let sighting = self.visitor.as_ref().and_then(|v| v.guest.sighting());
         for cat in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)) {
             let me = cat.id;
             cat.set_peers(seen.iter().filter(|p| p.id != me).cloned().collect());
+            cat.set_sighting(sighting);
         }
         if self.companions.is_empty() {
             self.cat.clear_social();
@@ -1484,8 +1500,9 @@ impl App {
             s.hide();
         }
         self.bubble.hide();
-        if let Some(v) = self.visitor.as_mut() {
-            v.sprite.hide();
+        // Nobody visits the cat house wallpaper: the guest has gone home.
+        if self.visitor.take().is_some() {
+            self.schedule.again();
         }
     }
 
@@ -1501,8 +1518,11 @@ impl App {
         }
         let now = house_link::tick();
         let on = self.house_seen.is_some_and(|tick| now.wrapping_sub(tick) < crate::house_protocol::TIMEOUT_MS);
-        for cat in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)).chain(self.visitor.as_mut().map(|v| &mut v.cat)) {
+        for cat in std::iter::once(&mut self.cat).chain(self.companions.iter_mut().map(|c| &mut c.cat)) {
             cat.room_light = on;
+        }
+        if let Some(v) = self.visitor.as_mut() {
+            v.guest.room_light = on;
         }
         if let Some(s) = self.slide.as_mut() {
             s.room_light = on;
@@ -1606,54 +1626,68 @@ impl App {
         }
     }
 
-    /// Now and then another cat comes by for a few minutes and then fades away again.
+    /// Now and then someone comes by for a few minutes, walks in from the edge of the screen and
+    /// leaves the same way (see `windmill_cat::guest`).
     fn visits(&mut self, dt: f32, visible: bool) {
-        let now = Instant::now();
+        let welcome = Welcome {
+            enabled: self.cfg.visitors,
+            fullscreen: self.input.fullscreen,
+            away: self.input.away,
+            hidden: self.cat.hidden || !visible || self.handoff.is_some(),
+            idle: self.input.idle,
+            hour: self.input.hour,
+        };
+        self.schedule.set_frequency(self.cfg.visit_frequency);
+        // A paw that reached the guest: a hedgehog rolls up, a robin flies off.
+        let poked = self.cat.take_poke() | self.companions.iter_mut().fold(false, |p, c| c.cat.take_poke() | p);
+        if poked {
+            if let Some(v) = self.visitor.as_mut() {
+                v.guest.poke();
+            }
+        }
         if self.visitor.is_none() {
-            if !self.cfg.visitors || !visible || self.cat.hidden || now < self.next_visit {
+            let invitation = if std::mem::take(&mut self.invite_now) && !welcome.fullscreen && !welcome.away && !welcome.hidden {
+                let who = self.schedule.some_friend();
+                Some(self.schedule.invite(who))
+            } else {
+                self.schedule.tick(dt, &welcome, false)
+            };
+            let Some(invitation) = invitation else { return };
+            let desk = self.watch.sense(self.input.now);
+            if desk.monitors.is_empty() {
                 return;
             }
-            let mut st = cat_settings(&self.cfg);
-            let seed = (unix_now() * 1000.0) as u64 ^ 0x5EED;
-            // Another of the pack's cats than hers.
-            let own = windmill_cat::sprites::tint_for(st.coat).cat;
-            let others: Vec<usize> = (0..9).filter(|&c| windmill_cat::sprites::tint_for(c).cat != own).collect();
-            st.coat = others[(seed % others.len() as u64) as usize];
-            st.seed = seed;
-            st.sounds = false;
-            let desk = self.watch.sense(self.input.now);
-            let coat = st.coat;
-            let cat = Cat::new(st, &desk, None, unix_now());
+            let st = cat_settings(&self.cfg);
+            let home = Home { settings: &st, desk: &desk, at: self.cat.pos(), now: unix_now() };
             match Sprite::new(&self.toy_class, -2) {
                 Ok(sprite) => {
                     sprite.exclude_from_capture(self.cfg.hide_from_capture);
-                    let stay = 360 + seed % 540;
-                    log(&format!("Besuch kommt (Fell {coat}, bleibt {} min)", stay / 60));
-                    self.visitor = Some(Visitor { cat, sprite, leave_at: now + Duration::from_secs(stay) });
+                    log(&format!("Besuch kommt: {:?}, bleibt {} min", invitation.who, (invitation.stay / 60.0) as u32));
+                    let mut guest = Guest::arrive(invitation, home, None);
+                    guest.room_light = self.house_seen.is_some();
+                    self.visitor = Some(Visitor { guest, sprite });
                 }
-                Err(e) => {
-                    log(&format!("Besuchsfenster: {e}"));
-                    self.next_visit = now + Duration::from_secs(visit_pause());
-                }
+                Err(e) => log(&format!("Besuchsfenster: {e}")),
             }
             return;
         }
         let input = self.input;
+        let others: Vec<_> = std::iter::once(&self.cat).chain(self.companions.iter().map(|c| &c.cat)).filter(|c| c.visible()).map(|c| c.peer()).collect();
         let Some(v) = self.visitor.as_mut() else { return };
-        if now >= v.leave_at && !v.cat.hidden {
-            v.cat.event(Event::Hide, &input);
+        // Switched off, or the cat went into her basket: time to go home.
+        if !self.cfg.visitors || self.cat.hidden {
+            v.guest.send_home();
         }
-        v.cat.update(dt, &input);
-        let op = v.cat.opacity();
-        match v.cat.render() {
+        v.guest.update(dt, &input, &others);
+        let op = v.guest.opacity();
+        match v.guest.render() {
             Some((img, at)) => v.sprite.show(img, at, op),
             None => v.sprite.hide(),
         }
         v.sprite.set_clickable(false);
-        if v.cat.hidden && op <= 0.0 {
+        if v.guest.gone() {
             log("Besuch ist gegangen");
             self.visitor = None;
-            self.next_visit = now + Duration::from_secs(visit_pause());
         }
     }
 
@@ -1880,9 +1914,6 @@ impl App {
             for c in &mut self.companions {
                 c.cfg.character = self.cfg.character.clone();
                 c.cat.settings.character = Character::parse(&self.cfg.character);
-            }
-            if let Some(v) = self.visitor.as_mut() {
-                v.cat.settings.character = Character::parse(&self.cfg.character);
             }
         }
         if self.cfg.size != old.size || self.cfg.primary_only != old.primary_only {
@@ -2177,6 +2208,13 @@ impl App {
         set.submenu(tr("Bildrate", "Frame rate"), q);
         set.separator();
         set.item(ID_CAT_HOUSE, tr("Im Katzenhaus wohnen", "Live in the cat house"), c.live_in_cat_house, false);
+        set.item(ID_GUESTS, tr("Besuch von anderen Katzen und Tieren", "Visits from other cats and animals"), c.visitors, false);
+        let guest_frequency = Menu::new();
+        for (i, (de, en)) in [("Selten (etwa alle 3 Stunden)", "Rare (about every 3 hours)"), ("Normal (etwa stündlich)", "Normal (about hourly)"), ("Öfter (etwa alle halbe Stunde)", "Often (about every half hour)")].iter().enumerate() {
+            guest_frequency.item(ID_GUEST_FREQ + i as u32, tr(de, en), c.visit_frequency as usize == i, true);
+        }
+        set.submenu(tr("Häufigkeit der Besuche", "Visit frequency"), guest_frequency);
+        set.item(ID_GUEST_NOW, tr("Jetzt Besuch einladen", "Invite a guest now"), false, false);
         set.item(ID_DRAGON, tr("Seltenen Drachenbesuch erlauben", "Allow rare dragon visits"), c.dragon, false);
         let dragon_frequency = Menu::new();
         for (i,(de,en)) in [("Selten", "Rare"), ("Gelegentlich", "Occasional"), ("Etwas öfter", "A little more often")].iter().enumerate() {
@@ -2349,6 +2387,17 @@ impl App {
             ID_CAT_HOUSE => {
                 c.live_in_cat_house = !c.live_in_cat_house;
                 self.apply(c, true);
+            }
+            ID_GUESTS => {
+                c.visitors = !c.visitors;
+                self.apply(c, true);
+            }
+            x if (ID_GUEST_FREQ..ID_GUEST_FREQ + 3).contains(&x) => {
+                c.visit_frequency = (x - ID_GUEST_FREQ) as u8;
+                self.apply(c, true);
+            }
+            ID_GUEST_NOW => {
+                self.invite_now = true;
             }
             ID_DRAGON => {
                 c.dragon = !c.dragon;

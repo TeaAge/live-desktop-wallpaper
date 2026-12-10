@@ -81,6 +81,8 @@ pub struct Senses {
     pub button: bool,
     /// How fast the window under her is being moved, cm/s (0: not at all).
     pub drag: f32,
+    /// A visiting hedgehog or bird, if one is about.
+    pub sighting: Option<crate::critter::Sighting>,
 }
 
 /// Things an activity sends out.
@@ -115,6 +117,12 @@ pub struct Out {
     pub perch: Option<u32>,
     /// Her paw met the pointer.
     pub nudge: Option<crate::pointer::Nudge>,
+    /// She is walking in or out through the edge of the screen (see `guest`).
+    pub staged: bool,
+    /// She has left through the edge.
+    pub gone: bool,
+    /// Her paw or a pounce reached the visiting animal.
+    pub poke: bool,
 }
 
 pub struct Ctx<'a> {
@@ -272,6 +280,10 @@ pub enum Kind {
     Happy,
     /// A long deep sleep.
     Sleep,
+    /// Looks at a visiting hedgehog, goes over, sniffs it and pats it.
+    Hedgehog,
+    /// Stalks a visiting bird.
+    Birdwatch,
     // With the things on the screen (see `interact`).
     /// Peeks down over a title bar.
     PeekOver,
@@ -311,7 +323,7 @@ pub enum Kind {
     Swat,
 }
 
-pub const KINDS: usize = 72;
+pub const KINDS: usize = 74;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -369,6 +381,8 @@ impl Kind {
         Kind::Perch,
         Kind::Happy,
         Kind::Sleep,
+        Kind::Hedgehog,
+        Kind::Birdwatch,
         Kind::PeekOver,
         Kind::HangEdge,
         Kind::SlideDown,
@@ -470,6 +484,8 @@ impl Kind {
             Kind::Perch => "perch",
             Kind::Happy => "happy",
             Kind::Sleep => "sleep",
+            Kind::Hedgehog => "hedgehog",
+            Kind::Birdwatch => "birdwatch",
             Kind::PeekOver => "peekover",
             Kind::HangEdge => "hangedge",
             Kind::SlideDown => "slidedown",
@@ -1833,7 +1849,7 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Hedgehog | Birdwatch | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
@@ -1988,6 +2004,7 @@ impl Brain {
             v.push((Kind::Greet, 2.0));
         }
         v.extend(crate::social::urges(c, now));
+        v.extend(crate::critter::urges(c, &|k| self.since(k, now)));
         v.extend(crate::scene::urges(c, &|k| self.since(k, now)));
         v.extend(crate::interact::urges(c, &|k| self.since(k, now)));
         if c.body.on_ground() && !c.body.busy_moving() {
@@ -2170,6 +2187,13 @@ impl Brain {
             Kind::House | Kind::Scratch | Kind::Perch | Kind::Happy => match crate::scene::make(c, k) {
                 Some(a) => a,
                 // Nothing like that in the scene (any more), or no way there.
+                None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
+            },
+            // A visitor is rare and short, so going over to look is allowed even in the middle
+            // of a staying-put spell (the trip itself starts a new one).
+            Kind::Hedgehog | Kind::Birdwatch => match crate::critter::make(c, k, true) {
+                Some(a) => a,
+                // It has gone.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
             },
             k if k as usize >= Kind::PeekOver as usize => match crate::interact::make(c, k) {

@@ -202,6 +202,13 @@ pub struct Cat {
     untouchable: bool,
     /// Her paw met the pointer this frame.
     nudge: Option<Nudge>,
+    // Visiting (see `guest`).
+    /// A visiting hedgehog or bird, as the host last told her.
+    sighting: Option<crate::critter::Sighting>,
+    /// Walking in or out through the edge of the screen.
+    staged: bool,
+    left: bool,
+    poked: bool,
     // The scene of a cat-themed wallpaper (see `scene`), if one is shown.
     scene: Option<SceneMap>,
     habits: Habits,
@@ -256,6 +263,10 @@ impl Cat {
             droop: 0.0,
             untouchable: false,
             nudge: None,
+            sighting: None,
+            staged: false,
+            left: false,
+            poked: false,
             purr: Purr::new(settings.seed as u32),
             settings,
             an,
@@ -373,9 +384,56 @@ impl Cat {
         self.shelter
     }
 
+    /// Make her walk in through the left (`side` −1) or right edge of the desktop, as a guest.
+    pub fn walk_in(&mut self, side: f32) {
+        let Some((edge, floor, scale)) = crate::critter::floor_edge(&self.world, side) else { return };
+        self.body.stop();
+        self.body.pos = v2(edge - side * crate::guest::JUST_IN * scale, floor);
+        self.body.surface = self.world.platform_at(self.body.pos).map(|i| self.world.platforms[i].surface);
+        self.body.motion = Motion::Ground;
+        self.body.turn(-side, false);
+        self.fade = 1.0;
+        self.paused = false;
+        self.staged = true;
+        self.shift = v2(side * crate::guest::FULLY_OUT * scale, 0.0);
+        self.pl = self.body.placement(&self.world);
+        self.brain.set(Box::new(crate::guest::Arrive::new(side)), self.time);
+    }
+
+    /// Make her walk to the nearer edge of the desktop and out of it.
+    pub fn walk_out(&mut self) {
+        self.staged = true;
+        self.brain.set(Box::new(crate::guest::Depart::new()), self.time);
+    }
+
+    /// She is walking in or out through the edge.
+    pub fn making_an_entrance(&self) -> bool {
+        self.staged
+    }
+
+    /// She has walked out of the screen.
+    pub fn has_left(&self) -> bool {
+        self.left
+    }
+
+    /// A visiting hedgehog or bird the host sees (or none).
+    pub fn set_sighting(&mut self, sighting: Option<crate::critter::Sighting>) {
+        self.sighting = sighting;
+    }
+
+    /// Her paw (or a pounce) just reached the visiting animal; it is up to the host to tell it.
+    pub fn take_poke(&mut self) -> bool {
+        std::mem::take(&mut self.poked)
+    }
+
     /// What she remembers about the other animals.
     pub fn bonds(&self) -> &Bonds {
         &self.bonds
+    }
+
+    /// Forget someone who will not be back.
+    pub fn forget(&mut self, id: AnimalId) {
+        self.bonds.forget(id);
     }
 
     /// What the others look like to her this frame (set before every `update`; leave empty
@@ -1026,6 +1084,9 @@ impl Cat {
         self.droop = out.droop;
         self.untouchable = out.untouchable;
         self.nudge = out.nudge;
+        self.staged = out.staged;
+        self.left |= out.gone;
+        self.poked |= out.poke;
         self.keep_perches(out.perch);
         if out.play_over {
             self.end_play();
@@ -1167,6 +1228,7 @@ impl Cat {
             news: self.news.map(|n| (n.0, n.1)),
             button: input.button,
             drag: self.drag.0,
+            sighting: self.sighting,
         }
     }
 
@@ -1317,7 +1379,7 @@ impl Cat {
         // needs more.
         if self.settings.pixel {
             // A paw swipe is quick, and the pointer moves with it.
-            let swiping = self.brain.act.kind() == Kind::Swat;
+            let swiping = self.brain.act.kind() == Kind::Swat || self.staged;
             return if self.fade < 1.0 || self.dragging || !self.body.on_ground() || self.body.busy_moving() || swiping {
                 30.0
             } else if self.dream.is_some() {

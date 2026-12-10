@@ -36,9 +36,31 @@ Windows display scaling and `groesse`.
 
 ## Visitors
 
-Every 25 to 70 minutes, another cat from the pack visits for a few minutes with its own
-personality, then leaves. Visitors are shy: clicks pass through them. Set `besuch=aus` in
-`katze.ini` to disable this.
+Now and then someone drops by for a few minutes, walks in from the edge of the screen, and leaves
+the same way. By default it is about once an hour of real use, never at night (22:30 to 07:00),
+never twice at once. Who comes:
+
+- **Three neighbour cats** (always the same three for your cat, each with its own coat). She gets
+  to know them over the weeks: the first meetings are careful, later ones friendlier. They are
+  the most common guests.
+- **A stranger**, a cat nobody has seen before, now and then.
+- **A hedgehog**, mostly in the evening. It snuffles along the taskbar and rolls up when someone
+  comes close. The cat looks, walks over, sniffs it, pats it, gets pricked and licks her paw.
+- **A robin**, mostly by day. It lands on the taskbar or a window's title bar, hops and pecks,
+  and flies off when a cat gets too close. The cat flattens herself and stalks it, always a
+  moment too late.
+
+Guests are shy (clicks pass through them) and they never wake a cat that is sleeping deeply. They
+do not appear while a fullscreen program or game is in front, the screen is locked, or the cat
+is in her basket or in the cat house; a guest that is there when a game starts goes home at once.
+
+Tray menu, Settings: "Visits from other cats and animals" (on/off), "Visit frequency" (rare:
+about every 3 hours, normal: hourly, often: every half hour), and "Invite a guest now". In
+`katze.ini`: `besuch=aus` and `besuchshaeufigkeit=0..2`. Set the environment variable
+`WINDMILL_KATZE_BESUCH` to get the first guest after five seconds (for testing).
+
+`cargo run --release -p windmill-cat --example visit -- out friend|stranger|hedgehog|robin [seed]`
+renders a whole visit as a contact sheet, `--example critters` the animals' pictures.
 
 ## Companion cats and dragon visits
 

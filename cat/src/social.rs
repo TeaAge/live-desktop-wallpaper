@@ -140,6 +140,11 @@ impl Bonds {
         b.familiarity = (b.familiarity + dt / FAMILIAR_AFTER * (0.5 + curious)).min(1.0);
     }
 
+    /// Forget one animal (a visitor who will not be back).
+    pub fn forget(&mut self, id: AnimalId) {
+        self.list.retain(|b| b.id != id);
+    }
+
     /// A meeting is over.
     pub fn meet(&mut self, id: AnimalId, outcome: Outcome, now: f64) {
         let b = self.entry(id);
