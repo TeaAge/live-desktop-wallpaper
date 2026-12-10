@@ -5,10 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::config;
-use super::desk::MONITOR_DEFAULTTONEAREST;
-use super::ffi::*;
-use super::sprite::Sprite;
-use crate::win32::{MonitorFromPoint, POINT, RECT};
+use super::host::{Role, ScreenRect};
+use super::sys::{self, Shell, Sprite};
 use windmill_cat::dragon::{window_disturbed, Dragon, DragonInput, DragonPhase, PerchKind, WINDOW_DISTURB_PX};
 use windmill_cat::raster::Image;
 use windmill_cat::sim::Input;
@@ -34,13 +32,13 @@ pub struct DragonHost {
 }
 
 impl DragonHost {
-    pub fn new(class: &[u16], dir: &std::path::Path, seed: u64, hide_from_capture: bool) -> Result<Self, String> {
+    pub fn new(shell: &Shell, dir: &std::path::Path, seed: u64, hide_from_capture: bool) -> Result<Self, String> {
         let mut dragon = Dragon::new(seed ^ 0xD12A_60);
         let trust_path = dir.join(TRUST_FILE);
         if let Ok(s) = std::fs::read_to_string(&trust_path) {
             if let Some(v) = parse_trust(&s) { dragon.state.trust = v; }
         }
-        let sprite = Sprite::new(class, -3)?;
+        let sprite = shell.sprite(Role::Other(-3))?;
         sprite.exclude_from_capture(hide_from_capture);
         Ok(Self { dragon, sprite, image: Image::default(), trust_path, last_save: Instant::now(), cursor: (0,0), perch_id: None, perch_kind: None, perch_point: (0,0), perch_rect: None, scale: 2, scale_monitor: None, last_perch_search: Instant::now()-Duration::from_secs(10) })
     }
@@ -75,7 +73,7 @@ impl DragonHost {
         let scale = if phase == DragonPhase::Away { self.scale } else { self.scale_for(self.perch_point, monitor.map(|m| m.rect)) };
         let size = (24 * scale) as i32;
         let at = position(self.dragon.state, phase, self.perch_point, monitor.map(|m| &m.rect), size);
-        let rect = RECT { left: at.0, top: at.1, right: at.0 + size, bottom: at.1 + size };
+        let rect = ScreenRect { left: at.0, top: at.1, right: at.0 + size, bottom: at.1 + size };
         let pointer = input.cursor;
         let over = pointer.x >= rect.left as f32 && pointer.x < rect.right as f32 && pointer.y >= rect.top as f32 && pointer.y < rect.bottom as f32;
         let now_cursor = (pointer.x as i32,pointer.y as i32);
@@ -110,8 +108,8 @@ impl DragonHost {
 
     fn scale_for(&mut self, at: (i32,i32), monitor: Option<Rect>) -> usize {
         if monitor.is_some() && monitor != self.scale_monitor {
-            let dpi = unsafe { monitor_dpi(MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST)) };
-            self.scale = if dpi >= 192 { 4 } else if dpi >= 144 { 3 } else { 2 };
+            let s = sys::scale_at(at);
+            self.scale = if s >= 2.0 { 4 } else if s >= 1.5 { 3 } else { 2 };
             self.scale_monitor = monitor;
         }
         self.scale

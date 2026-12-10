@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 
 use super::ffi::*;
+use crate::katze::host::ScreenRect;
 use crate::win32::*;
 use windmill_cat::raster::Image;
 
@@ -103,8 +104,8 @@ impl Sprite {
     }
 
     /// Screen rectangle of what is shown.
-    pub fn rect(&self) -> RECT {
-        RECT { left: self.at.0, top: self.at.1, right: self.at.0 + self.size.0, bottom: self.at.1 + self.size.1 }
+    pub fn rect(&self) -> ScreenRect {
+        ScreenRect { left: self.at.0, top: self.at.1, right: self.at.0 + self.size.0, bottom: self.at.1 + self.size.1 }
     }
 
     /// Let clicks land on the picture (or pass through everything).

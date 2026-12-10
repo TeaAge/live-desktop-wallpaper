@@ -179,6 +179,12 @@ pub fn run(instance: &Instance, options: Options) -> Result<(), String> {
     let (sender, inbox) = control::channel()?;
     wake::wake_on_signal(inbox.waker());
     instance.serve(sender.clone())?;
+    // As on Windows, the cat comes with the wallpaper unless she was switched off.
+    if crate::katze::wanted() && control::cat_pid(&control::runtime_dir()).is_none() {
+        if let Err(e) = super::tray::start_self(crate::katze::ARG) {
+            log(&format!("cat not started: {e}"));
+        }
+    }
     let mut app = App::new(options, sender, inbox)?;
     let result = app.run();
     app.collect_windmill_settings();

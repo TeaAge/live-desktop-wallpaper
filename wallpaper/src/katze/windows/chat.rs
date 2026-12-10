@@ -11,6 +11,9 @@ const ID_LOG: i32 = 10;
 const ID_INPUT: i32 = 11;
 const ID_SEND: i32 = IDOK as i32;
 
+/// Whether this system has the chat window.
+pub const AVAILABLE: bool = true;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// Asking for the API key.
@@ -61,7 +64,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     SetWindowTextW(input, wide("").as_ptr());
                     let n = NOTIFY.with(|n| n.get());
                     if n != 0 {
-                        PostMessageW(n, super::host::WM_KI, 0, 0);
+                        PostMessageW(n, super::WM_KI, 0, 0);
                     }
                 }
                 SetFocus(input);
@@ -114,8 +117,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     }
 }
 
-/// Open (or bring forward) the window. `notify` gets `WM_KI` when something was sent.
-pub fn open(notify: HWND, title: &str, intro: &str, mode: Mode, history: &[(bool, String)], name: &str) {
+/// Open (or bring forward) the window. `notify` is woken when something was sent.
+pub fn open(notify: &super::Notifier, title: &str, intro: &str, mode: Mode, history: &[(bool, String)], name: &str) {
     unsafe {
         let existing = window();
         if existing != 0 {
@@ -124,7 +127,7 @@ pub fn open(notify: HWND, title: &str, intro: &str, mode: Mode, history: &[(bool
             SetForegroundWindow(existing);
             return;
         }
-        NOTIFY.with(|n| n.set(notify));
+        NOTIFY.with(|n| n.set(notify.0));
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         let class = wide(CLASS);
         REGISTERED.call_once(|| {

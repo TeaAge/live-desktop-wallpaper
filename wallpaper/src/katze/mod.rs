@@ -1,38 +1,44 @@
 //! The desktop cat: her own process (`Windmuehle.exe --katze`), independent of the wallpaper.
 //!
 //! Everything about the cat herself (body, behaviour, mood, drawing) lives in the
-//! `windmill-cat` crate; this module only connects her to Windows: transparent topmost
-//! windows to show her and her toys, a map of the desktop's windows and taskbar to walk on,
-//! the mouse and keyboard idle time, a tray icon with her menu, sound, and the optional AI.
+//! `windmill-cat` crate. Her host, the part that connects her to the desktop (her windows,
+//! the map of windows and monitors she walks on, the pointer, the tray menu, sound, her
+//! memory and the optional AI), is [`host`] and the files next to it, the same on every
+//! system.
+//!
+//! The system itself is reached through `sys`: `katze/windows/` or `katze/linux/`. Both offer
+//! the same names with the same signatures, so the host is compiled against whichever one is
+//! there, without traits or dynamic dispatch. A new feature of the cat goes into the shared
+//! files; a platform module only grows when the feature needs a new kind of system call.
 
 pub mod config;
 pub mod json;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod bubble;
-#[cfg(windows)]
-mod chat;
-#[cfg(windows)]
-mod desk;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod dragon;
-#[cfg(windows)]
-mod ffi;
-#[cfg(windows)]
-mod hand;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod host;
-#[cfg(windows)]
-mod icons;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod ki;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod slide;
-#[cfg(windows)]
-mod sprite;
 
 #[cfg(windows)]
-pub use host::{call, character_label, dismiss, game_in_front, is_embedded_here, open_menu, run, run_embedded, running, set_wanted, start, stop, take_note, uninstall, wanted, ARG};
+#[path = "windows/mod.rs"]
+mod sys;
+#[cfg(target_os = "linux")]
+#[path = "linux/mod.rs"]
+mod sys;
+
+/// The command-line switch that starts her process.
+pub const ARG: &str = "--katze";
+
+#[cfg(any(windows, target_os = "linux"))]
+pub use host::{character_label, run, set_wanted, wanted};
+#[cfg(windows)]
+pub use sys::{call, dismiss, game_in_front, is_embedded_here, open_menu, run_embedded, running, start, stop, take_note, uninstall};
 
 /// The tray icon: a cat's head in her coat colour, with ears and two eyes.
 /// `size`×`size` pixels, BGRA with straight alpha (like the windmill icon).

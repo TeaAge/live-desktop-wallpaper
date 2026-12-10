@@ -10,99 +10,70 @@ use crate::library::{self, Kind};
 use crate::linux::control::Command;
 use crate::settings::{self, minutes, number, Settings, FPS_CHOICES, GLOW_CHOICES, POINT_CHOICES, RESEED_CHOICES, SPEED_CHOICES, STYLE_CYCLE_CHOICES, TRAIL_CHOICES};
 
-const ID_STYLE: i32 = 100;
-const ID_POINTS: i32 = 200;
-const ID_SPEED: i32 = 300;
-const ID_CLOCKWISE: i32 = 400;
-const ID_COUNTER: i32 = 401;
-const ID_START: i32 = 410;
-const ID_TRAIL: i32 = 420;
-const ID_GLOW: i32 = 440;
-const ID_FPS: i32 = 460;
-const ID_RESEED: i32 = 480;
-const ID_STYLE_CYCLE: i32 = 500;
-const ID_PROGRESS: i32 = 520;
-const ID_PROGRESS_RESET: i32 = 521;
-const ID_PROGRESS_FROM_START: i32 = 540;
-const ID_PROGRESS_FROM_BOOT: i32 = 541;
-const ID_NEW_POINTS: i32 = 600;
-const ID_PAUSE: i32 = 601;
-const ID_PAUSE_COVERED: i32 = 602;
-const ID_AUTOSTART: i32 = 603;
-const ID_SETTINGS: i32 = 604;
-const ID_SOUND: i32 = 605;
-const ID_NEXT: i32 = 606;
-const ID_CAT: i32 = 608;
-const ID_FIT: i32 = 610;
-const ID_MONITORS: i32 = 620;
-const ID_DESIGN: i32 = 630;
-const ID_CHARACTER: i32 = 640;
-const ID_QUIT: i32 = 699;
-const ID_SCENE: i32 = 1000;
+const ID_STYLE: u32 = 100;
+const ID_POINTS: u32 = 200;
+const ID_SPEED: u32 = 300;
+const ID_CLOCKWISE: u32 = 400;
+const ID_COUNTER: u32 = 401;
+const ID_START: u32 = 410;
+const ID_TRAIL: u32 = 420;
+const ID_GLOW: u32 = 440;
+const ID_FPS: u32 = 460;
+const ID_RESEED: u32 = 480;
+const ID_STYLE_CYCLE: u32 = 500;
+const ID_PROGRESS: u32 = 520;
+const ID_PROGRESS_RESET: u32 = 521;
+const ID_PROGRESS_FROM_START: u32 = 540;
+const ID_PROGRESS_FROM_BOOT: u32 = 541;
+const ID_NEW_POINTS: u32 = 600;
+const ID_PAUSE: u32 = 601;
+const ID_PAUSE_COVERED: u32 = 602;
+const ID_AUTOSTART: u32 = 603;
+const ID_SETTINGS: u32 = 604;
+const ID_SOUND: u32 = 605;
+const ID_NEXT: u32 = 606;
+const ID_CAT: u32 = 608;
+const ID_FIT: u32 = 610;
+const ID_MONITORS: u32 = 620;
+const ID_DESIGN: u32 = 630;
+const ID_CHARACTER: u32 = 640;
+const ID_QUIT: u32 = 699;
+const ID_SCENE: u32 = 1000;
 const MAX_SCENES: usize = 900;
 
 // Entries without a command. D-Bus menus need an id for each, and it must stay the same while the
 // entry stays, or an open menu rebuilds.
-const SUB_WALLPAPER: i32 = 2000;
-const SUB_FIT: i32 = 2001;
-const SUB_MONITORS: i32 = 2002;
-const SUB_WINDMILL: i32 = 2003;
-const SUB_PROGRESS: i32 = 2004;
-const SUB_STYLE: i32 = 2005;
-const SUB_POINTS: i32 = 2006;
-const SUB_SPEED: i32 = 2007;
-const SUB_DIRECTION: i32 = 2008;
-const SUB_START: i32 = 2009;
-const SUB_TRAIL: i32 = 2010;
-const SUB_GLOW: i32 = 2011;
-const SUB_FPS: i32 = 2012;
-const SUB_RESEED: i32 = 2013;
-const SUB_CYCLE: i32 = 2014;
-const SUB_DESIGN: i32 = 2015;
-const SUB_CHARACTER: i32 = 2016;
-const SUB_PER_MONITOR: i32 = 2100;
-const LABEL_STATUS: i32 = 3000;
-const LABEL_EXPERIMENTAL: i32 = 3100;
-const SEPARATORS: i32 = 10_000;
+const SUB_WALLPAPER: u32 = 2000;
+const SUB_FIT: u32 = 2001;
+const SUB_MONITORS: u32 = 2002;
+const SUB_WINDMILL: u32 = 2003;
+const SUB_PROGRESS: u32 = 2004;
+const SUB_STYLE: u32 = 2005;
+const SUB_POINTS: u32 = 2006;
+const SUB_SPEED: u32 = 2007;
+const SUB_DIRECTION: u32 = 2008;
+const SUB_START: u32 = 2009;
+const SUB_TRAIL: u32 = 2010;
+const SUB_GLOW: u32 = 2011;
+const SUB_FPS: u32 = 2012;
+const SUB_RESEED: u32 = 2013;
+const SUB_CYCLE: u32 = 2014;
+const SUB_DESIGN: u32 = 2015;
+const SUB_CHARACTER: u32 = 2016;
+const SUB_PER_MONITOR: u32 = 2100;
+const LABEL_STATUS: u32 = 3000;
+const LABEL_EXPERIMENTAL: u32 = 3100;
+const SEPARATORS: u32 = 10_000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Toggle {
-    None,
-    Check(bool),
-    Radio(bool),
-}
-
-/// One entry; with children it is a submenu.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Item {
-    pub id: i32,
-    pub label: String,
-    pub separator: bool,
-    pub enabled: bool,
-    pub toggle: Toggle,
-    pub children: Vec<Item>,
-}
-
-impl Item {
-    fn new(id: i32, label: &str) -> Item {
-        Item { id, label: label.to_string(), separator: false, enabled: true, toggle: Toggle::None, children: Vec::new() }
-    }
-
-    pub fn find(&self, id: i32) -> Option<&Item> {
-        if self.id == id {
-            return Some(self);
-        }
-        self.children.iter().find_map(|c| c.find(id))
-    }
-}
+pub use crate::menu::{Item, Toggle};
 
 struct Menu {
     item: Item,
-    separators: i32,
+    separators: u32,
 }
 
 impl Menu {
-    fn new(id: i32, title: &str) -> Menu {
+    fn new(id: u32, title: &str) -> Menu {
         Menu { item: Item::new(id, title), separators: 0 }
     }
 
@@ -110,19 +81,19 @@ impl Menu {
         self.item.children.push(item);
     }
 
-    fn item(&mut self, id: i32, text: &str) {
+    fn item(&mut self, id: u32, text: &str) {
         self.push(Item::new(id, text));
     }
 
-    fn check(&mut self, id: i32, text: &str, on: bool) {
+    fn check(&mut self, id: u32, text: &str, on: bool) {
         self.push(Item { toggle: Toggle::Check(on), ..Item::new(id, text) });
     }
 
-    fn radio(&mut self, id: i32, text: &str, on: bool) {
+    fn radio(&mut self, id: u32, text: &str, on: bool) {
         self.push(Item { toggle: Toggle::Radio(on), ..Item::new(id, text) });
     }
 
-    fn label(&mut self, id: i32, text: &str) {
+    fn label(&mut self, id: u32, text: &str) {
         self.push(Item { enabled: false, ..Item::new(id, text) });
     }
 
@@ -208,7 +179,7 @@ fn scene_menu(mut menu: Menu, entries: &[library::Entry], current: &str, screen:
             menu.separator();
         }
         last_kind = Some(e.kind);
-        let id = ID_SCENE + scenes.len() as i32;
+        let id = ID_SCENE + scenes.len() as u32;
         let text = match e.kind {
             Kind::Simulation => e.title.clone(),
             k => format!("{}  ({})", e.title, k.label()),
@@ -224,14 +195,14 @@ pub fn build(f: &Facts) -> (Item, Scenes) {
     let s = &state.settings;
     let mut root = Menu::new(0, "");
     for (k, line) in status_line(state).lines().take(8).enumerate() {
-        root.label(LABEL_STATUS + k as i32, line);
+        root.label(LABEL_STATUS + k as u32, line);
     }
     root.separator();
 
     let mut scenes = Scenes::new();
     if s.monitor_mode == 1 && state.screens.len() > 1 {
         for i in 0..state.screens.len() {
-            let sub = Menu::new(SUB_PER_MONITOR + i as i32, &format!("{} – Monitor {}", tr("Hintergrund", "Wallpaper"), i + 1));
+            let sub = Menu::new(SUB_PER_MONITOR + i as u32, &format!("{} – Monitor {}", tr("Hintergrund", "Wallpaper"), i + 1));
             root.submenu(scene_menu(sub, f.entries, s.wallpaper_for(i), Some(i), &mut scenes));
         }
     } else {
@@ -261,21 +232,14 @@ pub fn build(f: &Facts) -> (Item, Scenes) {
     root.check(ID_AUTOSTART, tr("Mit dem System starten", "Start with the system"), f.autostart);
     let mut design = Menu::new(SUB_DESIGN, tr("Design", "Appearance"));
     for (i, label) in [tr("Wie das System", "Like the system"), tr("Hell", "Light"), tr("Dunkel", "Dark")].iter().enumerate() {
-        design.radio(ID_DESIGN + i as i32, label, s.design == i as u32);
+        design.radio(ID_DESIGN + i as u32, label, s.design == i as u32);
     }
     root.submenu(design);
     root.check(ID_CAT, tr("Katze auf dem Desktop", "Cat on the desktop"), f.cat);
     let mut character = Menu::new(SUB_CHARACTER, tr("Charakter der Katze", "The cat's personality"));
     for (i, k) in Character::ALL.iter().enumerate() {
-        let name = match k {
-            Character::Lazy => tr("Faul (schläft viel)", "Lazy (sleeps a lot)"),
-            Character::Calm => tr("Ruhig", "Calm"),
-            Character::Curious => tr("Neugierig", "Curious"),
-            Character::Playful => tr("Verspielt", "Playful"),
-            Character::Lively => tr("Wild (viel unterwegs)", "Lively (on the move a lot)"),
-            Character::Random => tr("Zufällig (je Katze)", "Random (per cat)"),
-        };
-        character.radio(ID_CHARACTER + i as i32, name, f.character == *k);
+        let (de, en) = crate::katze::character_label(*k);
+        character.radio(ID_CHARACTER + i as u32, tr(de, en), f.character == *k);
     }
     root.submenu(character);
     root.separator();
@@ -302,17 +266,17 @@ fn windmill_menu(s: &Settings, refresh: u32) -> Menu {
             styles.label(LABEL_EXPERIMENTAL, tr("Experimentell", "Experimental"));
             experimental = true;
         }
-        styles.radio(ID_STYLE + i as i32, &format!("{}  {}", i + 1, st.name), i == s.style);
+        styles.radio(ID_STYLE + i as u32, &format!("{}  {}", i + 1, st.name), i == s.style);
     }
     wm.submenu(styles);
     let mut points = Menu::new(SUB_POINTS, tr("Punkte", "Points"));
     for (k, &n) in POINT_CHOICES.iter().enumerate() {
-        points.radio(ID_POINTS + k as i32, &format!("{n} {}", tr("Punkte", "points")), n == s.points);
+        points.radio(ID_POINTS + k as u32, &format!("{n} {}", tr("Punkte", "points")), n == s.points);
     }
     wm.submenu(points);
     let mut speed = Menu::new(SUB_SPEED, tr("Tempo", "Speed"));
     for (k, &v) in SPEED_CHOICES.iter().enumerate() {
-        speed.radio(ID_SPEED + k as i32, &format!("{} °/s", number(v)), (v - s.speed).abs() < 1e-9);
+        speed.radio(ID_SPEED + k as u32, &format!("{} °/s", number(v)), (v - s.speed).abs() < 1e-9);
     }
     wm.submenu(speed);
     let mut dir = Menu::new(SUB_DIRECTION, tr("Richtung", "Direction"));
@@ -321,34 +285,34 @@ fn windmill_menu(s: &Settings, refresh: u32) -> Menu {
     wm.submenu(dir);
     let mut start = Menu::new(SUB_START, tr("Startlinie", "Start line"));
     for (k, name) in [tr("Ausgewogen (Beweis)", "Balanced (proof)"), tr("Zufällig", "Random"), tr("Hüllenkante", "Hull edge")].iter().enumerate() {
-        start.radio(ID_START + k as i32, name, s.start == k as u32);
+        start.radio(ID_START + k as u32, name, s.start == k as u32);
     }
     wm.submenu(start);
     let mut trail = Menu::new(SUB_TRAIL, tr("Spur", "Trail"));
     for (k, &v) in TRAIL_CHOICES.iter().enumerate() {
         let text = if v == 0.0 { tr("Aus", "Off").into() } else { format!("{} s", number(v)) };
-        trail.radio(ID_TRAIL + k as i32, &text, (v - s.trail).abs() < 1e-9);
+        trail.radio(ID_TRAIL + k as u32, &text, (v - s.trail).abs() < 1e-9);
     }
     wm.submenu(trail);
     let mut glow = Menu::new(SUB_GLOW, tr("Leuchtkraft", "Glow"));
     for (k, &v) in GLOW_CHOICES.iter().enumerate() {
-        glow.radio(ID_GLOW + k as i32, &format!("{:.0} %", v * 100.0), (v - s.glow).abs() < 1e-4);
+        glow.radio(ID_GLOW + k as u32, &format!("{:.0} %", v * 100.0), (v - s.glow).abs() < 1e-4);
     }
     wm.submenu(glow);
     let mut fps = Menu::new(SUB_FPS, tr("Bildrate", "Frame rate"));
     for (k, &v) in FPS_CHOICES.iter().enumerate() {
         let text = if v == 0 { format!("Monitor ({refresh} Hz)") } else { format!("{v} {}", tr("Bilder/s", "fps")) };
-        fps.radio(ID_FPS + k as i32, &text, v == s.fps);
+        fps.radio(ID_FPS + k as u32, &text, v == s.fps);
     }
     wm.submenu(fps);
     let mut reseed = Menu::new(SUB_RESEED, tr("Neue Punkte automatisch", "New points automatically"));
     for (k, &m) in RESEED_CHOICES.iter().enumerate() {
-        reseed.radio(ID_RESEED + k as i32, &minutes(m), m == s.reseed_minutes);
+        reseed.radio(ID_RESEED + k as u32, &minutes(m), m == s.reseed_minutes);
     }
     wm.submenu(reseed);
     let mut cycle = Menu::new(SUB_CYCLE, tr("Stil automatisch wechseln", "Change style automatically"));
     for (k, &m) in STYLE_CYCLE_CHOICES.iter().enumerate() {
-        cycle.radio(ID_STYLE_CYCLE + k as i32, &minutes(m), m == s.style_minutes);
+        cycle.radio(ID_STYLE_CYCLE + k as u32, &minutes(m), m == s.style_minutes);
     }
     wm.submenu(cycle);
     wm.separator();
@@ -369,8 +333,8 @@ fn edit(change: impl FnOnce(&mut Settings) + Send + 'static) -> Option<Effect> {
     Some(Effect::Send(Command::Edit(Box::new(change))))
 }
 
-pub fn command(id: i32, state: &State, scenes: &Scenes) -> Option<Effect> {
-    let index = |base: i32, len: usize| (id >= base && id < base + len as i32).then(|| (id - base) as usize);
+pub fn command(id: u32, state: &State, scenes: &Scenes) -> Option<Effect> {
+    let index = |base: u32, len: usize| (id >= base && id < base + len as u32).then(|| (id - base) as usize);
     if let Some(i) = index(ID_SCENE, scenes.len()) {
         let (screen, value) = scenes[i].clone();
         Some(Effect::Send(Command::SetWallpaper { screen, value }))
@@ -449,7 +413,7 @@ mod tests {
         item.children.iter().map(|c| if c.separator { "-" } else { &c.label }).collect()
     }
 
-    fn ids(item: &Item, out: &mut Vec<i32>) {
+    fn ids(item: &Item, out: &mut Vec<u32>) {
         out.push(item.id);
         item.children.iter().for_each(|c| ids(c, out));
     }
@@ -514,7 +478,7 @@ mod tests {
         assert!(status_line(&s).starts_with("Windmühle · Fehler: kaputt\n"));
     }
 
-    fn applied(id: i32, state: &State) -> Settings {
+    fn applied(id: u32, state: &State) -> Settings {
         let (_, scenes) = built(state);
         let Some(Effect::Send(Command::Edit(change))) = command(id, state, &scenes) else { panic!("{id} does not edit") };
         let mut s = state.settings.clone();

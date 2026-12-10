@@ -81,10 +81,21 @@ pub fn wait(fds: &[RawFd], timeout: Option<Duration>) {
 
 /// Set by Ctrl+C and `kill`.
 pub static STOP: AtomicBool = AtomicBool::new(false);
+/// Set by SIGUSR1: a second start of the cat calls her over.
+pub static CALLED: AtomicBool = AtomicBool::new(false);
+/// Set by SIGUSR2: her hotkey, pressed where only the desktop sees keys (GNOME on Wayland).
+pub static TOGGLED: AtomicBool = AtomicBool::new(false);
 static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
 
-extern "C" fn on_signal(_: c_int) {
-    STOP.store(true, Ordering::Relaxed);
+pub const SIGUSR1: c_int = 10;
+pub const SIGUSR2: c_int = 12;
+
+extern "C" fn on_signal(signal: c_int) {
+    match signal {
+        SIGUSR1 => CALLED.store(true, Ordering::Relaxed),
+        SIGUSR2 => TOGGLED.store(true, Ordering::Relaxed),
+        _ => STOP.store(true, Ordering::Relaxed),
+    }
     let fd = SIGNAL_FD.load(Ordering::Relaxed);
     if fd >= 0 {
         write_one(fd);
@@ -97,6 +108,15 @@ pub fn catch_signals() {
     unsafe {
         signal(2, on_signal as *const () as usize);
         signal(15, on_signal as *const () as usize);
+    }
+}
+
+/// Also take SIGUSR1 and SIGUSR2 (see [`CALLED`] and [`TOGGLED`]), which would end the process.
+pub fn catch_user_signals() {
+    // SAFETY: as in `catch_signals`.
+    unsafe {
+        signal(SIGUSR1, on_signal as *const () as usize);
+        signal(SIGUSR2, on_signal as *const () as usize);
     }
 }
 
