@@ -40,9 +40,52 @@ pub fn is_installed() -> bool {
     installed_exe().exists()
 }
 
-fn shortcut_path() -> Option<PathBuf> {
+/// The Start menu entry. Its name carries "Live Wallpaper" too, so the Windows search finds it
+/// by any of the words (and without typing the umlaut).
+const START_NAME: &str = "Windmühle – Live Wallpaper";
+
+fn start_menu_dir() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA").map(PathBuf::from)?;
-    Some(base.join("Microsoft\\Windows\\Start Menu\\Programs").join(format!("{APP_NAME}.lnk")))
+    Some(base.join("Microsoft\\Windows\\Start Menu\\Programs"))
+}
+
+fn shortcut_path() -> Option<PathBuf> {
+    Some(start_menu_dir()?.join(format!("{START_NAME}.lnk")))
+}
+
+/// The Start menu entry of versions up to 1.4.0, named only "Windmühle".
+fn old_shortcut_path() -> Option<PathBuf> {
+    Some(start_menu_dir()?.join(format!("{APP_NAME}.lnk")))
+}
+
+/// The shortcut on the desktop (the user's real desktop folder, also when OneDrive moved it).
+fn desktop_shortcut_path() -> Option<PathBuf> {
+    const FOLDERID_DESKTOP: GUID = GUID { data1: 0xB4BF_CC3A, data2: 0xDB2C, data3: 0x424C, data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41] };
+    let dir = unsafe {
+        let mut p: *mut u16 = std::ptr::null_mut();
+        let dir = if SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, 0, &mut p) >= 0 && !p.is_null() {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            Some(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, len))))
+        } else {
+            None
+        };
+        if !p.is_null() {
+            CoTaskMemFree(p as *mut c_void);
+        }
+        dir
+    };
+    let dir = dir.or_else(|| std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop")))?;
+    Some(dir.join(format!("{APP_NAME}.lnk")))
+}
+
+/// Write the Start menu entry (and drop the one under the old name).
+fn write_start_entry(target: &Path, description: &str) {
+    if let Some(old) = old_shortcut_path() {
+        let _ = std::fs::remove_file(old);
+    }
+    if let Some(lnk) = shortcut_path() {
+        create_shortcut(&lnk, target, description);
+    }
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -142,6 +185,9 @@ pub fn cat_to_wallpaper() -> bool {
 pub fn install() -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = installed_exe();
+    // Only a first installation puts a shortcut on the desktop: a user who deleted it does not
+    // get it back with every update.
+    let first = !is_installed();
     if !same_path(&me, &target) {
         let mine = std::fs::read(&me).map_err(|e| format!("{}: {e}", me.display()))?;
         let up_to_date = std::fs::read(&target).is_ok_and(|t| t == mine);
@@ -163,10 +209,16 @@ pub fn install() -> Result<PathBuf, String> {
             swapped?;
         }
     }
-    if let Some(lnk) = shortcut_path() {
-        create_shortcut(&lnk, &target, entry_text(crate::i18n::english()).shortcut_description);
+    let text = entry_text(crate::i18n::english());
+    // An update from 1.4.0 or older (Start menu entry under the old name) gets it once as well.
+    let from_old = old_shortcut_path().is_some_and(|p| p.exists());
+    write_start_entry(&target, text.shortcut_description);
+    if first || from_old {
+        if let Some(lnk) = desktop_shortcut_path() {
+            create_shortcut(&lnk, &target, text.shortcut_description);
+        }
     }
-    register_uninstall(&target, &entry_text(crate::i18n::english()));
+    register_uninstall(&target, &text);
     Ok(target)
 }
 
@@ -205,7 +257,9 @@ pub fn refresh_entries(language: u32) {
     }
     let target = installed_exe();
     let text = entry_text(crate::i18n::is_english(language));
-    if let Some(lnk) = shortcut_path() {
+    write_start_entry(&target, text.shortcut_description);
+    // The desktop shortcut only when the user kept it.
+    if let Some(lnk) = desktop_shortcut_path().filter(|l| l.exists()) {
         create_shortcut(&lnk, &target, text.shortcut_description);
     }
     register_uninstall(&target, &text);
@@ -273,7 +327,7 @@ pub fn uninstall() {
     stop_wallpaper();
     crate::katze::uninstall();
     set_autostart(None);
-    if let Some(lnk) = shortcut_path() {
+    for lnk in [shortcut_path(), old_shortcut_path(), desktop_shortcut_path()].into_iter().flatten() {
         let _ = std::fs::remove_file(lnk);
     }
     unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr()) };

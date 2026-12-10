@@ -15,6 +15,17 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-10
 
+- **A desktop shortcut, and a Start menu entry the search finds by any word** (branch
+  `issue-22-shortcuts`). The owner found that the Windows search only showed the program when
+  the full name was typed, and asked for a desktop shortcut.
+  - The Start menu entry is now named „Windmühle – Live Wallpaper“, so „live“ or „wallpaper“
+    finds it too, without the umlaut. The old entry „Windmühle“ is removed when the new one is
+    written (`wallpaper/src/install.rs`, `write_start_entry`).
+  - A first installation puts „Windmühle“ on the desktop (the real desktop folder through
+    `SHGetKnownFolderPath`, also when OneDrive moved it). An update from 1.4.0 or older adds it
+    once; later updates never bring back a shortcut the user deleted. A change of language
+    rewrites it only if it is still there. Uninstalling removes all three shortcuts.
+  - Tested: compiles; not run, so not seen on a real desktop.
 - **The cat's page has every setting of her menu; the monitor is chosen after the picture**
   (#12; branch `issue-12-cat-and-monitors`, cut from `v1.2`). The owner asked that everything
   about the cat can be set on the Cat page, and that the wallpaper page asks for the monitor
