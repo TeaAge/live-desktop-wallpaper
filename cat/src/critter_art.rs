@@ -36,6 +36,12 @@ fn colour(c: u8) -> Option<[u8; 3]> {
         b'C' => [240, 222, 164],
         b'L' => [86, 122, 192],
         b'G' => [78, 62, 54],
+        // The snail: the shell from its dark spiral to its light rim, the body and its shadow.
+        b'h' => [96, 60, 40],
+        b'j' => [156, 101, 60],
+        b'q' => [208, 156, 98],
+        b's' => [186, 170, 146],
+        b'v' => [138, 124, 108],
         _ => return None,
     })
 }
@@ -237,8 +243,74 @@ pub const BUTTERFLY_OPEN: Art = &[
     "...N.N.N...",
 ];
 
+// ---- the snail --------------------------------------------------------------------------------
+
+/// Gliding along, the feelers out.
+pub const SNAIL_CRAWL_A: Art = &[
+    "...........K..K...",
+    "....hhhh...s..s...",
+    "..hhjjjjh..s..s...",
+    ".hjjqqqjjh.s.s....",
+    ".hjqhhhqjh..ss....",
+    "hjqhjqhqjh.sss....",
+    "hjqqhhqjjhsssss...",
+    ".hjjjjjjh.ssss....",
+    "vssssssssssssssv..",
+];
+
+/// Stretched a little further, the next moment of the glide.
+pub const SNAIL_CRAWL_B: Art = &[
+    "............K..K..",
+    "....hhhh....s..s..",
+    "..hhjjjjh...s..s..",
+    ".hjjqqqjjh..s.s...",
+    ".hjqhhhqjh...ss...",
+    "hjqhjqhqjh..sss...",
+    "hjqqhhqjjhssssss..",
+    ".hjjjjjjh.sssss...",
+    "vvssssssssssssssv.",
+];
+
+/// Stopped, the feelers stretched up high.
+pub const SNAIL_FEEL: Art = &[
+    "............K..K..",
+    "............s..s..",
+    "....hhhh....s..s..",
+    "..hhjjjjh...s.s...",
+    ".hjjqqqjjh...ss...",
+    ".hjqhhhqjh...ss...",
+    "hjqhjqhqjh..sss...",
+    "hjqqhhqjjhssssss..",
+    ".hjjjjjjh.sssss...",
+    "vssssssssssssssv..",
+];
+
+/// Pulled into its shell.
+pub const SNAIL_SHELL: Art = &[
+    "....hhhh..",
+    "..hhjjjjh.",
+    ".hjjqqqjjh",
+    ".hjqhhhqjh",
+    "hjqhjqhqjh",
+    "hjqqhhqjjh",
+    ".hjjjjjjh.",
+    "..vvvvvv..",
+];
+
+/// Coming out again, the head first.
+pub const SNAIL_PEEK: Art = &[
+    "....hhhh.....",
+    "..hhjjjjh....",
+    ".hjjqqqjjh...",
+    ".hjqhhhqjh...",
+    "hjqhjqhqjh.K.",
+    "hjqqhhqjjhss.",
+    ".hjjjjjjh.sss",
+    "..vvvvvvvsss.",
+];
+
 /// Every picture, with a name, for tests and previews.
-pub const ALL: [(&str, Art); 15] = [
+pub const ALL: [(&str, Art); 20] = [
     ("hedgehog walk", HEDGEHOG_WALK_A),
     ("hedgehog step", HEDGEHOG_WALK_B),
     ("hedgehog sniff", HEDGEHOG_SNIFF),
@@ -254,6 +326,11 @@ pub const ALL: [(&str, Art); 15] = [
     ("butterfly wings down", BUTTERFLY_DOWN),
     ("butterfly shut", BUTTERFLY_SHUT),
     ("butterfly open", BUTTERFLY_OPEN),
+    ("snail", SNAIL_CRAWL_A),
+    ("snail glide", SNAIL_CRAWL_B),
+    ("snail feelers", SNAIL_FEEL),
+    ("snail shell", SNAIL_SHELL),
+    ("snail peek", SNAIL_PEEK),
 ];
 
 /// The picture as a frame of the cats' size, standing on their foot point, so that it is

@@ -338,9 +338,11 @@ pub enum Kind {
     TailWrap,
     /// Watches a butterfly and bats at it.
     Butterfly,
+    /// Sniffs a snail, pats it and shakes the wet off her paw.
+    Snail,
 }
 
-pub const KINDS: usize = 82;
+pub const KINDS: usize = 83;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -426,6 +428,7 @@ impl Kind {
         Kind::PawShake,
         Kind::TailWrap,
         Kind::Butterfly,
+        Kind::Snail,
     ];
 
     pub const GESTURES: [Kind; 27] = [
@@ -543,6 +546,7 @@ impl Kind {
             Kind::PawShake => "pawshake",
             Kind::TailWrap => "tailwrap",
             Kind::Butterfly => "butterfly",
+            Kind::Snail => "snail",
         }
     }
 
@@ -1888,7 +1892,7 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | Butterfly | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | Butterfly | Snail | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
@@ -2099,7 +2103,7 @@ impl Brain {
                 // Opening her mouth at the person without a sound: asking for something.
                 (Kind::SilentMeow, if !work && pause && n.attention > 0.5 && s.cursor_dist < 300.0 && self.since(Kind::SilentMeow, now) > 1800.0 { 0.40 + n.attention * 0.3 + me.cuddly * 0.2 } else { 0.0 }),
                 // The "smelling face" after sniffing something interesting.
-                (Kind::Flehmen, if self.since(Kind::Flehmen, now) > 600.0 && (self.since(Kind::Nose, now) < 30.0 || self.since(Kind::SniffIcon, now) < 30.0 || self.since(Kind::Hedgehog, now) < 60.0) { 0.75 } else { 0.0 }),
+                (Kind::Flehmen, if self.since(Kind::Flehmen, now) > 600.0 && (self.since(Kind::Nose, now) < 30.0 || self.since(Kind::SniffIcon, now) < 30.0 || self.since(Kind::Hedgehog, now) < 60.0 || self.since(Kind::Snail, now) < 60.0) { 0.75 } else { 0.0 }),
                 // Shaking a front paw as if she stepped in something; rare.
                 (Kind::PawShake, if !work && self.since(Kind::PawShake, now) > 2400.0 { 0.28 + me.curious * 0.12 } else { 0.0 }),
                 // Sitting neatly with the tail round her paws, content and drowsy.
@@ -2251,7 +2255,7 @@ impl Brain {
             },
             // A visitor is rare and short, so going over to look is allowed even in the middle
             // of a staying-put spell (the trip itself starts a new one).
-            Kind::Hedgehog | Kind::Birdwatch | Kind::Butterfly => match crate::critter::make(c, k, true) {
+            Kind::Hedgehog | Kind::Birdwatch | Kind::Butterfly | Kind::Snail => match crate::critter::make(c, k, true) {
                 Some(a) => a,
                 // It has gone.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),

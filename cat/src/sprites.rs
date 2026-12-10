@@ -42,12 +42,18 @@ pub enum Clip {
     Wrapped,
     /// Standing, shaking a front paw: lifted, then flicked forward.
     PawUp,
+    /// Standing, shaking her head: the head back, then forward.
+    Shake,
+    /// Flopped flat, reaching out with the front paws: still, a little, further, a little.
+    Flop,
+    /// Flopped flat, kicking with the hind legs: back, forward.
+    Kick,
 }
 
 /// The pack's strips; the made ones come after them.
 const CLIPS: usize = 12;
 /// All strips.
-const ALL_CLIPS: usize = 19;
+const ALL_CLIPS: usize = 22;
 pub const CELL: usize = 50;
 /// Where her feet touch the ground in a cell (the pack draws every cat standing on row 31).
 pub const FOOT: (i32, i32) = (25, 32);
@@ -260,7 +266,12 @@ impl Sprites {
         let wrapped = vec![crate::pixels::tail_wrapped(sit)];
         let stand = &clips[Clip::Idle as usize][0];
         let paw_up = vec![crate::pixels::paw_up(stand, 1, false), crate::pixels::paw_up(stand, 2, true)];
-        clips.extend([knead, sit_tail, nod, tilt, held, wrapped, paw_up]);
+        let stand_face = crate::pixels::find_face(stand, &eyes, false);
+        let shake = (0..2).map(|k| crate::pixels::shaken(stand, &stand_face, k)).collect();
+        let flat = &clips[Clip::Sleep2 as usize][0];
+        let flop = [0, 1, 2, 1].iter().map(|&f| crate::pixels::paddle(flat, f, 0)).collect();
+        let kick = [-1, 1].iter().map(|&h| crate::pixels::paddle(flat, 1, h)).collect();
+        clips.extend([knead, sit_tail, nod, tilt, held, wrapped, paw_up, shake, flop, kick]);
         debug_assert_eq!(clips.len(), ALL_CLIPS);
         let faces = clips
             .iter()
@@ -474,8 +485,13 @@ impl Animator {
             let (c, f) = sp.show(Act::Meow, 0.55 - self.meow);
             (c, f, 0)
         } else if let Some((clip, fps)) = match s.kind {
-            Kind::Rake | Kind::BunnyKick | Kind::RollInvite => Some((Clip::Stretching, 8.0)),
-            Kind::EarScratch | Kind::Shake => Some((Clip::Itch, 9.0)),
+            Kind::Rake => Some((Clip::Stretching, 8.0)),
+            // Flopped over, reaching out to whoever might play; kicking at a toy.
+            Kind::RollInvite if s.posture == Posture::Lie => Some((Clip::Flop, 3.0)),
+            Kind::BunnyKick if s.posture == Posture::Lie => Some((Clip::Kick, 8.0)),
+            Kind::EarScratch => Some((Clip::Itch, 9.0)),
+            // A quick head shake: the head back and forth.
+            Kind::Shake if s.posture == Posture::Stand => Some((Clip::Shake, 14.0)),
             Kind::TailChase => Some((Clip::Run, 9.0)),
             Kind::Peek => Some((Clip::Idle, 4.0)),
             // The mote hunt is the idle head-turning.

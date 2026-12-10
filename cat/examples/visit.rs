@@ -1,5 +1,5 @@
 //! A visit, offline: a guest arrives next to the cat that lives here, they meet, the guest leaves.
-//! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly] [seed]
+//! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly|snail] [seed]
 //! Writes `out.png`, a contact sheet of twelve moments, and prints what both did when.
 
 use windmill_cat::brain::Kind;
@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("hedgehog") => Who::Hedgehog,
         Some("robin") => Who::Robin,
         Some("butterfly") => Who::Butterfly,
+        Some("snail") => Who::Snail,
         _ => Who::Friend(0),
     };
     let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -69,7 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = Cat::new(settings.clone(), &desk, None, NOW);
     host.id = 1;
     let mut schedule = Schedule::new(seed, 1);
-    let critter_visit = matches!(who, Who::Hedgehog | Who::Robin | Who::Butterfly);
+    let critter_visit = matches!(who, Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail);
     let invitation = schedule.invite(who);
     let mut guest = Guest::arrive(invitation, Home { settings: &settings, desk: &desk, at: host.pos(), now: NOW }, None);
     let mut input = Input { now: NOW, hour: 15.0, day: 1, cursor: v2(1800.0, 60.0), keys: 1e4, idle: 5.0, ..Default::default() };
@@ -101,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // Dense frames in the first seconds, then every few.
         let critter = guest.cat().is_none();
-        let keep = critter && t < 24.0 && (t * 30.0) as u32 % 45 == 0 || t < 3.0 && (t * 30.0) as u32 % 15 == 0 || guest.cat().is_some_and(|c| c.making_an_entrance()) && guest.leaving() && (t * 30.0) as u32 % 30 == 0 || (t * 30.0) as u32 % 300 == 0;
+        let keep = critter && t < 60.0 && (t * 30.0) as u32 % 45 == 0 || t < 3.0 && (t * 30.0) as u32 % 15 == 0 || guest.cat().is_some_and(|c| c.making_an_entrance()) && guest.leaving() && (t * 30.0) as u32 % 30 == 0 || (t * 30.0) as u32 % 300 == 0;
         if keep {
             let mut f = bg.clone();
             let mut centre = host.pos().x as i32;
@@ -125,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{t:7.1}s  the visit is over");
     // Twelve of them, spread evenly, always with the first ones.
     let want = 8usize.min(frames.len());
-    if critter_visit { frames.retain(|f| f.0 < 24.0); }
+    if critter_visit { let until = if matches!(who, Who::Snail) { 60.0 } else { 24.0 }; frames.retain(|f| f.0 < until); }
     let n = frames.len();
     let chosen: Vec<usize> = if n <= want { (0..n).collect() } else { (0..want).map(|i| if i < 3 { i } else if i + 2 >= want { n - (want - i) } else { 3 + (i - 3) * (n - 5) / (want - 5) }).collect() };
     let (cw, ch) = (1500usize, 520usize);

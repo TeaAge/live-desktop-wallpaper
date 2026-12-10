@@ -23,6 +23,7 @@ pub enum Species {
     Hedgehog,
     Robin,
     Butterfly,
+    Snail,
 }
 
 /// What a cat sees of one.
@@ -31,7 +32,7 @@ pub struct Sighting {
     pub species: Species,
     /// Where its feet are, in screen pixels.
     pub pos: V2,
-    /// A rolled-up hedgehog.
+    /// A rolled-up hedgehog, a snail in its shell.
     pub curled: bool,
     /// A robin in the air.
     pub flying: bool,
@@ -39,6 +40,10 @@ pub struct Sighting {
 
 /// Hedgehog walking speed, cm/s.
 const AMBLE: f32 = 13.0;
+/// Snail gliding speed, cm/s (a slow cartoon snail: a real one would take all day).
+const GLIDE: f32 = 3.5;
+/// A cat closer than this (cm) makes the snail pull into its shell.
+const SNAIL_SHY: f32 = 22.0;
 /// Robin flight speed, cm/s.
 const FLIGHT: f32 = 190.0;
 /// An awake cat closer than this (cm) makes the hedgehog roll up.
@@ -54,7 +59,7 @@ const BUTTERFLY_SHY: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
-    /// Hedgehog: ambling to `to`.
+    /// Hedgehog (and snail): ambling to `to`.
     Amble { to: f32 },
     /// Hedgehog: nose to the ground.
     Sniff,
@@ -147,6 +152,13 @@ impl Critter {
                 c.state = State::Amble { to: edge - side * reach * scale };
                 c.len = 60.0;
             }
+            Species::Snail => {
+                // It starts just out of sight, and does not go far in: it is slow.
+                c.pos.x = edge + side * 7.0 * scale;
+                let reach = ((near.x - edge).abs() / scale - rng.range(60.0, 110.0)).clamp(25.0, 70.0);
+                c.state = State::Amble { to: edge - side * reach * scale };
+                c.len = 60.0;
+            }
             Species::Robin => {
                 let from = v2(c.pos.x, floor - rng.range(150.0, 240.0) * scale);
                 c.pos = from;
@@ -202,7 +214,7 @@ impl Critter {
     /// A paw (or the like) came too close.
     pub fn poke(&mut self, w: &World) {
         match self.species {
-            Species::Hedgehog => self.roll_up(),
+            Species::Hedgehog | Species::Snail => self.roll_up(),
             Species::Robin => self.flee(w),
             Species::Butterfly => self.startle(w),
         }
@@ -393,6 +405,10 @@ impl Critter {
                 let frightened = close(HEDGEHOG_SHY) || pointed;
                 self.hedgehog(dt, w, frightened);
             }
+            Species::Snail => {
+                let frightened = close(SNAIL_SHY) || pointed;
+                self.hedgehog(dt, w, frightened);
+            }
             Species::Robin => {
                 let frightened = close(ROBIN_SHY) || (pointer - self.pos).len() < 30.0 * s;
                 self.robin(w, frightened);
@@ -418,7 +434,7 @@ impl Critter {
                     to
                 };
                 self.dir = if to >= self.pos.x { 1.0 } else { -1.0 };
-                let step = AMBLE * s * dt;
+                let step = if self.species == Species::Snail { GLIDE } else { AMBLE } * s * dt;
                 if (to - self.pos.x).abs() <= step {
                     self.pos.x = to;
                     if self.leaving {
@@ -469,7 +485,8 @@ impl Critter {
     }
 
     fn somewhere_near(&mut self, w: &World) -> f32 {
-        let reach = self.rng.range(20.0, 80.0) * self.rng.sign() * self.scale;
+        let far = if self.species == Species::Snail { 30.0 } else { 80.0 };
+        let reach = self.rng.range(far / 4.0, far) * self.rng.sign() * self.scale;
         let margin = 15.0 * self.scale;
         let (mut lo, mut hi) = (w.bounds.l + margin, w.bounds.r - margin);
         if let Some(m) = w.desk.monitors.iter().find(|m| self.pos.x >= m.rect.l && self.pos.x < m.rect.r) {
@@ -550,6 +567,17 @@ impl Critter {
 
     /// The picture of the moment.
     fn picture(&self) -> Art {
+        if self.species == Species::Snail {
+            return match self.state {
+                State::Amble { .. } if (self.t * 1.5) as u32 % 2 == 0 => art::SNAIL_CRAWL_A,
+                State::Amble { .. } => art::SNAIL_CRAWL_B,
+                // The feelers go up now and then, feeling about.
+                State::Sniff if (self.t * 0.8).sin() > 0.0 => art::SNAIL_FEEL,
+                State::Sniff => art::SNAIL_CRAWL_A,
+                State::Peek => art::SNAIL_PEEK,
+                _ => art::SNAIL_SHELL,
+            };
+        }
         match self.state {
             State::Amble { .. } if (self.t * 5.0) as u32 % 2 == 0 => art::HEDGEHOG_WALK_A,
             State::Amble { .. } => art::HEDGEHOG_WALK_B,
@@ -577,6 +605,8 @@ impl Critter {
     /// Draw it; returns the picture and where its top-left corner goes.
     pub fn render(&mut self, hour: f32, room_light: bool) -> (&Image, (i32, i32)) {
         let zoom = ((self.scale / 0.45).round() as usize).clamp(2, 12);
+        // A snail in finer pixels, so that it is not the size of a cat's head.
+        let zoom = if self.species == Species::Snail { (zoom * 2 / 5).max(1) } else { zoom };
         let frame = art::frame(self.picture());
         let hop = match self.state {
             State::Hop { .. } => (PI * (self.t / self.len).min(1.0)).sin() * 4.0 * self.scale,
@@ -594,6 +624,10 @@ impl Critter {
     }
 
     pub fn fps(&self) -> f32 {
+        if self.species == Species::Snail {
+            // It moves a few pixels a second.
+            return if matches!(self.state, State::Amble { .. }) { 8.0 } else { 4.0 };
+        }
         match self.state {
             State::Fly { .. } | State::Hop { .. } | State::Flit { .. } => 30.0,
             State::Amble { .. } => 20.0,
@@ -615,12 +649,15 @@ const POUNCE_FROM: f32 = 75.0;
 /// What a visiting animal adds to her scores.
 pub(crate) fn urges(c: &Ctx, since: &dyn Fn(Kind) -> f32) -> Option<(Kind, f32)> {
     let v = c.s.sighting?;
-    if (v.pos - c.body.pos).len() / c.scale() > SEEN || c.stage() >= crate::mood::Stage::Sulking {
+    // Not before it is on the screen.
+    let shown = v.pos.x > c.w.bounds.l + 4.0 * c.scale() && v.pos.x < c.w.bounds.r - 4.0 * c.scale();
+    if !shown || (v.pos - c.body.pos).len() / c.scale() > SEEN || c.stage() >= crate::mood::Stage::Sulking {
         return None;
     }
     match v.species {
         // Interesting, but a poke is enough for a long while.
         Species::Hedgehog => (!v.curled && since(Kind::Hedgehog) > 150.0).then_some((Kind::Hedgehog, 1.35 + c.me.curious * 0.4)),
+        Species::Snail => (!v.curled && since(Kind::Snail) > 150.0).then_some((Kind::Snail, 1.25 + c.me.curious * 0.4)),
         Species::Robin => (since(Kind::Birdwatch) > 45.0).then_some((Kind::Birdwatch, 1.35 + c.me.playful * 0.4)),
         // Watched with great interest; once it has got away, a while of something else.
         Species::Butterfly => (since(Kind::Butterfly) > 60.0).then_some((Kind::Butterfly, 1.3 + c.me.playful * 0.4)),
@@ -631,7 +668,8 @@ pub(crate) fn urges(c: &Ctx, since: &dyn Fn(Kind) -> f32) -> Option<(Kind, f32)>
 pub(crate) fn make(c: &mut Ctx, k: Kind, may_go: bool) -> Option<Box<dyn Act>> {
     let v = c.s.sighting?;
     Some(match (k, v.species) {
-        (Kind::Hedgehog, Species::Hedgehog) => Box::new(Investigate::new(c.rng, may_go)),
+        (Kind::Hedgehog, Species::Hedgehog) => Box::new(Investigate::new(c.rng, may_go, Species::Hedgehog)),
+        (Kind::Snail, Species::Snail) => Box::new(Investigate::new(c.rng, may_go, Species::Snail)),
         (Kind::Birdwatch, Species::Robin) => Box::new(Birdwatch::new(c.rng, may_go)),
         (Kind::Butterfly, Species::Butterfly) => Box::new(Flutterwatch::new(c.rng, may_go)),
         _ => return None,
@@ -658,7 +696,9 @@ enum Look {
 }
 
 /// The hedgehog: she looks, walks over, sniffs, pats it, gets pricked and thinks about that.
+/// The snail the same, but gently: it pulls into its shell, and she shakes the wet off her paw.
 pub struct Investigate {
+    species: Species,
     stage: Look,
     t: f32,
     len: f32,
@@ -667,8 +707,10 @@ pub struct Investigate {
 }
 
 impl Investigate {
-    pub fn new(rng: &mut Rng, may_go: bool) -> Investigate {
-        Investigate { stage: Look::Spot, t: 0.0, len: rng.range(1.8, 3.5), may_go, patted: false }
+    pub fn new(rng: &mut Rng, may_go: bool, species: Species) -> Investigate {
+        // A snail she watches for a good while first: it hardly moves.
+        let len = if species == Species::Snail { rng.range(8.0, 16.0) } else { rng.range(1.8, 3.5) };
+        Investigate { species, stage: Look::Spot, t: 0.0, len, may_go, patted: false }
     }
 
     fn next(&mut self, stage: Look, len: f32) {
@@ -680,13 +722,14 @@ impl Investigate {
 
 impl Act for Investigate {
     fn kind(&self) -> Kind {
-        Kind::Hedgehog
+        if self.species == Species::Snail { Kind::Snail } else { Kind::Hedgehog }
     }
     fn calm(&self) -> bool {
         false
     }
     fn update(&mut self, c: &mut Ctx) -> bool {
-        let Some(v) = c.s.sighting.filter(|v| v.species == Species::Hedgehog) else {
+        let snail = self.species == Species::Snail;
+        let Some(v) = c.s.sighting.filter(|v| v.species == self.species) else {
             c.body.stop();
             return false;
         };
@@ -760,7 +803,13 @@ impl Act for Investigate {
                 // Slowly out, and quickly back when it meets the spines.
                 let reach = smooth01((self.t - 0.35) / 0.7);
                 c.out.paw = Some((reach, -4.0));
-                if self.t >= 1.15 && !self.patted {
+                if self.t >= 1.15 && !self.patted && snail {
+                    // Soft and wet: no fright, only a paw to shake.
+                    self.patted = true;
+                    c.out.poke = true;
+                    let len = c.rng.range(1.2, 2.0);
+                    self.next(Look::Ouch, len);
+                } else if self.t >= 1.15 && !self.patted {
                     self.patted = true;
                     c.out.poke = true;
                     c.say(Call::Chirp, false);
@@ -776,9 +825,9 @@ impl Act for Investigate {
             Look::Ouch => {
                 face(c, v.pos);
                 c.d.pose = Pose::sit();
-                c.d.ears = EarMode::Flat;
-                c.d.tail = TailMode::Lash;
-                c.d.arousal = 0.9;
+                c.d.ears = if snail { EarMode::Side } else { EarMode::Flat };
+                c.d.tail = if snail { TailMode::Twitch } else { TailMode::Lash };
+                c.d.arousal = if snail { 0.5 } else { 0.9 };
                 // Shaking the paw.
                 if self.t > 0.5 {
                     c.out.paw = Some((0.45 + 0.25 * (self.t * 22.0).sin(), 2.0));
@@ -1105,6 +1154,44 @@ mod tests {
     const FAR: V2 = V2 { x: -5000.0, y: -5000.0 };
 
     #[test]
+    fn a_snail_glides_in_slowly_hides_in_its_shell_and_comes_out_again() {
+        let w = world();
+        for seed in 1..6 {
+            let mut s = Critter::arrive(Species::Snail, &w, v2(960.0, 1040.0), 1.0, 150.0, seed);
+            let (mut t, mut seen_in, mut felt, mut fastest, mut last) = (0.0f32, false, false, 0.0f32, s.pos.x);
+            while !s.gone() && t < 400.0 {
+                s.update(0.1, &w, &[], FAR);
+                t += 0.1;
+                fastest = fastest.max((s.pos.x - last).abs() / 0.1 / s.scale);
+                last = s.pos.x;
+                seen_in |= s.pos.x < 1920.0 - 10.0 * s.scale;
+                felt |= s.state == State::Sniff;
+                assert_eq!(s.pos.y, 1040.0, "on the taskbar");
+            }
+            assert!(s.gone() && seen_in && felt, "seed {seed}: {t}");
+            assert!(fastest <= GLIDE + 0.01, "a snail's pace: {fastest} cm/s");
+            // Touched, it pulls in, stays in while someone is there, and comes out in the end.
+            let mut s = Critter::arrive(Species::Snail, &w, v2(960.0, 1040.0), 1.0, 300.0, seed);
+            for _ in 0..200 {
+                s.update(0.1, &w, &[], FAR);
+            }
+            s.poke(&w);
+            assert!(s.sighting().unwrap().curled);
+            let cat = [s.pos + v2(-15.0 * s.scale, 0.0)];
+            for _ in 0..300 {
+                s.update(0.1, &w, &cat, FAR);
+                assert!(s.curled(), "it stays in its shell while she is there");
+            }
+            let mut out = false;
+            for _ in 0..300 {
+                s.update(0.1, &w, &[], FAR);
+                out |= !s.curled();
+            }
+            assert!(out);
+        }
+    }
+
+    #[test]
     fn a_hedgehog_walks_in_from_the_edge_snuffles_about_and_leaves_again() {
         let w = world();
         for (seed, side) in [(1, -1.0), (2, 1.0), (3, -1.0)] {
@@ -1249,7 +1336,7 @@ mod tests {
     #[test]
     fn they_draw() {
         let w = world();
-        for species in [Species::Hedgehog, Species::Robin, Species::Butterfly] {
+        for species in [Species::Hedgehog, Species::Robin, Species::Butterfly, Species::Snail] {
             let mut c = Critter::arrive(species, &w, v2(960.0, 1040.0), -1.0, 60.0, 9);
             for _ in 0..50 {
                 c.update(0.1, &w, &[], FAR);

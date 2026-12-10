@@ -410,6 +410,44 @@ pub fn paw_up(stand: &Frame, dy: usize, forward: bool) -> Frame {
     out
 }
 
+/// The standing side-on picture with the head shaken from side to side (`k` 0 or 1): the head
+/// a column back or forward, the tips of the ears a column further still.
+pub fn shaken(stand: &Frame, face: &Face, k: usize) -> Frame {
+    let (Some(&(ex, ey, _)), Some((_, y0, _, _))) = (face.eyes.first(), bounds(stand)) else { return Frame { px: stand.px.clone() } };
+    let (x0, chin) = (ex.saturating_sub(4), ey + 1);
+    let dx = if k == 0 { -1 } else { 1 };
+    let mut out = Frame { px: stand.px.clone() };
+    for y in y0..chin {
+        for x in x0..CELL {
+            clear(&mut out, x, y);
+        }
+    }
+    let ears = part(stand, x0, y0, CELL - 1, y0 + 1);
+    let head = part(stand, x0, y0 + 2, CELL - 1, chin - 1);
+    over(&over(&out, &shifted(&head, dx, 0)), &shifted(&ears, 2 * dx, 0))
+}
+
+/// The picture of her lying flat (facing right) with the paws moving: the front paws (the
+/// bottom rows of the right third) `front` columns forward, the hind legs and tail (the bottom
+/// row of the left third) `hind` columns, −1 back, 1 forward.
+pub fn paddle(flat: &Frame, front: i32, hind: i32) -> Frame {
+    let Some((x0, _, x1, y1)) = bounds(flat) else { return blank() };
+    let third = (x1 - x0) / 3;
+    let (fa, ha, top) = (x1 - third, x0 + third, y1 - 1);
+    let mut out = Frame { px: flat.px.clone() };
+    for y in top..=y1 {
+        for x in fa..=x1 {
+            clear(&mut out, x, y);
+        }
+    }
+    for x in x0..=ha {
+        clear(&mut out, x, y1);
+    }
+    let paws = shifted(&part(flat, fa, top, x1, y1), front, 0);
+    let legs = shifted(&part(flat, x0, y1, ha, y1), hind, 0);
+    over(&over(&out, &paws), &legs)
+}
+
 /// Where the scruff is in [`held`] pictures: the point the hand holds, on the pack's foot point
 /// so that the picture hangs from it.
 pub const SCRUFF: (usize, usize) = (crate::sprites::FOOT.0 as usize, crate::sprites::FOOT.1 as usize);
@@ -675,6 +713,28 @@ mod tests {
             // Kneading lifts one paw, nothing else.
             let side = sp.frame(crate::sprites::SIDE_SIT.0, crate::sprites::SIDE_SIT.1 + 1);
             assert!(diff(side, sp.frame(Clip::Knead, 0)).iter().all(|p| p.1 >= 27), "cat {n}");
+        }
+    }
+
+    #[test]
+    fn a_shaken_head_and_paddling_paws_keep_her_whole() {
+        for (cat, sp) in cats().iter().enumerate() {
+            let count = |f: &Frame| (0..CELL * CELL).filter(|&i| f.px[i * 4 + 3] > 0).count();
+            let stand = sp.frame(Clip::Idle, 0);
+            for k in 0..2 {
+                let s = sp.frame(Clip::Shake, k);
+                // The head moved, nothing got lost but what left at the edge of the head.
+                assert_ne!(s.px, stand.px);
+                assert!(count(s).abs_diff(count(stand)) < 8, "cat {cat}");
+                assert_eq!(bounds(s).map(|b| b.3), bounds(stand).map(|b| b.3));
+            }
+            let flat = sp.frame(Clip::Sleep2, 0);
+            for f in (0..4).map(|i| sp.frame(Clip::Flop, i)).chain((0..2).map(|i| sp.frame(Clip::Kick, i))) {
+                assert!(count(f).abs_diff(count(flat)) < 6, "cat {cat}");
+                assert_eq!(bounds(f).map(|b| b.3), bounds(flat).map(|b| b.3), "on the ground");
+            }
+            assert_ne!(sp.frame(Clip::Flop, 2).px, flat.px);
+            assert_ne!(sp.frame(Clip::Kick, 0).px, sp.frame(Clip::Kick, 1).px);
         }
     }
 
