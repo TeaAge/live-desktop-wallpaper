@@ -1647,7 +1647,9 @@ impl App {
             }
         }
         if self.visitor.is_none() {
-            let invitation = if std::mem::take(&mut self.invite_now) && !welcome.fullscreen && !welcome.away && !welcome.hidden {
+            // An invitation made during a game or a film waits until the screen is free.
+            let invitation = if self.invite_now && !welcome.fullscreen && !welcome.away && !welcome.hidden {
+                self.invite_now = false;
                 let who = self.schedule.some_friend();
                 Some(self.schedule.invite(who))
             } else {
