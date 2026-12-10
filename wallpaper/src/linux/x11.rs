@@ -1,15 +1,16 @@
-//! The X11 side of the desktop cat: a connection, the map of the desktop (monitors, windows in
-//! stacking order, panels), the pointer and idle time, and the transparent window that shows her.
+//! The X11 connection of the wallpaper and the cat: the map of the desktop (monitors, windows in
+//! stacking order, panels, the window in front), the pointer and idle time, the wallpaper's own
+//! windows, and memory shared with the server for pictures. The cat's windows are built on it
+//! in `katze/linux/`.
 //!
 //! x11rb speaks the protocol itself, so no system library is needed. Transparency needs a
-//! compositing window manager (nearly every desktop has one); without it the sprite window
-//! shows a black rectangle.
+//! compositing window manager (nearly every desktop has one); without it a window with an
+//! alpha channel shows black where it is transparent.
 
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
 
 use super::raster::Frame;
-use windmill_cat::raster::Image;
 use windmill_cat::world::{Desk, Monitor, Rect, Window as DeskWindow};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr;
@@ -46,6 +47,8 @@ struct Atoms {
     type_dock: Atom,
     type_desktop: Atom,
     restack: Atom,
+    bypass_compositor: Atom,
+    pid: Atom,
 }
 
 /// Whether the desktop is GNOME.
@@ -67,14 +70,29 @@ pub struct X {
     last_active: u32,
     /// Windows that belong to us (never walked on).
     own: Vec<Window>,
-    keymap: [u8; 32],
 }
 
-/// What a poll of the desktop found besides the walkable map.
-pub struct Sensed {
-    pub desk: Desk,
-    /// A full-screen program is in front.
+/// A monitor as the X server describes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub rect: Rect,
+    /// Without the panels, where the window manager says so.
+    pub work: Rect,
+    /// Dots per inch, from its size (96 when unknown).
+    pub dpi: f32,
+    pub primary: bool,
+}
+
+/// The window in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Front {
+    pub window: u32,
+    /// It fills its monitor (`_NET_WM_STATE_FULLSCREEN`).
     pub fullscreen: bool,
+    /// It asks the compositor to step aside (`_NET_WM_BYPASS_COMPOSITOR`): games, video players.
+    pub exclusive: bool,
+    /// Its process, as it says itself.
+    pub pid: Option<u32>,
 }
 
 /// What the wallpaper wants to hear from the server (see [`X::watch_desktop`]).
@@ -105,7 +123,12 @@ impl Events {
 
 impl X {
     pub fn connect() -> Res<X> {
-        let (conn, num) = x11rb::connect(None).map_err(err("cannot connect to the X server (is DISPLAY set? Wayland-only sessions need XWayland)"))?;
+        X::connect_to(None)
+    }
+
+    /// A connection to the display `name` (None: `$DISPLAY`).
+    pub fn connect_to(name: Option<&str>) -> Res<X> {
+        let (conn, num) = x11rb::connect(name).map_err(err("cannot connect to the X server (is DISPLAY set? Wayland-only sessions need XWayland)"))?;
         let root = conn.setup().roots[num].root;
         let atom = |name: &str| -> Res<Atom> { Ok(conn.intern_atom(false, name.as_bytes()).map_err(err("intern_atom"))?.reply().map_err(err("intern_atom"))?.atom) };
         let atoms = Atoms {
@@ -123,6 +146,8 @@ impl X {
             type_dock: atom("_NET_WM_WINDOW_TYPE_DOCK")?,
             type_desktop: atom("_NET_WM_WINDOW_TYPE_DESKTOP")?,
             restack: atom("_NET_RESTACK_WINDOW")?,
+            bypass_compositor: atom("_NET_WM_BYPASS_COMPOSITOR")?,
+            pid: atom("_NET_WM_PID")?,
         };
         let has = |name: &'static str| conn.extension_information(name).ok().flatten().is_some();
         let (has_shape, has_randr, has_saver, has_shm) = (has(shape::X11_EXTENSION_NAME), has(randr::X11_EXTENSION_NAME), has(screensaver::X11_EXTENSION_NAME), has(shm::X11_EXTENSION_NAME));
@@ -139,7 +164,7 @@ impl X {
             }
         }
         conn.flush().map_err(err("flush"))?;
-        Ok(X { conn, root, atoms, depth32, has_shape, has_randr, has_saver, has_shm, seen: HashMap::new(), last_active: 0, own: Vec::new(), keymap: [0; 32] })
+        Ok(X { conn, root, atoms, depth32, has_shape, has_randr, has_saver, has_shm, seen: HashMap::new(), last_active: 0, own: Vec::new() })
     }
 
     /// The visual of the screen, which the backdrop windows use.
@@ -149,6 +174,29 @@ impl X {
 
     pub fn has_argb(&self) -> bool {
         self.depth32.is_some()
+    }
+
+    /// The connection, for windows of other parts (the cat's sprites, her menu).
+    pub fn conn(&self) -> &RustConnection {
+        &self.conn
+    }
+
+    pub fn root(&self) -> Window {
+        self.root
+    }
+
+    /// The 32-bit visual and its colormap: windows with an alpha channel.
+    pub fn argb(&self) -> Option<(Visualid, Colormap)> {
+        self.depth32
+    }
+
+    pub fn has_shape(&self) -> bool {
+        self.has_shape
+    }
+
+    /// An atom by name (0 if the server does not answer).
+    pub fn atom(&self, name: &str) -> Atom {
+        self.conn.intern_atom(false, name.as_bytes()).ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.atom)
     }
 
     /// Mark a window of ours, so she does not stand on it.
@@ -175,24 +223,14 @@ impl X {
         }
     }
 
-    /// Seconds since the last keyboard or mouse input (XScreenSaver), or 0 without the extension.
-    pub fn idle_secs(&self) -> f32 {
-        if !self.has_saver {
-            return 0.0;
-        }
-        self.conn
-            .screensaver_query_info(self.root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map_or(0.0, |r| r.ms_since_user_input as f32 / 1000.0)
+    /// Whether the server says how long the user has been idle (XScreenSaver).
+    pub fn has_saver(&self) -> bool {
+        self.has_saver
     }
 
-    /// True when a key went down or up since the last call.
-    pub fn key_activity(&mut self) -> bool {
-        let Some(k) = self.conn.query_keymap().ok().and_then(|c| c.reply().ok()) else { return false };
-        let changed = k.keys[..] != self.keymap[..];
-        self.keymap.copy_from_slice(&k.keys);
-        changed
+    /// Whether the screen saver runs (or the screen is blanked by it).
+    pub fn saver_on(&self) -> bool {
+        self.has_saver && self.conn.screensaver_query_info(self.root).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.state == u8::from(screensaver::State::ON))
     }
 
     /// The rectangles of the windows that lie over the desktop (panels included).
@@ -223,8 +261,8 @@ impl X {
         (dpi.unwrap_or(96.0) / 96.0).clamp(1.0, 4.0)
     }
 
-    /// The monitors with their work areas (panels excluded where the window manager says so).
-    fn monitors(&self, size: f32, primary_only: bool) -> Vec<Monitor> {
+    /// The monitors, the primary one first, then from left to right.
+    pub fn screens(&self) -> Vec<Screen> {
         let mut rects: Vec<(Rect, f32, bool)> = Vec::new();
         if self.has_randr {
             if let Some(reply) = randr::get_monitors(&self.conn, self.root, true).ok().and_then(|c| c.reply().ok()) {
@@ -243,19 +281,49 @@ impl X {
             rects.push((Rect::new(0.0, 0.0, w as f32, h as f32), 96.0, true));
         }
         rects.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.l.total_cmp(&b.0.l)));
-        if primary_only {
-            rects.truncate(1);
+        // Without a primary output (Xvfb, some setups) the leftmost one serves as it.
+        if !rects.iter().any(|r| r.2) {
+            rects[0].2 = true;
         }
         let area = self.prop32(self.root, self.atoms.workarea, AtomEnum::CARDINAL, 4);
         let area = (area.len() >= 4).then(|| Rect::new(area[0] as f32, area[1] as f32, (area[0] + area[2]) as f32, (area[1] + area[3]) as f32));
         rects
             .into_iter()
-            .map(|(rect, dpi, _)| {
+            .map(|(rect, dpi, primary)| {
                 // _NET_WORKAREA is one rectangle for the whole desktop; cut it down to this monitor.
                 let work = area.map_or(rect, |a| { let w = Rect::new(rect.l.max(a.l), rect.t.max(a.t), rect.r.min(a.r), rect.b.min(a.b)); if w.r > w.l && w.b > w.t { w } else { rect } });
-                Monitor { rect, work, scale: size * PX_PER_CM * dpi / 96.0 }
+                Screen { rect, work, dpi, primary }
             })
             .collect()
+    }
+
+    /// The monitors with their work areas (panels excluded where the window manager says so).
+    fn monitors(&self, size: f32, primary_only: bool) -> Vec<Monitor> {
+        let mut screens = self.screens();
+        if primary_only {
+            screens.truncate(1);
+        }
+        screens.into_iter().map(|s| Monitor { rect: s.rect, work: s.work, scale: size * PX_PER_CM * s.dpi / 96.0 }).collect()
+    }
+
+    /// The window in front and what it asks for.
+    pub fn front(&self) -> Front {
+        let window = self.prop32(self.root, self.atoms.active_window, AtomEnum::WINDOW, 1).first().copied().unwrap_or(0);
+        if window == 0 {
+            return Front::default();
+        }
+        let fullscreen = self.prop32(window, self.atoms.wm_state, AtomEnum::ATOM, 16).contains(&self.atoms.state_fullscreen);
+        let exclusive = fullscreen && self.prop32(window, self.atoms.bypass_compositor, AtomEnum::CARDINAL, 1).first() == Some(&1);
+        let pid = self.prop32(window, self.atoms.pid, AtomEnum::CARDINAL, 1).first().copied();
+        Front { window, fullscreen, exclusive, pid }
+    }
+
+    /// Whether any window that can be seen fills its monitor, in front or not.
+    pub fn any_fullscreen(&self) -> bool {
+        self.prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096).into_iter().any(|w| {
+            let state = self.prop32(w, self.atoms.wm_state, AtomEnum::ATOM, 16);
+            state.contains(&self.atoms.state_fullscreen) && !state.contains(&self.atoms.state_hidden) && !self.own.contains(&w)
+        })
     }
 
     fn is_walkable(&self, win: Window) -> bool {
@@ -267,14 +335,13 @@ impl X {
         types.is_empty() || types.iter().any(|&t| t == self.atoms.type_normal || t == self.atoms.type_dialog || t == self.atoms.type_utility)
     }
 
-    /// Monitors, the windows she can walk on (topmost first) and whether something is fullscreen.
-    pub fn sense(&mut self, now: f64, size: f32, primary_only: bool) -> Sensed {
+    /// Monitors and the windows she can walk on, topmost first.
+    pub fn sense(&mut self, now: f64, size: f32, primary_only: bool) -> Desk {
         let monitors = self.monitors(size, primary_only);
         let list = self.prop32(self.root, self.atoms.client_list_stacking, AtomEnum::WINDOW, 4096);
         let active = self.prop32(self.root, self.atoms.active_window, AtomEnum::WINDOW, 1).first().copied().unwrap_or(0);
         let active_changed = active != self.last_active;
         self.last_active = active;
-        let mut fullscreen = false;
         let mut windows = Vec::new();
         let mut keep: HashMap<u64, (Rect, f64)> = HashMap::new();
         // The list runs from the bottom to the top.
@@ -287,9 +354,6 @@ impl X {
                 continue;
             }
             let is_fullscreen = state.contains(&self.atoms.state_fullscreen);
-            if is_fullscreen && w == active {
-                fullscreen = true;
-            }
             if !self.is_walkable(w) {
                 continue;
             }
@@ -316,7 +380,7 @@ impl X {
             keep.insert(0, (Rect::new(0.0, 0.0, 0.0, 0.0), now));
         }
         self.seen = keep;
-        Sensed { desk: Desk { monitors, windows }, fullscreen }
+        Desk { monitors, windows }
     }
 
     // ---- the wallpaper's events -----------------------------------------------------------------
@@ -441,7 +505,7 @@ impl X {
     }
 
     /// A memory segment shared with the server, or None where that does not work.
-    fn shared(&self, len: usize) -> Option<Shared> {
+    pub fn shared(&self, len: usize) -> Option<Shared> {
         use std::os::fd::FromRawFd;
         if !self.has_shm {
             return None;
@@ -525,11 +589,6 @@ impl X {
     pub fn flush(&self) {
         let _ = self.conn.flush();
     }
-
-    /// Drain pending events (we only need them out of the way). False once the X server is gone.
-    pub fn drain(&self) -> bool {
-        !self.events().lost
-    }
 }
 
 /// A window of the wallpaper on one monitor.
@@ -550,10 +609,29 @@ impl Backdrop {
     }
 }
 
-struct Shared {
+/// Memory the X server reads pictures from (MIT-SHM).
+pub struct Shared {
     seg: shm::Seg,
     ptr: *mut u8,
     len: usize,
+}
+
+impl Shared {
+    pub fn seg(&self) -> shm::Seg {
+        self.seg
+    }
+
+    /// The memory. The server may still be reading what an earlier request put there: write
+    /// only once a round trip has passed since.
+    pub fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the mapping is `len` bytes long and lives as long as `self`.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+
+    /// Give the segment back to the server's side too.
+    pub fn detach(&self, x: &X) {
+        let _ = x.conn.shm_detach(self.seg);
+    }
 }
 
 extern "C" {
@@ -570,31 +648,16 @@ impl Drop for Shared {
     }
 }
 
-/// The window that shows her: 32-bit ARGB, no border, not managed by the window manager, and
-/// click-through except where she asks for clicks.
-pub struct Sprite {
-    win: Window,
-    gc: Gcontext,
-    w: u16,
-    h: u16,
-    pos: (i32, i32),
-    mapped: bool,
-    clickable: bool,
-    /// Her silhouette in the picture shown last: where clicks can reach her.
-    solid: Vec<Rectangle>,
-    /// The input shape the server has now.
-    applied: Option<Vec<Rectangle>>,
-}
-
-/// The pixels of a BGRA picture that are solid enough to be clicked (the same limit as
-/// `Cat::hit`), as rectangles: runs per row, equal neighbouring rows merged.
-fn solid_rects(px: &[u8], w: usize, h: usize) -> Vec<Rectangle> {
+/// The pixels of a BGRA picture whose alpha is above `limit` (150 is the limit of `Cat::hit`;
+/// a faded picture keeps her silhouette with a lower one), as rectangles: runs per row, equal
+/// neighbouring rows merged.
+pub fn solid_rects(px: &[u8], w: usize, h: usize, limit: u8) -> Vec<Rectangle> {
     let mut out: Vec<Rectangle> = Vec::new();
     let (mut previous, mut band) = (Vec::new(), 0);
     for (y, row) in px.chunks_exact(w.max(1) * 4).take(h).enumerate() {
         let mut runs: Vec<(usize, usize)> = Vec::new();
         for (x, p) in row.chunks_exact(4).enumerate() {
-            if p[3] <= 150 {
+            if p[3] <= limit {
                 continue;
             }
             match runs.last_mut() {
@@ -613,135 +676,56 @@ fn solid_rects(px: &[u8], w: usize, h: usize) -> Vec<Rectangle> {
     out
 }
 
-impl Sprite {
-    pub fn new(x: &mut X) -> Res<Sprite> {
-        let (visual, cmap) = x.depth32.ok_or("the X server has no 32-bit visual (no transparency)")?;
-        let win = x.conn.generate_id().map_err(err("generate_id"))?;
-        let aux = CreateWindowAux::new().background_pixel(0).border_pixel(0).override_redirect(1).colormap(cmap).event_mask(EventMask::NO_EVENT);
-        x.conn.create_window(32, win, x.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, visual, &aux).map_err(err("create_window"))?;
-        let gc = x.conn.generate_id().map_err(err("generate_id"))?;
-        x.conn.create_gc(gc, win, &CreateGCAux::new()).map_err(err("create_gc"))?;
-        let name = b"Windmuehle Katze";
-        let _ = x.conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, name);
-        x.own(win);
-        let mut s = Sprite { win, gc, w: 1, h: 1, pos: (0, 0), mapped: false, clickable: false, solid: Vec::new(), applied: None };
-        s.set_clickable(x, false);
-        Ok(s)
-    }
+/// A private X server for tests; None (the test is skipped) where Xvfb is not installed.
+#[cfg(test)]
+pub struct TestServer(std::process::Child, pub String);
 
-    pub fn shown(&self) -> bool {
-        self.mapped
+#[cfg(test)]
+impl TestServer {
+    pub fn start() -> Option<TestServer> {
+        use std::io::BufRead as _;
+        use std::process::{Command, Stdio};
+        // Xvfb picks a free number and writes it to the given descriptor once it is ready.
+        let mut child = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0", "1280x800x24", "+extension", "RANDR", "-nolisten", "tcp", "-noreset"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut number = String::new();
+        let out = child.stdout.take()?;
+        let read = std::io::BufReader::new(out).read_line(&mut number);
+        let server = TestServer(child, format!(":{}", number.trim()));
+        (read.is_ok() && number.trim().parse::<u32>().is_ok()).then_some(server)
     }
+}
 
-    /// Clicks go to her (on her silhouette) or through to what is below. The rest of her
-    /// rectangle is always click-through.
-    pub fn set_clickable(&mut self, x: &X, on: bool) {
-        self.clickable = on;
-        self.apply_shape(x);
-    }
-
-    fn apply_shape(&mut self, x: &X) {
-        let want: &[Rectangle] = if self.clickable { &self.solid } else { &[] };
-        let key = |r: &Rectangle| (r.x, r.y, r.width, r.height);
-        if !x.has_shape || self.applied.as_ref().is_some_and(|a| a.iter().map(key).eq(want.iter().map(key))) {
-            return;
-        }
-        let _ = x.conn.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, self.win, 0, 0, want);
-        self.applied = Some(want.to_vec());
-    }
-
-    /// Show `img` (premultiplied BGRA, as the renderer makes it) with its top-left corner at `at`.
-    pub fn show(&mut self, x: &X, img: &Image, at: (i32, i32)) {
-        let (w, h) = (img.w.clamp(1, 4000) as u16, img.h.clamp(1, 4000) as u16);
-        if img.px.len() < w as usize * h as usize * 4 {
-            return;
-        }
-        let size_changed = (w, h) != (self.w, self.h);
-        if size_changed || at != self.pos {
-            let aux = ConfigureWindowAux::new().x(at.0).y(at.1).width(w as u32).height(h as u32);
-            let _ = x.conn.configure_window(self.win, &aux);
-            self.pos = at;
-        }
-        if size_changed {
-            self.w = w;
-            self.h = h;
-        }
-        // The click region follows her picture.
-        self.solid = solid_rects(&img.px, w as usize, h as usize);
-        self.apply_shape(x);
-        if !self.mapped {
-            let _ = x.conn.map_window(self.win);
-            self.mapped = true;
-        }
-        // Rows in strips, so no single request gets near the server's size limit.
-        let row = w as usize * 4;
-        let strip = (120_000 / row).max(1);
-        let mut y = 0usize;
-        while y < h as usize {
-            let n = strip.min(h as usize - y);
-            let _ = x.conn.put_image(ImageFormat::Z_PIXMAP, self.win, self.gc, w, n as u16, 0, y as i16, 0, 32, &img.px[y * row..(y + n) * row]);
-            y += n;
-        }
-    }
-
-    pub fn hide(&mut self, x: &X) {
-        if self.mapped {
-            let _ = x.conn.unmap_window(self.win);
-            self.mapped = false;
-        }
-    }
-
-    /// Keep her above the other windows (new windows pop up over an override-redirect one).
-    pub fn raise(&self, x: &X) {
-        if self.mapped {
-            let _ = x.conn.configure_window(self.win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
-        }
+#[cfg(test)]
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Child, Command, Stdio};
-
-    /// A private X server for the test; the test is skipped where Xvfb is not installed.
-    struct Server(Child, String);
-    impl Server {
-        fn start() -> Option<Server> {
-            let n = 600 + std::process::id() % 300;
-            let display = format!(":{n}");
-            let child = Command::new("Xvfb").args([&display, "-screen", "0", "1280x800x24", "+extension", "RANDR", "-nolisten", "tcp", "-noreset"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-            let server = Server(child, display);
-            for _ in 0..100 {
-                // Ready means a full round trip works (the socket may accept before that).
-                if x11rb::connect(Some(&server.1)).ok().is_some_and(|(c, _)| c.get_input_focus().ok().and_then(|r| r.reply().ok()).is_some()) {
-                    return Some(server);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            None
-        }
-    }
-    impl Drop for Server {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
 
     #[test]
     fn the_click_region_is_her_silhouette() {
         // 4 x 4: a bar over two equal rows, a gap, then two separate pixels; faint ones do not count.
         let alpha: [u8; 16] = [0, 255, 255, 0, 150, 200, 200, 100, 0, 0, 0, 0, 255, 0, 0, 255];
         let px: Vec<u8> = alpha.iter().flat_map(|&a| [0, 0, 0, a]).collect();
-        let got: Vec<_> = solid_rects(&px, 4, 4).iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
+        let got: Vec<_> = solid_rects(&px, 4, 4, 150).iter().map(|r| (r.x, r.y, r.width, r.height)).collect();
         assert_eq!(got, [(1, 0, 2, 2), (0, 3, 1, 1), (3, 3, 1, 1)]);
-        assert!(solid_rects(&[0; 64], 4, 4).is_empty());
+        assert!(solid_rects(&[0; 64], 4, 4, 150).is_empty());
     }
 
     #[test]
-    fn finds_windows_in_stacking_order_and_shows_the_sprite() {
-        let Some(server) = Server::start() else {
+    fn finds_windows_in_stacking_order_and_the_one_in_front() {
+        let Some(server) = TestServer::start() else {
             eprintln!("Xvfb not available, skipped");
             return;
         };
@@ -771,40 +755,39 @@ mod tests {
         // A round trip, not just a flush: `x` reads over its own connection, which the server may
         // serve before it has handled the requests above.
         conn.get_input_focus().unwrap().reply().unwrap();
-        // Our own window never counts, even when the window manager lists it.
-        let mut sprite = Sprite::new(&mut x).expect("sprite");
-
-        let s = x.sense(1000.0, 1.0, false);
-        assert_eq!(s.desk.monitors.len(), 1);
-        let m = &s.desk.monitors[0];
+        let desk = x.sense(1000.0, 1.0, false);
+        assert_eq!(desk.monitors.len(), 1);
+        let m = &desk.monitors[0];
         assert_eq!((m.rect.r, m.rect.b), (1280.0, 800.0));
         assert_eq!(m.work.b, 760.0, "the panel is outside the work area");
-        assert_eq!(s.desk.windows.len(), 2);
-        assert_eq!(s.desk.windows[0].id, u64::from(top), "topmost first");
-        assert!(s.desk.windows[0].foreground && !s.desk.windows[1].foreground);
-        let r = s.desk.windows[0].rect;
+        assert_eq!(desk.windows.len(), 2);
+        assert_eq!(desk.windows[0].id, u64::from(top), "topmost first");
+        assert!(desk.windows[0].foreground && !desk.windows[1].foreground);
+        let r = desk.windows[0].rect;
         assert_eq!((r.l, r.t, r.r, r.b), (298.0, 120.0, 802.0, 552.0), "frame extents are included");
-        assert_eq!(s.desk.windows[0].caption, 30.0);
-        assert!(!s.fullscreen);
+        assert_eq!(desk.windows[0].caption, 30.0);
+        // Our own windows never count, even when a window manager lists them.
+        x.own(bottom);
+        assert_eq!(x.sense(1001.0, 1.0, false).windows.len(), 1);
 
-        // The sprite shows up where she asks.
-        let mut img = Image::new(40, 30);
-        img.px.iter_mut().for_each(|b| *b = 255);
-        sprite.show(&x, &img, (500, 400));
-        x.flush();
-        // A round trip on our own connection: by then the server has handled everything above.
-        x.conn.get_input_focus().unwrap().reply().unwrap();
-        let geo = conn.get_geometry(sprite.win).unwrap().reply().unwrap();
-        assert_eq!((geo.x, geo.y, geo.width, geo.height, geo.depth), (500, 400, 40, 30, 32));
-        sprite.hide(&x);
-        assert!(!sprite.shown());
-        // Idle time and the pointer answer without failing.
-        assert!(x.idle_secs() >= 0.0);
+        // The window in front, and when it fills its monitor.
+        assert_eq!(x.front(), Front { window: top, fullscreen: false, exclusive: false, pid: None });
+        assert!(!x.any_fullscreen());
+        conn.change_property32(PropMode::REPLACE, top, atom("_NET_WM_STATE"), AtomEnum::ATOM, &[atom("_NET_WM_STATE_FULLSCREEN")]).unwrap();
+        conn.change_property32(PropMode::REPLACE, top, atom("_NET_WM_BYPASS_COMPOSITOR"), AtomEnum::CARDINAL, &[1]).unwrap();
+        conn.change_property32(PropMode::REPLACE, top, atom("_NET_WM_PID"), AtomEnum::CARDINAL, &[4242]).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
+        assert_eq!(x.front(), Front { window: top, fullscreen: true, exclusive: true, pid: Some(4242) });
+        assert!(x.any_fullscreen());
+        let screens = x.screens();
+        assert!(screens.len() == 1 && screens[0].primary && screens[0].dpi >= 96.0);
+
+        // The pointer answers without failing.
         let (px, py, down) = x.pointer();
         assert!(px >= 0.0 && py >= 0.0 && !down);
         // A server that goes away is reported, so no loop keeps waking on the dead socket.
         assert!(!x.events().lost);
         drop(server);
-        assert!(x.events().lost && !x.drain());
+        assert!(x.events().lost);
     }
 }

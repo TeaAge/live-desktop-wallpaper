@@ -389,16 +389,20 @@ GNOME loads at the next login. `--deinstallieren` removes all of it, settings in
   `sudo apt install gstreamer1.0-plugins-bad gstreamer1.0-libav intel-media-va-driver`.
 - **Also there:** pause rules, playlists and a schedule, a tray icon, the hotkeys Ctrl+Alt+P
   (pause), N (next) and M (sound), and sound that gives way to other programs.
-- **Cat:** `windmill-wallpaper --katze` starts the desktop cat. She walks on windows and the
-  panel, and needs a compositing window manager for her transparency.
+- **Cat:** `windmill-wallpaper --katze` starts the desktop cat (the wallpaper brings her along
+  unless she was switched off). She is the same cat as on Windows, from the same code: she walks
+  on windows and the panel, plays with her toys, has visitors, the dragon and the slide, her
+  sounds, the local AI through Ollama, her menu (right click on her, or her tray icon) and
+  Ctrl+Alt+K. She needs a compositing window manager for her transparency.
+  `--katze --beenden` sends her away.
 - **Settings files:** `~/.config/windmill/wallpaper.ini` and `katze.ini`.
 - **CPU use** on an Intel UHD 620, as a share of one core: the windmill at 60 fps about 5 %, a
   still picture 0 %, a 1080p30 video about 6 %.
 
 Not yet on Linux: reaction-diffusion, the sound spectrum and the cat house (the windmill is shown
-instead), audio input for shaders, the cat’s toys, visitors, sounds, menu and AI, and automatic
-updates. File dialogs need `zenity`.
-See issue #9 for the plan.
+instead), audio input for shaders, talking to the cat through Claude, desktop icons for her and
+hiding her from screenshots, and automatic updates. File dialogs need `zenity`.
+See issue #9 for the plan, and `docs/PLATFORMS.md` for how the code is shared.
 
 ## Tests
 

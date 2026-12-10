@@ -5,15 +5,17 @@
 //! It sleeps until the X server, the preview picture thread or a dialog has something; while it
 //! is open it looks once a second whether the wallpaper still runs.
 
-mod canvas;
+pub(crate) mod canvas;
 mod clipboard;
 mod dnd;
 mod grid;
 mod launcher;
 pub(super) mod preview;
-mod text;
-mod theme;
+pub(crate) mod text;
+pub(crate) mod theme;
 mod ui;
 mod window;
+
+pub(crate) use window::{gsetting, system_look};
 
 pub use window::run;

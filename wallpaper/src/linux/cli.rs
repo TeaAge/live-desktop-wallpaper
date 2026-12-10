@@ -56,7 +56,11 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             "--hintergrund" | "--background" => {}
             "--help" | "-h" | "--hilfe" => a.action = Action::Help,
             "--beenden" | "--quit" => a.action = Action::Quit,
-            "--katze" => a.action = Action::Cat,
+            // What follows is hers (`--beenden`, `--umschalten`): `katze::run` reads it.
+            "--katze" => {
+                a.action = Action::Cat;
+                break;
+            }
             "--befehl" | "--command" => a.action = Action::Send(value("--befehl")?),
             "--einstellungen" | "--settings" => a.action = Action::Settings,
             "--deinstallieren" | "--uninstall" => a.action = Action::Uninstall,
@@ -93,7 +97,8 @@ pub fn help() -> String {
          \x20 --stil N             mit Stil N starten\n\
          \x20 --szene X            X zeigen: windmuehle oder eine Datei\n\
          \x20 --stunden H          so starten, als liefe sie schon H Stunden\n\
-         \x20 --katze              die Desktop-Katze\n\
+         \x20 --katze              die Desktop-Katze (--katze --beenden schickt sie weg,\n\
+         \x20                      --katze --umschalten in ihr Körbchen und wieder heraus)\n\
          \x20 --autostart [an|aus], --autostart-katze [an|aus]   mit der Sitzung starten\n\
          \x20 --deinstallieren     alles entfernen, auch die Einstellungen\n\
          \x20 DATEI                diese Datei als Hintergrund",
@@ -106,7 +111,8 @@ pub fn help() -> String {
          \x20 --style N            start with style N\n\
          \x20 --scene X            show X: windmuehle or a file\n\
          \x20 --stunden H          start as if it had run for H hours\n\
-         \x20 --katze              the desktop cat\n\
+         \x20 --katze              the desktop cat (--katze --quit sends her away,\n\
+         \x20                      --katze --toggle to her basket and out again)\n\
          \x20 --autostart [on|off], --autostart-katze [on|off]   start with the session\n\
          \x20 --uninstall          remove everything, the settings too\n\
          \x20 FILE                 make this file the wallpaper",
@@ -130,6 +136,9 @@ mod tests {
             assert_eq!(run(&[quit]).unwrap().action, Action::Quit);
         }
         assert_eq!(run(&["--katze"]).unwrap().action, Action::Cat);
+        // Her own switches are hers, not the wallpaper's.
+        assert_eq!(run(&["--katze", "--beenden"]).unwrap().action, Action::Cat);
+        assert_eq!(run(&["--katze", "--umschalten"]).unwrap().action, Action::Cat);
         assert_eq!(run(&["--befehl", "pause"]).unwrap().action, Action::Send("pause".into()));
         assert_eq!(run(&["--autostart"]).unwrap().action, Action::Autostart { cat: false, on: true });
         assert_eq!(run(&["--autostart-katze", "aus"]).unwrap().action, Action::Autostart { cat: true, on: false });

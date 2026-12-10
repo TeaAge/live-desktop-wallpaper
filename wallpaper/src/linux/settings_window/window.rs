@@ -41,12 +41,12 @@ fn scale(conn: &RustConnection) -> f32 {
     (dpi.unwrap_or(96.0) / 96.0).clamp(1.0, 4.0)
 }
 
-fn gsetting(schema: &str, key: &str) -> String {
+pub(crate) fn gsetting(schema: &str, key: &str) -> String {
     Command::new("gsettings").args(["get", schema, key]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
 /// Whether the desktop is dark, and whether high contrast is on.
-fn system_look() -> (bool, bool) {
+pub(crate) fn system_look() -> (bool, bool) {
     let dark = gsetting("org.gnome.desktop.interface", "color-scheme").contains("dark") || std::env::var("GTK_THEME").is_ok_and(|t| t.ends_with(":dark"));
     (dark, gsetting("org.gnome.desktop.a11y.interface", "high-contrast") == "true")
 }

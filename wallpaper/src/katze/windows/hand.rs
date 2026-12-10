@@ -41,9 +41,9 @@ fn screen_at(p: POINT) -> Option<(Rect, f32)> {
 }
 
 /// What her paw sees in this frame.
-pub fn look(pointer: POINT, since_key: f32) -> Hand {
-    let scale = screen_at(pointer).map_or(1.0, |s| s.1);
-    Hand { pointer: (pointer.x, pointer.y), button: any_button(), since_key, scale }
+pub fn look(pointer: (i32, i32), since_key: f32) -> Hand {
+    let scale = screen_at(POINT { x: pointer.0, y: pointer.1 }).map_or(1.0, |s| s.1);
+    Hand { pointer, button: any_button(), since_key, scale }
 }
 
 /// The screen the pointer is on; an empty one (which allows no push) if there is none.
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     #[ignore = "depends on the desktop it runs on"]
     fn what_windows_says() {
-        let filled = crate::katze::desk::DeskWatch::new(1.0, false).anything_fills_a_screen();
+        let filled = crate::katze::sys::desk::DeskWatch::new(1.0, false).anything_fills_a_screen();
         println!("{:#?}", facts(true, filled, 600.0, true));
     }
 }

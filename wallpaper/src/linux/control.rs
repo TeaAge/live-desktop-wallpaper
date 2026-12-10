@@ -137,9 +137,14 @@ pub fn cat_pid(dir: &Path) -> Option<u32> {
 
 /// Ask a process to end (SIGTERM: the cat saves her memory first).
 pub fn end_process(pid: u32) {
+    signal_process(pid, 15);
+}
+
+/// Send a signal to a process.
+pub fn signal_process(pid: u32, signal: i32) {
     if let Ok(pid @ 2..) = i32::try_from(pid) {
         // SAFETY: a plain system call.
-        unsafe { kill(pid, 15) };
+        unsafe { kill(pid, signal) };
     }
 }
 

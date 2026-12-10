@@ -88,7 +88,8 @@ const BINDING: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybi
 const FOLDER: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/";
 const OURS: &str = "windmill-";
 
-fn gnome() -> bool {
+/// Whether the desktop is GNOME, where keys go through its custom keybindings.
+pub(crate) fn gnome() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|d| d.eq_ignore_ascii_case("GNOME")))
 }
 
@@ -117,46 +118,44 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-/// The command line of a binding; GNOME splits it like a shell does.
-fn command_line(exe: &str, word: &str) -> String {
-    format!("'{}' --befehl {word}", exe.replace('\'', "'\\''"))
+/// The command line that runs this program with `args`; GNOME splits it like a shell does.
+pub(crate) fn command_line(args: &str) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // A program replaced while running is named "... (deleted)"; the new one is at the old path.
+    let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+    Ok(quote_exe(&exe, args))
+}
+
+fn quote_exe(exe: &str, args: &str) -> String {
+    format!("'{}' {args}", exe.replace('\'', "'\\''"))
 }
 
 fn our_path(word: &str) -> String {
     format!("{FOLDER}{OURS}{word}/")
 }
 
-fn is_ours(path: &str) -> bool {
-    path.strip_prefix(FOLDER).is_some_and(|p| p.starts_with(OURS))
-}
-
-fn register() -> Result<(), String> {
+/// Enter (or renew) the keybinding `word` of ours: `keys` as GNOME writes them
+/// (`<Control><Alt>k`) run `command`. The wallpaper's words are those of [`KEYS`], the cat's is
+/// `katze`.
+pub(crate) fn add_binding(word: &str, name: &str, keys: &str, command: &str) -> Result<(), String> {
     let mut list = parse_list(&gsettings(&["get", MEDIA_KEYS, "custom-keybindings"])?);
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    // A program replaced while running is named "... (deleted)"; the new one is at the old path.
-    let exe = exe.to_string_lossy().trim_end_matches(" (deleted)").to_string();
-    for (key, word, _) in KEYS {
-        let path = our_path(word);
-        let schema = format!("{BINDING}:{path}");
-        let name = match word {
-            "pause" => tr("Windmühle: Pause", "Windmill: pause"),
-            "next" => tr("Windmühle: nächster Hintergrund", "Windmill: next wallpaper"),
-            _ => tr("Windmühle: Ton", "Windmill: sound"),
-        };
-        gsettings(&["set", &schema, "name", &quoted(name)])?;
-        gsettings(&["set", &schema, "command", &quoted(&command_line(&exe, word))])?;
-        gsettings(&["set", &schema, "binding", &quoted(&format!("<Control><Alt>{key}"))])?;
-        if !list.contains(&path) {
-            list.push(path);
-        }
+    let path = our_path(word);
+    let schema = format!("{BINDING}:{path}");
+    gsettings(&["set", &schema, "name", &quoted(name)])?;
+    gsettings(&["set", &schema, "command", &quoted(command)])?;
+    gsettings(&["set", &schema, "binding", &quoted(keys)])?;
+    if list.contains(&path) {
+        return Ok(());
     }
-    // Listed last, so GNOME reads complete entries.
+    // Listed last, so GNOME reads a complete entry.
+    list.push(path);
     gsettings(&["set", MEDIA_KEYS, "custom-keybindings", &format_list(&list)]).map(|_| ())
 }
 
-fn unregister() -> Result<(), String> {
+/// Take the keybindings `words` of ours away again; the others' stay as they are.
+pub(crate) fn remove_bindings(words: &[&str]) -> Result<(), String> {
     let list = parse_list(&gsettings(&["get", MEDIA_KEYS, "custom-keybindings"])?);
-    let (ours, others): (Vec<String>, Vec<String>) = list.into_iter().partition(|p| is_ours(p));
+    let (ours, others): (Vec<String>, Vec<String>) = list.into_iter().partition(|p| words.iter().any(|w| *p == our_path(w)));
     if ours.is_empty() {
         return Ok(());
     }
@@ -165,6 +164,22 @@ fn unregister() -> Result<(), String> {
         gsettings(&["reset-recursively", &format!("{BINDING}:{path}")])?;
     }
     Ok(())
+}
+
+fn register() -> Result<(), String> {
+    for (key, word, _) in KEYS {
+        let name = match word {
+            "pause" => tr("Windmühle: Pause", "Windmill: pause"),
+            "next" => tr("Windmühle: nächster Hintergrund", "Windmill: next wallpaper"),
+            _ => tr("Windmühle: Ton", "Windmill: sound"),
+        };
+        add_binding(word, name, &format!("<Control><Alt>{key}"), &command_line(&format!("--befehl {word}"))?)?;
+    }
+    Ok(())
+}
+
+fn unregister() -> Result<(), String> {
+    remove_bindings(&KEYS.map(|(_, word, _)| word))
 }
 
 // ---- X11 ------------------------------------------------------------------------------------
@@ -247,7 +262,6 @@ mod tests {
     fn other_keybindings_are_left_alone() {
         let list = parse_list(&format!("['{FOLDER}custom0/', '{FOLDER}windmill-pause/']"));
         assert_eq!(list, [format!("{FOLDER}custom0/"), our_path("pause")]);
-        assert!(!is_ours(&list[0]) && is_ours(&list[1]));
         assert_eq!(parse_list("@as []"), Vec::<String>::new());
         assert_eq!(format_list(&[]), "@as []");
         assert_eq!(format_list(&list[..1]), format!("['{FOLDER}custom0/']"));
@@ -255,7 +269,7 @@ mod tests {
 
     #[test]
     fn the_command_survives_both_quotings() {
-        assert_eq!(command_line("/a b/it's", "next"), "'/a b/it'\\''s' --befehl next");
+        assert_eq!(quote_exe("/a b/it's", "--befehl next"), "'/a b/it'\\''s' --befehl next");
         assert_eq!(quoted("a'b\\c"), "'a\\'b\\\\c'");
     }
 }
