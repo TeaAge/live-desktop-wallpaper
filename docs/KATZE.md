@@ -64,20 +64,23 @@ never twice at once. Who comes:
   very slowly along the taskbar, stops to feel about with its feelers and pulls into its shell
   when touched. The cat watches it for a while, walks over, sniffs it, pats it carefully, shakes
   the wet off her paw and licks it clean, sometimes with a funny face at the smell.
+- **A firefly**, late at night (21–3 h). A small light that drifts about near the cat, blinking
+  on and off; it never settles. She follows it with her eyes and, when it comes down within
+  reach, bats at it. It always gets away.
 
 Guests are shy (clicks pass through them) and they never wake a cat that is sleeping deeply. They
 do not appear while a fullscreen program or game is in front, the screen is locked, or the cat
 is in her basket or in the cat house; a guest that is there when a game starts goes home at once.
 
 You can also shoo them: a hedgehog rolls up and a snail pulls into its shell when the
-pointer comes near it, a robin or a butterfly flies off.
+pointer comes near it, a robin, a butterfly or a firefly flies off.
 
 Tray menu, Settings: "Visits from other cats and animals" (on/off), "Visit frequency" (rare:
 about every 3 hours, normal: hourly, often: every half hour), and "Invite a guest now". In
 `katze.ini`: `besuch=aus` and `besuchshaeufigkeit=0..2`. Set the environment variable
 `WINDMILL_KATZE_BESUCH` to get the first guest after five seconds (for testing).
 
-`cargo run --release -p windmill-cat --example visit -- out friend|stranger|hedgehog|robin|butterfly|snail [seed]`
+`cargo run --release -p windmill-cat --example visit -- out friend|stranger|hedgehog|robin|butterfly|snail|firefly [seed]`
 renders a whole visit as a contact sheet, `--example critters` the animals' pictures.
 
 ## Companion cats and dragon visits

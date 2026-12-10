@@ -1,5 +1,5 @@
 //! A visit, offline: a guest arrives next to the cat that lives here, they meet, the guest leaves.
-//! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly|snail] [seed]
+//! cargo run --release -p windmill-cat --example visit -- out [friend|stranger|hedgehog|robin|butterfly|snail|firefly] [seed]
 //! Writes `out.png`, a contact sheet of twelve moments, and prints what both did when.
 
 use windmill_cat::brain::Kind;
@@ -31,11 +31,11 @@ fn blend(frame: &mut [u8], img: &Image, at: (i32, i32), opacity: f32) {
     }
 }
 
-fn background() -> Vec<u8> {
+fn background(night: bool) -> Vec<u8> {
     let mut b = vec![0u8; W * H * 4];
     for y in 0..H {
         for x in 0..W {
-            let k = 188 - (y * 40 / H) as u8;
+            let k = if night { 52 } else { 188 } - (y * 40 / H) as u8 / if night { 4 } else { 1 };
             let mut c = [k, k + 6, k + 18, 255];
             // The window and the taskbar.
             if (300..900).contains(&x) && (600..1040).contains(&y) {
@@ -59,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("robin") => Who::Robin,
         Some("butterfly") => Who::Butterfly,
         Some("snail") => Who::Snail,
+        Some("firefly") => Who::Firefly,
         _ => Who::Friend(0),
     };
     let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -70,12 +71,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut host = Cat::new(settings.clone(), &desk, None, NOW);
     host.id = 1;
     let mut schedule = Schedule::new(seed, 1);
-    let critter_visit = matches!(who, Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail);
+    let critter_visit = matches!(who, Who::Hedgehog | Who::Robin | Who::Butterfly | Who::Snail | Who::Firefly);
     let invitation = schedule.invite(who);
     let mut guest = Guest::arrive(invitation, Home { settings: &settings, desk: &desk, at: host.pos(), now: NOW }, None);
-    let mut input = Input { now: NOW, hour: 15.0, day: 1, cursor: v2(1800.0, 60.0), keys: 1e4, idle: 5.0, ..Default::default() };
+    // A firefly comes late at night: a dark desktop.
+    let night = matches!(who, Who::Firefly);
+    let mut input = Input { now: NOW, hour: if night { 23.0 } else { 15.0 }, day: 1, cursor: v2(1800.0, 60.0), keys: 1e4, idle: 5.0, ..Default::default() };
     let dt = 1.0 / 30.0;
-    let bg = background();
+    let bg = background(night);
     // Every second of the visit as a frame, kept small by cropping around the two animals.
     let mut frames: Vec<(f32, Vec<u8>, i32, i32)> = Vec::new();
     let (mut last_host, mut last_guest) = (String::new(), String::new());
