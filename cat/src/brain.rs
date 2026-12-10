@@ -336,9 +336,11 @@ pub enum Kind {
     PawShake,
     /// Sits neatly with the tail round her paws.
     TailWrap,
+    /// Watches a butterfly and bats at it.
+    Butterfly,
 }
 
-pub const KINDS: usize = 81;
+pub const KINDS: usize = 82;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -423,6 +425,7 @@ impl Kind {
         Kind::Flehmen,
         Kind::PawShake,
         Kind::TailWrap,
+        Kind::Butterfly,
     ];
 
     pub const GESTURES: [Kind; 27] = [
@@ -539,6 +542,7 @@ impl Kind {
             Kind::Flehmen => "flehmen",
             Kind::PawShake => "pawshake",
             Kind::TailWrap => "tailwrap",
+            Kind::Butterfly => "butterfly",
         }
     }
 
@@ -1884,7 +1888,7 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | Butterfly | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
@@ -2247,7 +2251,7 @@ impl Brain {
             },
             // A visitor is rare and short, so going over to look is allowed even in the middle
             // of a staying-put spell (the trip itself starts a new one).
-            Kind::Hedgehog | Kind::Birdwatch => match crate::critter::make(c, k, true) {
+            Kind::Hedgehog | Kind::Birdwatch | Kind::Butterfly => match crate::critter::make(c, k, true) {
                 Some(a) => a,
                 // It has gone.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),

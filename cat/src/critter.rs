@@ -1,6 +1,7 @@
 //! The other animals that drop by (see [`crate::guest`]): a hedgehog that snuffles along the
-//! taskbar and rolls up when someone comes too close, and a robin that flies in, hops about on
-//! the taskbar or a title bar and is off again.
+//! taskbar and rolls up when someone comes too close, a robin that flies in, hops about on
+//! the taskbar or a title bar and is off again, and a butterfly that flutters about, rests in
+//! the sun with its wings opening and closing, and is never caught.
 //!
 //! They are much simpler than a cat: no needs, no memory, a handful of things to do. The second
 //! half of this file is what a cat does about them.
@@ -21,6 +22,7 @@ use crate::world::World;
 pub enum Species {
     Hedgehog,
     Robin,
+    Butterfly,
 }
 
 /// What a cat sees of one.
@@ -45,6 +47,10 @@ const HEDGEHOG_SHY: f32 = 27.0;
 const ROBIN_SHY: f32 = 48.0;
 /// How far beyond the screen edge they start and leave, cm.
 const OFFSTAGE: f32 = 24.0;
+/// Butterfly speed through the air, cm/s.
+const FLUTTER: f32 = 45.0;
+/// A cat or a paw closer than this (cm) sends the butterfly off its perch.
+const BUTTERFLY_SHY: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
@@ -62,6 +68,10 @@ enum State {
     Stand,
     Peck,
     Hop { from: f32, to: f32 },
+    /// Butterfly: fluttering from one place to the next; `perch`: it lands there.
+    Flit { from: V2, to: V2, perch: bool, away: bool },
+    /// Butterfly: resting on something, wings opening and closing.
+    Bask,
 }
 
 pub struct Critter {
@@ -90,6 +100,8 @@ pub struct Critter {
     steady: f32,
     img: Image,
     img_at: (i32, i32),
+    /// Where the cat it visits was last seen (the butterfly keeps near her).
+    near: V2,
 }
 
 /// The floor at the outer left (`side` −1) or right edge of the desktop: the edge's x, the
@@ -126,6 +138,7 @@ impl Critter {
             img: Image::default(),
             img_at: (0, 0),
             rng: rng.clone(),
+            near,
         };
         match species {
             Species::Hedgehog => {
@@ -139,6 +152,13 @@ impl Critter {
                 c.pos = from;
                 let to = c.perch(w, near).unwrap_or(v2(edge - side * 150.0 * scale, floor));
                 c.fly(to, false);
+            }
+            Species::Butterfly => {
+                c.pos = v2(c.pos.x, floor - rng.range(90.0, 160.0) * scale);
+                c.rng = rng.clone();
+                let to = c.air_near(w);
+                c.flit(to, false);
+                rng = c.rng.clone();
             }
         }
         c.rng = rng;
@@ -154,7 +174,7 @@ impl Critter {
     }
 
     fn flying(&self) -> bool {
-        matches!(self.state, State::Fly { .. })
+        matches!(self.state, State::Fly { .. } | State::Flit { .. })
     }
 
     fn curled(&self) -> bool {
@@ -174,6 +194,9 @@ impl Critter {
         if self.species == Species::Robin && !self.flying() {
             self.fly_away(w);
         }
+        if self.species == Species::Butterfly && !matches!(self.state, State::Flit { away: true, .. }) {
+            self.flit_away(w);
+        }
     }
 
     /// A paw (or the like) came too close.
@@ -181,6 +204,7 @@ impl Critter {
         match self.species {
             Species::Hedgehog => self.roll_up(),
             Species::Robin => self.flee(w),
+            Species::Butterfly => self.startle(w),
         }
     }
 
@@ -249,6 +273,98 @@ impl Critter {
         self.fly(v2(x, y), true);
     }
 
+    /// Butterfly: off somewhere else in the air; after a few frights, away for good.
+    fn startle(&mut self, w: &World) {
+        if self.steady > 0.0 || matches!(self.state, State::Flit { away: true, .. }) {
+            return;
+        }
+        self.scares += 1;
+        if self.scares >= 4 || self.leaving {
+            self.leaving = true;
+            self.flit_away(w);
+        } else {
+            let to = self.air_near(w);
+            self.flit(to, false);
+            self.steady = 1.5;
+        }
+    }
+
+    /// A point in the air not far from the cat, between knee and head height of a person
+    /// sitting at a desk... in cat terms: up to a metre over the floor she is on.
+    fn air_near(&mut self, w: &World) -> V2 {
+        let s = self.scale;
+        let (lo, hi) = (w.bounds.l + 20.0 * s, (w.bounds.r - 20.0 * s).max(w.bounds.l + 21.0 * s));
+        let x = (self.near.x + self.rng.sign() * self.rng.range(30.0, 160.0) * s).clamp(lo, hi);
+        let y = self.near.y - self.rng.range(25.0, 110.0) * s;
+        v2(x, y.max(w.bounds.t + 30.0 * s))
+    }
+
+    fn flit(&mut self, to: V2, perch: bool) {
+        let len = ((to - self.pos).len() / (FLUTTER * self.scale)).clamp(0.8, 7.0);
+        if (to.x - self.pos.x).abs() > 1.0 {
+            self.dir = (to.x - self.pos.x).signum();
+        }
+        self.set(State::Flit { from: self.pos, to, perch, away: false }, len);
+    }
+
+    fn flit_away(&mut self, w: &World) {
+        let side = if self.pos.x < w.bounds.center().x { -1.0 } else { 1.0 };
+        let x = if side < 0.0 { w.bounds.l - OFFSTAGE * self.scale } else { w.bounds.r + OFFSTAGE * self.scale };
+        let y = (self.pos.y - self.rng.range(60.0, 160.0) * self.scale).max(w.bounds.t - OFFSTAGE * self.scale);
+        let to = v2(x, y);
+        let len = ((to - self.pos).len() / (FLUTTER * 1.6 * self.scale)).clamp(1.0, 10.0);
+        self.dir = side;
+        self.set(State::Flit { from: self.pos, to, perch: false, away: true }, len);
+    }
+
+    fn butterfly(&mut self, w: &World, frightened: bool) {
+        let s = self.scale;
+        if let State::Flit { from, to, perch, away } = self.state {
+            let k = (self.t / self.len).min(1.0);
+            // A wavering, bobbing line: never straight, slowest near the ends.
+            let wobble = (PI * k).sin();
+            let bob = ((self.t * 6.3).sin() * 4.0 + (self.t * 2.1).sin() * 9.0) * s * wobble;
+            let sway = (self.t * 1.7).sin() * 6.0 * s * wobble;
+            self.pos = from.lerp(to, ease(k)) + v2(sway, bob);
+            // Never lower than where it comes from or goes to (not through the taskbar).
+            self.pos.y = self.pos.y.min(from.y.max(to.y));
+            if k >= 1.0 {
+                self.pos = to;
+                if away {
+                    self.gone = true;
+                } else if self.leaving {
+                    self.flit_away(w);
+                } else if perch {
+                    let len = self.rng.range(5.0, 16.0);
+                    self.set(State::Bask, len);
+                } else if self.rng.chance(0.45) {
+                    match self.perch(w, self.near) {
+                        Some(at) => self.flit(at, true),
+                        None => {
+                            let to = self.air_near(w);
+                            self.flit(to, false);
+                        }
+                    }
+                } else {
+                    let to = self.air_near(w);
+                    self.flit(to, false);
+                }
+            }
+            return;
+        }
+        // Resting.
+        let footing = w.platforms.iter().any(|p| (p.y - self.pos.y).abs() < 2.0 && self.pos.x >= p.x0 - 2.0 && self.pos.x <= p.x1 + 2.0);
+        if self.leaving {
+            self.flit_away(w);
+        } else if frightened || !footing {
+            self.steady = 0.0;
+            self.startle(w);
+        } else if self.t >= self.len {
+            let to = self.air_near(w);
+            self.flit(to, false);
+        }
+    }
+
     /// Advance. `cats`: where the cats that are up and about stand. `pointer`: the mouse.
     pub fn update(&mut self, dt: f32, w: &World, cats: &[V2], pointer: V2) {
         if self.gone {
@@ -267,6 +383,9 @@ impl Critter {
             return;
         }
         let s = self.scale;
+        if let Some(&c) = cats.first() {
+            self.near = c;
+        }
         let close = |range: f32| cats.iter().any(|c| (*c - self.pos).len() < range * s);
         let pointed = (pointer - (self.pos - v2(0.0, 6.0 * s))).len() < 12.0 * s;
         match self.species {
@@ -277,6 +396,10 @@ impl Critter {
             Species::Robin => {
                 let frightened = close(ROBIN_SHY) || (pointer - self.pos).len() < 30.0 * s;
                 self.robin(w, frightened);
+            }
+            Species::Butterfly => {
+                let frightened = close(BUTTERFLY_SHY) || (pointer - self.pos).len() < 22.0 * s;
+                self.butterfly(w, frightened);
             }
         }
     }
@@ -442,6 +565,12 @@ impl Critter {
             State::Peck if (self.t * 3.2) as u32 % 2 == 0 => art::ROBIN_PECK,
             State::Peck => art::ROBIN_STAND,
             State::Hop { .. } => art::ROBIN_HOP,
+            // About eight wingbeats a second.
+            State::Flit { .. } if (self.t * 16.0) as u32 % 2 == 0 => art::BUTTERFLY_UP,
+            State::Flit { .. } => art::BUTTERFLY_DOWN,
+            // In the sun the wings open and close slowly.
+            State::Bask if (self.t * 1.4).sin() > -0.2 => art::BUTTERFLY_OPEN,
+            State::Bask => art::BUTTERFLY_SHUT,
         }
     }
 
@@ -466,7 +595,7 @@ impl Critter {
 
     pub fn fps(&self) -> f32 {
         match self.state {
-            State::Fly { .. } | State::Hop { .. } => 30.0,
+            State::Fly { .. } | State::Hop { .. } | State::Flit { .. } => 30.0,
             State::Amble { .. } => 20.0,
             State::Curl => 4.0,
             _ => 10.0,
@@ -493,6 +622,8 @@ pub(crate) fn urges(c: &Ctx, since: &dyn Fn(Kind) -> f32) -> Option<(Kind, f32)>
         // Interesting, but a poke is enough for a long while.
         Species::Hedgehog => (!v.curled && since(Kind::Hedgehog) > 150.0).then_some((Kind::Hedgehog, 1.35 + c.me.curious * 0.4)),
         Species::Robin => (since(Kind::Birdwatch) > 45.0).then_some((Kind::Birdwatch, 1.35 + c.me.playful * 0.4)),
+        // Watched with great interest; once it has got away, a while of something else.
+        Species::Butterfly => (since(Kind::Butterfly) > 60.0).then_some((Kind::Butterfly, 1.3 + c.me.playful * 0.4)),
     }
 }
 
@@ -502,6 +633,7 @@ pub(crate) fn make(c: &mut Ctx, k: Kind, may_go: bool) -> Option<Box<dyn Act>> {
     Some(match (k, v.species) {
         (Kind::Hedgehog, Species::Hedgehog) => Box::new(Investigate::new(c.rng, may_go)),
         (Kind::Birdwatch, Species::Robin) => Box::new(Birdwatch::new(c.rng, may_go)),
+        (Kind::Butterfly, Species::Butterfly) => Box::new(Flutterwatch::new(c.rng, may_go)),
         _ => return None,
     })
 }
@@ -818,6 +950,145 @@ impl Act for Birdwatch {
     }
 }
 
+/// The butterfly: she follows it with her eyes (and her whole head), chatters, edges closer
+/// while it sits, and when it comes down within reach she sits up and bats at it. It always
+/// gets away.
+pub struct Flutterwatch {
+    stage: Fluttering,
+    t: f32,
+    /// Seconds altogether, and how long she keeps at it.
+    age: f32,
+    patience: f32,
+    may_go: bool,
+    swats: u32,
+    last: V2,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fluttering {
+    Watch,
+    Closer,
+    Swat,
+    Gaze,
+}
+
+/// How high (cm over her floor) and how far to the side a butterfly may be for a swat.
+const SWAT_HIGH: f32 = 45.0;
+const SWAT_FAR: f32 = 30.0;
+
+impl Flutterwatch {
+    pub fn new(rng: &mut Rng, may_go: bool) -> Flutterwatch {
+        Flutterwatch { stage: Fluttering::Watch, t: 0.0, age: 0.0, patience: rng.range(18.0, 40.0), may_go, swats: 0, last: v2(0.0, 0.0) }
+    }
+
+    fn next(&mut self, stage: Fluttering) {
+        self.stage = stage;
+        self.t = 0.0;
+    }
+}
+
+impl Act for Flutterwatch {
+    fn kind(&self) -> Kind {
+        Kind::Butterfly
+    }
+    fn calm(&self) -> bool {
+        false
+    }
+    fn update(&mut self, c: &mut Ctx) -> bool {
+        let v = c.s.sighting.filter(|v| v.species == Species::Butterfly);
+        if let Some(v) = v {
+            self.last = v.pos;
+        } else if self.stage != Fluttering::Gaze {
+            self.next(Fluttering::Gaze);
+        }
+        if !c.body.on_ground() {
+            return true;
+        }
+        if self.age == 0.0 {
+            c.body.stop();
+            face(c, self.last);
+            c.say(Call::Chatter, false);
+        }
+        self.t += c.dt;
+        self.age += c.dt;
+        let s = c.scale();
+        let gap = (self.last.x - c.body.pos.x).abs() / s;
+        let high = (c.body.pos.y - self.last.y) / s;
+        let resting = v.is_some_and(|v| !v.flying);
+        c.look_screen(self.last, 1.0);
+        c.d.ears = EarMode::Forward;
+        c.d.tail = TailMode::Twitch;
+        c.d.lids = 1.0;
+        c.d.arousal = 0.7;
+        if self.age > self.patience && self.stage != Fluttering::Gaze && self.stage != Fluttering::Swat {
+            self.next(Fluttering::Gaze);
+        }
+        match self.stage {
+            Fluttering::Watch => {
+                c.body.stop();
+                face(c, self.last);
+                c.d.pose = Pose::sit();
+                if gap < SWAT_FAR && (0.0..SWAT_HIGH).contains(&high) && self.swats < 3 && self.t > 0.6 {
+                    self.next(Fluttering::Swat);
+                } else if resting && gap > 90.0 && self.may_go && self.t > 2.0 {
+                    self.next(Fluttering::Closer);
+                }
+            }
+            Fluttering::Closer => {
+                // Edges up to it while it sits, low, and stops short.
+                if !resting || gap <= 60.0 || self.t > 10.0 {
+                    c.body.stop();
+                    self.next(Fluttering::Watch);
+                } else {
+                    if !c.body.busy_moving() {
+                        let Some(i) = c.body.platform(c.w) else { return false };
+                        let side = if c.body.pos.x < self.last.x { -1.0 } else { 1.0 };
+                        let x = c.w.platforms[i].clamp(self.last.x + side * 55.0 * s);
+                        if (x - c.body.pos.x).abs() < 3.0 * s {
+                            self.next(Fluttering::Watch);
+                            return true;
+                        }
+                        c.body.walk_to(x, Gait::Stalk);
+                    }
+                    c.walking();
+                    c.d.pose = Pose::crouch();
+                    c.d.tail = TailMode::Low;
+                }
+            }
+            Fluttering::Swat => {
+                // Up on her haunches, a paw up after it, once or twice.
+                face(c, self.last);
+                let k = (1.0 - ((self.t - 0.35) / 0.35).abs()).clamp(0.0, 1.0);
+                let mut p = Pose::sit();
+                crate::interact::reach_out(&mut p, k, 16.0);
+                p.neck.y += 1.5 * k;
+                c.d.pose = p;
+                c.d.direct_legs = true;
+                c.out.paw = Some((k, 10.0));
+                if self.t > 0.35 && self.t - c.dt <= 0.35 {
+                    self.swats += 1;
+                    c.out.poke = true;
+                    c.needs.play = (c.needs.play - 0.05).max(0.0);
+                }
+                if self.t > 0.8 {
+                    self.next(Fluttering::Watch);
+                }
+            }
+            Fluttering::Gaze => {
+                c.body.stop();
+                c.d.pose = Pose::sit();
+                c.d.tail = TailMode::Swish;
+                c.d.arousal = 0.4;
+                if self.t > 3.0 {
+                    c.out.next = Some(Box::new(RestAct::new(c.rng, Rest::Sit, 10.0)));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,9 +1192,64 @@ mod tests {
     }
 
     #[test]
+    fn a_butterfly_flutters_about_rests_on_something_and_is_never_caught() {
+        let w = world();
+        for seed in 1..8 {
+            let cat = v2(960.0, 1040.0);
+            let mut b = Critter::arrive(Species::Butterfly, &w, cat, if seed % 2 == 0 { 1.0 } else { -1.0 }, 90.0, seed);
+            assert!(b.flying());
+            let (mut t, mut rested, mut moves) = (0.0f32, 0.0f32, 0);
+            let mut was_flying = true;
+            while !b.gone() && t < 400.0 {
+                b.update(0.05, &w, &[cat], FAR);
+                t += 0.05;
+                if !b.flying() {
+                    rested += 0.05;
+                    let p = b.pos;
+                    assert!(w.platforms.iter().any(|q| (q.y - p.y).abs() < 2.0 && p.x >= q.x0 - 2.0 && p.x <= q.x1 + 2.0), "{p:?}");
+                }
+                moves += (was_flying != b.flying()) as u32;
+                was_flying = b.flying();
+                // In the air it stays up (never under the floor) and near the screen.
+                assert!(b.pos.y <= 1040.5, "{:?}", b.pos);
+            }
+            assert!(b.gone() && t > 90.0 && t < 300.0, "seed {seed}: {t}");
+            assert!(rested > 5.0 && moves >= 2, "seed {seed}: rested {rested}, {moves} changes");
+        }
+    }
+
+    #[test]
+    fn a_paw_or_the_pointer_sends_a_resting_butterfly_off_and_in_the_end_away() {
+        let w = world();
+        let cat = v2(960.0, 1040.0);
+        let mut b = Critter::arrive(Species::Butterfly, &w, cat, 1.0, 600.0, 3);
+        let mut t = 0.0;
+        while b.flying() || t < 1.0 {
+            b.update(0.05, &w, &[cat], FAR);
+            t += 0.05;
+            assert!(t < 200.0, "it never sat down");
+        }
+        b.update(0.05, &w, &[cat], b.pos + v2(5.0, -5.0));
+        assert!(b.flying(), "the pointer");
+        for _ in 0..3 {
+            for _ in 0..60 {
+                b.update(0.05, &w, &[cat], FAR);
+            }
+            b.poke(&w);
+        }
+        assert!(b.leaving(), "after four frights it has had enough");
+        let mut t = 0.0;
+        while !b.gone() {
+            b.update(0.05, &w, &[cat], FAR);
+            t += 0.05;
+            assert!(t < 30.0);
+        }
+    }
+
+    #[test]
     fn they_draw() {
         let w = world();
-        for species in [Species::Hedgehog, Species::Robin] {
+        for species in [Species::Hedgehog, Species::Robin, Species::Butterfly] {
             let mut c = Critter::arrive(species, &w, v2(960.0, 1040.0), -1.0, 60.0, 9);
             for _ in 0..50 {
                 c.update(0.1, &w, &[], FAR);
