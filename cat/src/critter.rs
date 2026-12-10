@@ -902,6 +902,25 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_shoos_them_a_hedgehog_curls_up_and_a_robin_flies_off() {
+        let w = world();
+        let mut h = Critter::arrive(Species::Hedgehog, &w, v2(960.0, 1040.0), -1.0, 300.0, 6);
+        for _ in 0..300 {
+            h.update(0.1, &w, &[], FAR);
+        }
+        assert!(!h.curled());
+        h.update(0.1, &w, &[], h.pos + v2(5.0, -10.0));
+        assert!(h.curled(), "{:?}", h.state);
+        let mut r = Critter::arrive(Species::Robin, &w, v2(960.0, 1040.0), 1.0, 300.0, 6);
+        for _ in 0..200 {
+            r.update(0.05, &w, &[], FAR);
+        }
+        assert!(!r.flying());
+        r.update(0.05, &w, &[], r.pos + v2(10.0, -10.0));
+        assert!(r.flying());
+    }
+
+    #[test]
     fn they_draw() {
         let w = world();
         for species in [Species::Hedgehog, Species::Robin] {
