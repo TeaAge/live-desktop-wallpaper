@@ -2,7 +2,7 @@
 //!
 //! cargo run --release -p windmill-cat --example life -- out.gif [scenario]
 //! Scenarios: play (feather, treat, petting, ball, picked up), laser, mouse, box, day (text
-//! timeline), sleep (she settles down for a long sleep; a pointer wakes her), moves (a table:
+//! timeline), held (picked up by the scruff and carried), sleep (she settles down for a long sleep; a pointer wakes her), moves (a table:
 //! how much each personality moves and sleeps; no GIF). CHARACTER=faul|ruhig|neugierig|
 //! verspielt|wild|zufall picks the personality, COAT and SEED the cat, LOOK=fell the drawn
 //! cat instead of the pixel one. With SHOT=3,9.5 the frames at those seconds are also written as PNG next to `out`.
@@ -178,6 +178,7 @@ fn main() {
     let total = match scenario.as_str() {
         "day" => 3600.0 * 3.0,
         "laser" => 40.0,
+        "held" => 18.0,
         "sleep" => 70.0,
         "mouse" | "box" => 60.0,
         _ => 75.0,
@@ -260,6 +261,32 @@ fn main() {
                     input.cursor = input.cursor + v2(1.5, -2.5);
                 }
                 if at(71.0) {
+                    input.button = false;
+                    cat.event(Event::Release(input.cursor), &input);
+                }
+            }
+            "held" => {
+                // Picked up by the scruff, carried about with a jerk or two, then put down.
+                if at(3.0) {
+                    let p = cat.pos();
+                    let s = cat.placement().scale;
+                    input.cursor = v2(p.x + 8.0 * s, p.y - 25.0 * s);
+                    input.button = true;
+                    cat.event(Event::Press(input.cursor), &input);
+                }
+                if (3.0..5.0).contains(&t) {
+                    input.cursor = input.cursor + v2(0.0, -1.5);
+                }
+                if (6.0..6.4).contains(&t) {
+                    input.cursor = input.cursor + v2(9.0, 0.0);
+                }
+                if (8.0..8.4).contains(&t) {
+                    input.cursor = input.cursor + v2(-9.0, 0.0);
+                }
+                if (10.0..13.0).contains(&t) {
+                    input.cursor = input.cursor + v2((t * 4.0).sin() * 3.0, 0.0);
+                }
+                if at(15.0) {
                     input.button = false;
                     cat.event(Event::Release(input.cursor), &input);
                 }

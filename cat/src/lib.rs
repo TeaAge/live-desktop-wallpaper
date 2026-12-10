@@ -26,6 +26,7 @@ pub mod math;
 pub mod model;
 pub mod mood;
 pub mod nav;
+pub mod pixels;
 pub mod play;
 pub mod png;
 pub mod pointer;
