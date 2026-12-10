@@ -556,6 +556,7 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Nose => tr("begrüßt ein anderes Tier mit der Nase", "is greeting another animal nose to nose"),
         Kind::Ignore => tr("schaut absichtlich weg", "is looking the other way on purpose"),
         Kind::Hiss => tr("faucht", "is hissing"),
+        Kind::Envy => tr("sieht neidisch beim Spielen zu", "is watching the play, a little envious"),
         Kind::Hedgehog => tr("beschnuppert einen Igel", "is sniffing at a hedgehog"),
         Kind::Birdwatch => tr("pirscht sich an einen Vogel heran", "is stalking a bird"),
         Kind::House => tr("ist beim Katzenhaus", "is at the cat house"),

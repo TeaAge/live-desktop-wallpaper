@@ -284,6 +284,8 @@ pub enum Kind {
     Hedgehog,
     /// Stalks a visiting bird.
     Birdwatch,
+    /// Watches another animal being played with, and wants a turn.
+    Envy,
     // With the things on the screen (see `interact`).
     /// Peeks down over a title bar.
     PeekOver,
@@ -323,7 +325,7 @@ pub enum Kind {
     Swat,
 }
 
-pub const KINDS: usize = 74;
+pub const KINDS: usize = 75;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -383,6 +385,7 @@ impl Kind {
         Kind::Sleep,
         Kind::Hedgehog,
         Kind::Birdwatch,
+        Kind::Envy,
         Kind::PeekOver,
         Kind::HangEdge,
         Kind::SlideDown,
@@ -486,6 +489,7 @@ impl Kind {
             Kind::Sleep => "sleep",
             Kind::Hedgehog => "hedgehog",
             Kind::Birdwatch => "birdwatch",
+            Kind::Envy => "envy",
             Kind::PeekOver => "peekover",
             Kind::HangEdge => "hangedge",
             Kind::SlideDown => "slidedown",
@@ -1849,7 +1853,7 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Hedgehog | Birdwatch | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
@@ -2004,6 +2008,8 @@ impl Brain {
             v.push((Kind::Greet, 2.0));
         }
         v.extend(crate::social::urges(c, now));
+        // A pang of envy is rare: once an hour at the most.
+        v.retain(|(k, _)| *k != Kind::Envy || self.since(Kind::Envy, now) > 3600.0);
         v.extend(crate::critter::urges(c, &|k| self.since(k, now)));
         v.extend(crate::scene::urges(c, &|k| self.since(k, now)));
         v.extend(crate::interact::urges(c, &|k| self.since(k, now)));
@@ -2179,7 +2185,7 @@ impl Brain {
                 Box::new(Poke::new(c.rng, c.body.dir))
             }
             Kind::Avoid => Box::new(Avoid::new()),
-            Kind::Notice | Kind::Approach | Kind::Nose | Kind::Ignore | Kind::Hiss => match crate::social::make(c, k) {
+            Kind::Notice | Kind::Approach | Kind::Nose | Kind::Ignore | Kind::Hiss | Kind::Envy => match crate::social::make(c, k) {
                 Some(a) => a,
                 // Nobody there any more: back to what she was doing.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),

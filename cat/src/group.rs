@@ -182,6 +182,38 @@ mod tests {
     }
 
     #[test]
+    fn she_watches_the_other_being_played_with_and_is_a_little_envious_but_not_often() {
+        use crate::toys::ToyKind;
+        let (mut envious, mut total_time) = (0, 0.0f32);
+        for seed in 40..46 {
+            let mut g = two(seed, "0.9,0.6,0", "0.9,0.6,0");
+            let mut i = input(NOW);
+            let mut last = Kind::Rest;
+            let mut played = 0.0f32;
+            // Someone plays with cat 2 every ten minutes for as long as the game lasts.
+            for step in 0..(7200.0 / 0.1) as usize {
+                i.now += 0.1;
+                if step % 6000 == 5 {
+                    g.get_mut(2).unwrap().event(Event::Play(ToyKind::Feather), &i);
+                }
+                g.update(0.1, &i);
+                let (a, b) = (g.get(1).unwrap(), g.get(2).unwrap());
+                if b.playing() {
+                    played += 0.1;
+                }
+                if a.activity() == Kind::Envy && last != Kind::Envy {
+                    envious += 1;
+                }
+                last = a.activity();
+            }
+            total_time += played;
+        }
+        assert!(total_time > 600.0, "the game was on for {total_time} s");
+        // Over twelve hours of play: sometimes, never a habit.
+        assert!(envious >= 1 && envious <= 12, "{envious}");
+    }
+
+    #[test]
     fn friends_greet_nose_to_nose_and_never_hiss() {
         let mut met = 0;
         for seed in [3, 4, 5] {

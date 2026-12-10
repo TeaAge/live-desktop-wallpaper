@@ -75,6 +75,9 @@ touches noses, ignores the other, or hisses and backs off, depending on mood, ch
 well they know each other (strangers are cautious; the bond is kept in each cat's memory as
 `bindung_<id>=…` lines and grows over the days). This sits beside the meetings the host
 arranges (`encounter.rs`: resting together, grooming, taking turns chasing, keeping apart).
+When one cat is being played with and another who knows her is not, the other may watch with a lashing
+tail (activity `Envy`) and then either push in or turn her back, offended; at most once an hour.
+Visiting neighbours, strangers, a hedgehog and a robin are described under "Visitors".
 `scene.rs` is a map of a cat-themed wallpaper (houses, scratching post, tree levels, beds) that a
 host can give her with `Cat::set_scene`; the wallpaper does not feed one yet. The examples
 `meet` and `home` render these (`cargo run --release -p windmill-cat --example meet -- out`).
