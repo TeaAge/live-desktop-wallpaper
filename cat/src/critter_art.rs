@@ -42,6 +42,10 @@ fn colour(c: u8) -> Option<[u8; 3]> {
         b'q' => [208, 156, 98],
         b's' => [186, 170, 146],
         b'v' => [138, 124, 108],
+        // The firefly: its light, the soft glow round it, its dark body.
+        b'Y' => [238, 255, 150],
+        b'i' => [168, 214, 92],
+        b'e' => [70, 60, 46],
         _ => return None,
     })
 }
@@ -309,8 +313,28 @@ pub const SNAIL_PEEK: Art = &[
     "..vvvvvvvsss.",
 ];
 
+// ---- the firefly ------------------------------------------------------------------------------
+
+/// Its light on, glowing round its tail; the head a dark speck in front.
+pub const FIREFLY_GLOW: Art = &[
+    "..ii...",
+    ".iYYiek",
+    "iYYYYi.",
+    ".iYYi..",
+    "..ii...",
+];
+
+/// Its light off: hardly more than a speck.
+pub const FIREFLY_DARK: Art = &[
+    ".......",
+    "...eek.",
+    "..ee...",
+    ".......",
+    ".......",
+];
+
 /// Every picture, with a name, for tests and previews.
-pub const ALL: [(&str, Art); 20] = [
+pub const ALL: [(&str, Art); 22] = [
     ("hedgehog walk", HEDGEHOG_WALK_A),
     ("hedgehog step", HEDGEHOG_WALK_B),
     ("hedgehog sniff", HEDGEHOG_SNIFF),
@@ -331,6 +355,8 @@ pub const ALL: [(&str, Art); 20] = [
     ("snail feelers", SNAIL_FEEL),
     ("snail shell", SNAIL_SHELL),
     ("snail peek", SNAIL_PEEK),
+    ("firefly", FIREFLY_GLOW),
+    ("firefly dark", FIREFLY_DARK),
 ];
 
 /// The picture as a frame of the cats' size, standing on their foot point, so that it is
@@ -361,7 +387,9 @@ mod tests {
             assert!(art.len() < FOOT.1 as usize && art[0].len() < 2 * FOOT.0 as usize, "{name}: too big");
             let f = frame(art);
             let drawn = f.px.chunks_exact(4).filter(|p| p[3] > 0).count();
-            assert!(drawn > 25, "{name}: {drawn}");
+            // Something to see; a firefly is meant to be a speck.
+            let least = if name.starts_with("firefly") { 4 } else { 25 };
+            assert!(drawn > least, "{name}: {drawn}");
         }
     }
 }
