@@ -809,6 +809,7 @@ extern "system" {
     pub fn DragAcceptFiles(hwnd: HWND, accept: BOOL);
     pub fn DragQueryFileW(drop: HANDLE, index: u32, file: *mut u16, len: u32) -> u32;
     pub fn DragFinish(drop: HANDLE);
+    pub fn SHGetKnownFolderPath(id: *const GUID, flags: u32, token: HANDLE, path: *mut *mut u16) -> i32;
 }
 
 #[link(name = "ole32")]
