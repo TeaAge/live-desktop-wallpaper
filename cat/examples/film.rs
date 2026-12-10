@@ -131,6 +131,11 @@ fn main() {
 const FLOOR: f32 = 1040.0;
 const VIEW: (usize, usize) = (420, 260);
 
+/// The view, or the size the VIEW variable gives ("w,h").
+fn view() -> (usize, usize) {
+    std::env::var("VIEW").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or(VIEW)
+}
+
 /// One screen with a window on the taskbar.
 fn desk() -> Desk {
     Desk {
@@ -140,7 +145,7 @@ fn desk() -> Desk {
 }
 
 fn fill(frame: &mut [u8], at: (f32, f32), r: Rect, c: [u8; 3]) {
-    let (w, h) = VIEW;
+    let (w, h) = view();
     for y in (r.t - at.1).max(0.0) as usize..((r.b - at.1).max(0.0) as usize).min(h) {
         for x in (r.l - at.0).max(0.0) as usize..((r.r - at.0).max(0.0) as usize).min(w) {
             frame[(y * w + x) * 4..][..3].copy_from_slice(&c);
@@ -231,8 +236,8 @@ fn screen(out: &str, kind: Kind) {
             break;
         }
         cam = cam.lerp(cat.pos(), 0.15);
-        let at = ((cam.x - VIEW.0 as f32 * 0.5).round(), (cam.y - VIEW.1 as f32 * 0.65).round().min(1080.0 - VIEW.1 as f32));
-        let mut frame = vec![0u8; VIEW.0 * VIEW.1 * 4];
+        let at = ((cam.x - view().0 as f32 * 0.5).round(), (cam.y - view().1 as f32 * 0.65).round().min(1080.0 - view().1 as f32));
+        let mut frame = vec![0u8; view().0 * view().1 * 4];
         for px in frame.chunks_exact_mut(4) {
             px.copy_from_slice(&[226, 228, 234, 255]);
         }
@@ -252,12 +257,12 @@ fn screen(out: &str, kind: Kind) {
             for yy in 0..img.h {
                 for xx in 0..img.w {
                     let (sx, sy) = (p.0 + xx as i32 - at.0 as i32, p.1 + yy as i32 - at.1 as i32);
-                    if sx < 0 || sy < 0 || sx >= VIEW.0 as i32 || sy >= VIEW.1 as i32 {
+                    if sx < 0 || sy < 0 || sx >= view().0 as i32 || sy >= view().1 as i32 {
                         continue;
                     }
                     let s = &img.px[(yy * img.w + xx) * 4..][..4];
                     let a = s[3] as u32;
-                    let o = &mut frame[(sy as usize * VIEW.0 + sx as usize) * 4..][..4];
+                    let o = &mut frame[(sy as usize * view().0 + sx as usize) * 4..][..4];
                     for c in 0..3 {
                         o[c] = (s[2 - c] as u32 + o[c] as u32 * (255 - a) / 255).min(255) as u8;
                     }
@@ -274,8 +279,9 @@ fn screen(out: &str, kind: Kind) {
     assert!(!frames.is_empty(), "she never did it");
     if out.ends_with(".png") {
         // Contact sheet: twelve moments spread over it.
-        let n = 12.min(frames.len());
-        let (w, h, cols) = (VIEW.0, VIEW.1, 4);
+        let n: usize = std::env::var("SHOTS").ok().and_then(|s| s.parse().ok()).unwrap_or(12).min(frames.len());
+        let cols = std::env::var("COLS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+        let (w, h) = (view().0, view().1);
         let rows = n.div_ceil(cols);
         let mut sheet = vec![0u8; w * cols * h * rows * 4];
         for i in 0..n {
@@ -288,7 +294,7 @@ fn screen(out: &str, kind: Kind) {
         }
         std::fs::write(out, windmill_cat::png::encode_rgba(w * cols, h * rows, &sheet)).unwrap();
     } else {
-        std::fs::write(out, windmill_cat::gif::encode(VIEW.0, VIEW.1, &frames, 5)).unwrap();
+        std::fs::write(out, windmill_cat::gif::encode(view().0, view().1, &frames, 5)).unwrap();
     }
     eprintln!("{} frames", frames.len());
 }

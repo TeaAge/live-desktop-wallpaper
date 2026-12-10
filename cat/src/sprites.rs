@@ -7,7 +7,8 @@
 //! that decides how they look lives here and both use it: the coats, which frame shows what and
 //! how fast, the dimming at night and the shadow.
 
-use crate::anim::Gait;
+use crate::anim::{Gait, TailMode};
+use crate::pixels::Expr;
 use crate::brain::Kind;
 use crate::rig::Pose;
 
@@ -26,9 +27,23 @@ pub enum Clip {
     Sleep2,
     Stretching,
     Walk,
+    // Made from the pack's own pixels (see `pixels`).
+    /// Side-on sitting, the front paws treading in turn.
+    Knead,
+    /// Facing the viewer, the tail swishing: flat, tip up, more of it up.
+    SitTail,
+    /// Facing the viewer, the head sunk a row: nodding off.
+    Nod,
+    /// Facing the viewer, the head tilted: to her right, to her left.
+    Tilt,
+    /// Held up by the scruff, swaying: to the left, still, to the right. Hung from the foot point.
+    Held,
 }
 
+/// The pack's strips; the made ones come after them.
 const CLIPS: usize = 12;
+/// All strips.
+const ALL_CLIPS: usize = 17;
 pub const CELL: usize = 50;
 /// Where her feet touch the ground in a cell (the pack draws every cat standing on row 31).
 pub const FOOT: (i32, i32) = (25, 32);
@@ -190,12 +205,16 @@ pub struct Frame {
 
 pub struct Sprites {
     clips: Vec<Vec<Frame>>,
+    /// Where the face is in each frame (see `pixels`).
+    faces: Vec<Vec<crate::pixels::Face>>,
 }
 
 impl Sprites {
     pub fn load(tint: Tint) -> Result<Sprites, String> {
         let strips = &PACK[tint.cat.min(5)];
-        let mut clips = Vec::with_capacity(CLIPS);
+        let mut clips = Vec::with_capacity(ALL_CLIPS);
+        // The colours of the idle picture as the pack has them, for the drawn pictures.
+        let mut idle_colours: Vec<[u8; 3]> = Vec::new();
         for (i, s) in strips.iter().enumerate() {
             // A missing strip borrows the idle one.
             let data = s.or(strips[0]).ok_or("Sprites fehlen")?;
@@ -212,6 +231,9 @@ impl Sprites {
                         if s[3] < 128 {
                             continue;
                         }
+                        if i == 0 && f == 0 && !idle_colours.contains(&[s[0], s[1], s[2]]) {
+                            idle_colours.push([s[0], s[1], s[2]]);
+                        }
                         let c = shift([s[0], s[1], s[2]], &tint);
                         out[(y * CELL + x) * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
                     }
@@ -220,7 +242,39 @@ impl Sprites {
             }
             clips.push(frames);
         }
-        Ok(Sprites { clips })
+        let eyes = crate::pixels::eye_colours(clips[Clip::Laying as usize].last().ok_or("Laying")?, &clips[Clip::Sleep1 as usize][0]);
+        let front = |clips: &Vec<Vec<Frame>>| crate::pixels::find_face(&clips[Clip::Sitting as usize][0], &eyes, true);
+        let side_sit = &clips[SIDE_SIT.0 as usize][SIDE_SIT.1 + 1];
+        let knead = (0..2).map(|i| crate::pixels::knead(side_sit, i)).collect();
+        let sit = &clips[Clip::Sitting as usize][0];
+        let sit_tail = (0..3).map(|k| crate::pixels::sit_tail(sit, k)).collect();
+        let face = front(&clips);
+        let nod = vec![crate::pixels::head_moved(sit, &face, 1, 0)];
+        let tilt = vec![crate::pixels::head_moved(sit, &face, 0, -1), crate::pixels::head_moved(sit, &face, 0, 1)];
+        let colours: Vec<[u8; 3]> = idle_colours.iter().map(|&c| shift(c, &tint)).collect();
+        let held = [-1, 0, 1].iter().map(|&sway| crate::pixels::held(tint.cat, &colours, sway)).collect();
+        clips.extend([knead, sit_tail, nod, tilt, held]);
+        debug_assert_eq!(clips.len(), ALL_CLIPS);
+        let faces = clips
+            .iter()
+            .enumerate()
+            .map(|(i, frames)| {
+                let front = [Clip::Sitting, Clip::Lick1, Clip::SitTail, Clip::Nod, Clip::Tilt].iter().any(|&c| c as usize == i);
+                frames.iter().map(|f| crate::pixels::find_face(f, &eyes, front)).collect()
+            })
+            .collect();
+        Ok(Sprites { clips, faces })
+    }
+
+    /// Where her face is in a frame.
+    pub fn face(&self, clip: Clip, i: usize) -> &crate::pixels::Face {
+        let c = &self.faces[clip as usize];
+        &c[i % c.len()]
+    }
+
+    /// A frame with an expression laid over it (eyes shut, mouth open, …).
+    pub fn expressed(&self, clip: Clip, i: usize, e: crate::pixels::Expr) -> Frame {
+        crate::pixels::express(self.frame(clip, i), self.face(clip, i), e)
     }
 
     /// The pack cat of a coat (see `coat::COATS`), in her colours.
@@ -325,6 +379,30 @@ pub struct Show {
     /// On the side of a window: climbing up (true) or down.
     pub climb: Option<bool>,
     pub held: bool,
+    /// The held cat's swing in the picture as drawn (facing right), −1 (lower body towards her
+    /// back) to 1.
+    pub swing: f32,
+    /// Her face, read from the animated pose: blinks, yawns, a lick of the nose, ears laid back.
+    pub expr: Expr,
+    /// The head sunk (nodding off, a sneeze) or tilted (−1, 0, 1), from the pose.
+    pub nod: bool,
+    pub tilt: i8,
+    /// What the tail is doing.
+    pub tail: TailMode,
+}
+
+impl Show {
+    /// Still, sitting and awake: the plain picture with nothing going on.
+    pub fn still(posture: Posture, kind: Kind) -> Show {
+        Show { posture, kind, asleep: false, deep: false, speed: 0.0, gait: Gait::Walk, air: false, climb: None, held: false, swing: 0.0, expr: Expr::default(), nod: false, tilt: 0, tail: TailMode::Posture }
+    }
+}
+
+/// What the face shows, read from the animated pose.
+pub fn expr_of(p: &Pose) -> Expr {
+    let flat = (p.ears[0].flat + p.ears[1].flat) * 0.5;
+    let mouth = if p.mouth > 0.55 { 2 } else if p.mouth > 0.22 && p.tongue < 0.45 { 1 } else { 0 };
+    Expr { shut: p.eyes[0].max(p.eyes[1]) < 0.28, mouth, tongue: mouth == 0 && p.tongue > 0.45, ears_back: flat > 0.3 }
 }
 
 /// How a frame is laid down: turned a quarter (+1 clockwise, −1 the other way) and mirrored.
@@ -333,6 +411,8 @@ pub struct Pick {
     pub clip: Clip,
     pub frame: usize,
     pub turn: i8,
+    /// Laid over the frame.
+    pub expr: Expr,
 }
 
 #[derive(Default)]
@@ -355,14 +435,16 @@ impl Animator {
         self.meow = (self.meow - dt).max(0.0);
         let pick = |clip: Clip, fps: f32, t: f32| (clip, (t * fps) as usize % sp.len(clip).max(1));
         // Lying down and getting up play the lie-down strip.
-        let lie_now = s.posture == Posture::Lie && !s.air && s.climb.is_none() && !s.held && s.speed < 4.0;
+        // Kneading she sits up side-on, so there is no lying down to show.
+        let lie_now = s.posture == Posture::Lie && s.kind != Kind::Knead && !s.air && s.climb.is_none() && !s.held && s.speed < 4.0;
         if lie_now != self.lying {
             self.lying = lie_now;
             self.laying = if lie_now { 0.0001 } else { -0.0001 };
         }
         let (clip, frame, turn) = if s.held {
-            // Dangling by the scruff: the idle cat turned head up.
-            (Clip::Idle, 0, -1)
+            // Dangling by the scruff, the lower body swinging.
+            let sway = if s.swing > 0.15 { 1 } else if s.swing < -0.15 { -1 } else { 0 };
+            (Clip::Held, (sway + 1) as usize, 0)
         } else if let Some(up) = s.climb {
             let (c, f) = pick(Clip::Walk, 10.0, self.t);
             (c, f, if up { -1 } else { 1 })
@@ -378,25 +460,26 @@ impl Animator {
             let (c, f) = sp.show(act, self.laying.abs());
             self.laying += dt * self.laying.signum();
             (c, f, 0)
-        } else if self.meow > 0.0 {
+        } else if self.meow > 0.0 && s.posture != Posture::Sit {
+            // Sitting, she faces the viewer and only opens her mouth (see below).
             let (c, f) = sp.show(Act::Meow, 0.55 - self.meow);
             (c, f, 0)
         } else if let Some((clip, fps)) = match s.kind {
             Kind::Rake | Kind::BunnyKick | Kind::RollInvite => Some((Clip::Stretching, 8.0)),
             Kind::EarScratch | Kind::Shake => Some((Clip::Itch, 9.0)),
-            Kind::Sneeze | Kind::Bunt => Some((Clip::Meow, 6.0)),
-            Kind::NoseLick => Some((Clip::Lick1, 7.0)),
             Kind::TailChase => Some((Clip::Run, 9.0)),
             Kind::Peek => Some((Clip::Idle, 4.0)),
-            // No yawn picture: the open-mouthed meow is the closest. The mote hunt is the idle head-turning.
-            Kind::Yawn => Some((Clip::Meow, 4.0)),
+            // The mote hunt is the idle head-turning.
             Kind::Mote => Some((Clip::Idle, 6.0)),
-            Kind::Wiggle | Kind::Tap => Some((Clip::Idle, 6.0)),
+            Kind::Wiggle => Some((Clip::Idle, 6.0)),
             Kind::Scoot => Some((Clip::Itch, 6.0)),
+            // Treading with the front paws, slowly.
+            Kind::Knead if s.posture != Posture::Stand => Some((Clip::Knead, 2.6)),
+            // Rubbing her head along: the idle head movements, eyes shut (from the pose).
+            Kind::Bunt | Kind::RubPointer => Some((Clip::Idle, 5.0)),
             // With the things on the screen: the closest the pack has.
             Kind::HangEdge => Some((Clip::Walk, 6.0)),
             Kind::ScratchFrame => Some((Clip::Stretching, 8.0)),
-            Kind::RubPointer => Some((Clip::Meow, 3.0)),
             _ => None,
         } {
             let (clip, frame) = pick(clip, fps, self.t);
@@ -417,17 +500,46 @@ impl Animator {
                     Posture::Stand => Act::Idle,
                 };
                 let (clip, frame) = sp.show(act, self.t);
-                (clip, frame, 0)
+                match (clip, act) {
+                    // Sitting facing the viewer: the head nods or tilts, the tail swishes.
+                    (Clip::Sitting, Act::Sit) => {
+                        let swish: &[usize] = match s.tail {
+                            TailMode::Swish => &[0, 1, 2, 2, 1, 0, 0, 0],
+                            TailMode::Lash => &[0, 1, 2, 1],
+                            TailMode::Twitch => &[0, 0, 1, 0, 1, 0],
+                            _ => &[0],
+                        };
+                        if s.nod && s.expr.mouth == 0 {
+                            (Clip::Nod, 0, 0)
+                        } else if s.tilt != 0 && s.expr.mouth == 0 {
+                            (Clip::Tilt, (s.tilt > 0) as usize, 0)
+                        } else if swish.len() > 1 {
+                            let fps = if s.tail == TailMode::Lash { 7.0 } else { 3.0 };
+                            (Clip::SitTail, swish[(self.t * fps) as usize % swish.len()], 0)
+                        } else {
+                            (clip, frame, 0)
+                        }
+                    }
+                    // A yawn standing: the open-mouthed picture, eyes shut.
+                    (Clip::Idle, _) if s.expr.mouth == 2 => (Clip::Meow, 2, 0),
+                    _ => (clip, frame, 0),
+                }
             }
         };
         if self.clip != Some(clip) {
             self.clip = Some(clip);
-            if !matches!(clip, Clip::Walk | Clip::Run | Clip::Sleep1 | Clip::Sleep2 | Clip::Lick1 | Clip::Lick2 | Clip::Itch) {
+            if !matches!(clip, Clip::Walk | Clip::Run | Clip::Sleep1 | Clip::Sleep2 | Clip::Lick1 | Clip::Lick2 | Clip::Itch | Clip::Sitting | Clip::SitTail | Clip::Nod | Clip::Tilt) {
                 self.t = 0.0;
             }
         }
         self.t += dt;
-        Pick { clip, frame, turn }
+        // The face is laid over standing, sitting and lying pictures, not over a run or a jump.
+        let calm = s.speed <= 4.0 && !s.air && s.climb.is_none() && !s.held;
+        let mut expr = if calm { s.expr } else { Expr::default() };
+        if self.meow > 0.0 && expr.mouth == 0 {
+            expr.mouth = 1;
+        }
+        Pick { clip, frame, turn, expr }
     }
 }
 

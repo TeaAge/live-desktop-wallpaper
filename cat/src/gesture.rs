@@ -219,6 +219,8 @@ impl Act for Gesture {
             Kind::Bunt => {
                 c.d.tail = TailMode::Up;
                 c.out.purr = 0.3;
+                // Eyes shut while she rubs her head along.
+                c.d.lids = 0.15;
             }
             Kind::Bask | Kind::Fit => {
                 c.d.lids = 0.24;

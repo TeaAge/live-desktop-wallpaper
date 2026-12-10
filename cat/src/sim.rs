@@ -199,6 +199,8 @@ pub struct Cat {
     turn: Option<i8>,
     paw: Option<(f32, f32)>,
     droop: f32,
+    /// What the tail does this frame (for the pixel look).
+    tail: crate::anim::TailMode,
     untouchable: bool,
     /// Her paw met the pointer this frame.
     nudge: Option<Nudge>,
@@ -261,6 +263,7 @@ impl Cat {
             turn: None,
             paw: None,
             droop: 0.0,
+            tail: crate::anim::TailMode::Posture,
             untouchable: false,
             nudge: None,
             sighting: None,
@@ -1073,6 +1076,7 @@ impl Cat {
                 d.speed = 0.0;
             }
             self.asleep = self.brain.act.asleep();
+            self.tail = d.tail;
             self.pose = self.anim.update(dt, &d);
         }
         self.last_call = last_call;
@@ -1188,6 +1192,18 @@ impl Cat {
                 _ => None,
             },
             held: self.body.held(),
+            // The picture is mirrored when she faces left, so its swing is too.
+            swing: self.body.swing() * self.body.dir.signum(),
+            expr: crate::sprites::expr_of(&self.pose),
+            // The head sinks while she nods off, jerks down in a sneeze, or is lowered to look
+            // at something below her (a lower pitch is further down).
+            nod: match self.brain.act.kind() {
+                Kind::Doze => self.pose.eyes[0] < 0.28,
+                Kind::Sneeze => self.pose.mouth > 0.5,
+                _ => self.pose.head_pitch < -0.4 && self.pose.mouth < 0.2,
+            },
+            tilt: if self.pose.head_roll > 0.3 { 1 } else if self.pose.head_roll < -0.3 { -1 } else { 0 },
+            tail: self.tail,
         };
         // No shadow when there is nothing under her feet.
         let hanging = self.shift.y > 6.0 * self.pl.scale || self.turn.is_some();
@@ -1337,7 +1353,9 @@ impl Cat {
                 let (clip, i) = crate::sprites::SIDE_SIT;
                 let pawing = self.paw.filter(|p| p.0 > 0.12 && pick.clip == crate::sprites::Clip::Sitting).map(|p| crate::sprites::paw(sp.frame(clip, i), p.0, p.1));
                 let drooping = (self.droop > 0.1).then(|| crate::sprites::droop(sp.frame(pick.clip, pick.frame), self.droop));
-                let frame = dreaming.as_ref().or(pawing.as_ref()).or(drooping.as_ref()).unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
+                // Her face (blinks, a yawn, …) over the picture she shows.
+                let expressed = (dreaming.is_none() && pawing.is_none() && drooping.is_none() && !pick.expr.none()).then(|| sp.expressed(pick.clip, pick.frame, pick.expr));
+                let frame = dreaming.as_ref().or(pawing.as_ref()).or(drooping.as_ref()).or(expressed.as_ref()).unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
                 let (w, h, foot) = crate::sprites::compose_lit(frame, zoom, left, pick.turn, self.light, &mut self.img.px);
                 self.img.w = w;
                 self.img.h = h;
