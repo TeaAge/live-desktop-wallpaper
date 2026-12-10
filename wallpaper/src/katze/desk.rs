@@ -10,7 +10,7 @@ use crate::win32::*;
 use windmill_cat::world::{Desk, Monitor, Rect, Window};
 
 /// Centimetres of cat per pixel at 100 % (96 DPI) and size 1.
-pub const PX_PER_CM: f32 = 2.4;
+pub const PX_PER_CM: f32 = windmill_cat::sprites::PX_PER_CM;
 
 const SHELL_CLASSES: &[&str] = &[
     "Progman",

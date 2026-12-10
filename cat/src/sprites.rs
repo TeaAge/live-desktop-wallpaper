@@ -746,6 +746,24 @@ pub fn zzz(px: &mut Vec<u8>, w: usize, block: usize, head_x: i32, towards: i32, 
     rows
 }
 
+/// Screen pixels per centimetre of the cat at size 1.0 and 100 % display scaling. The desktop
+/// host and the cat house both start from this number, so their cats come out the same size.
+pub const PX_PER_CM: f32 = 2.4;
+
+/// How many screen pixels one pixel of the pack's art covers, for a cat whose scale is `scale`
+/// screen pixels per centimetre (`size * PX_PER_CM * dpi / 96`). The pack draws a cat about 22
+/// pixels long for her ~50 cm. Always a whole number, so the art is never smoothed or cut at
+/// half pixels. The desktop cat and the cat house room both take their zoom from here.
+pub fn sprite_zoom(scale: f32) -> usize {
+    ((scale / 0.45).round() as usize).clamp(2, 12)
+}
+
+/// The same zoom from the settings: the `groesse` size factor and the display scaling
+/// (1.0 = 96 dpi).
+pub fn zoom_for(size: f32, display_scale: f32) -> usize {
+    sprite_zoom(size * PX_PER_CM * display_scale)
+}
+
 /// Lay a frame into `out` (premultiplied BGRA, as the window wants it), `zoom` times enlarged
 /// without smoothing, mirrored when she faces left and turned as `turn` says. Returns the
 /// image size and where the foot point ended up in it.

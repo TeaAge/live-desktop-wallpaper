@@ -1500,6 +1500,7 @@ impl App {
             intent,
             coat: self.cat.settings.coat % COATS.len(),
             mood,
+            size: Request::size_words(self.cfg.size),
             memory: self.cat.house_memory,
         });
     }

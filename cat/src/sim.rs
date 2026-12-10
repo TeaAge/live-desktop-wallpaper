@@ -1163,7 +1163,7 @@ impl Cat {
     /// Sprite pixels per screen pixel... the other way round: how much a pack pixel is
     /// enlarged. The pack draws a cat about 22 pixels long for her ~50 cm.
     fn sprite_zoom(&self) -> usize {
-        ((self.pl.scale / 0.45).round() as usize).clamp(2, 12)
+        crate::sprites::sprite_zoom(self.pl.scale)
     }
 
     fn choose_sprite(&mut self, dt: f32, hour: f32) {

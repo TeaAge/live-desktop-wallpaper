@@ -36,8 +36,14 @@ While the cat house wallpaper is running, she is also dimmed in the evening and 
 room is. The six house cats wear the red tabby, black, Siamese, tabby-and-white, calico and gray
 tabby coats from the menu.
 
-Their size can still differ: the room's pixels depend on the height of the monitor, hers on the
-Windows display scaling and `groesse`.
+Their size is the same too: the room's pixels are as big as hers (`sprite_zoom` in
+`cat/src/sprites.rs`, from the `groesse` setting and the display scaling), so on a 1440p monitor at 100 %
+both are drawn at 5 screen pixels per pixel of art. The cat house is built as big as she is: a
+smaller cat or a bigger screen gives a bigger room with more wall, floor and furniture, a bigger
+cat a smaller one, and the houses, doors, levels of the cat tree and beds always fit the cats. Her size setting
+reaches the room in the hand-over packets (`size` in `Request`). Only when the screen is too small
+for a room at her size (it needs 128 rows and 232 columns of art) the room's cats are drawn
+somewhat smaller than hers.
 
 ![In each pair a cat of the house and the desktop cat of the same coat, by day and at night](cats-match.png)
 

@@ -2613,6 +2613,10 @@ impl App {
                         map: room.interaction_map(r.left, r.top),
                     });
                 }
+                // The room is built at the size of the cat who may live there (see `CatHouse`).
+                if let Some(r) = request {
+                    s.redraw |= room.set_cat_size(r.size_factor()) && s.playing;
+                }
                 let desired = request.filter(|r| {
                     r.intent != HouseIntent::Offer && r.room == id && (s.playing || active) && shown.is_none_or(|visible| visible == id)
                 });
