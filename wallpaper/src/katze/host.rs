@@ -582,6 +582,12 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::RubPointer => tr("reibt sich am Mauszeiger", "is rubbing against the pointer"),
         Kind::AwaitPointer => tr("wartet auf deine Aufmerksamkeit", "is waiting for your attention"),
         Kind::Swat => tr("haut nach dem Mauszeiger", "is swatting at the pointer"),
+        Kind::HeadTilt => tr("legt den Kopf schief", "is tilting her head"),
+        Kind::Blep => tr("hat die Zunge vergessen", "forgot her tongue out"),
+        Kind::SilentMeow => tr("miaut stumm", "is meowing silently"),
+        Kind::Flehmen => tr("zieht eine Geruchsgrimasse", "is pulling a smelling face"),
+        Kind::PawShake => tr("schüttelt eine Pfote", "is shaking a paw"),
+        Kind::TailWrap => tr("sitzt mit Schwanz um die Pfoten", "is sitting with her tail round her paws"),
     }
 }
 

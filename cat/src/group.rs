@@ -283,9 +283,10 @@ mod tests {
 
     #[test]
     fn meetings_vary_and_a_pair_does_not_repeat_itself() {
-        // Different pairs (and the same pair on another day) do not play the same scene.
+        // Different pairs (and the same pair on another day) do not play the same scene: at
+        // least half of two dozen pairs meet in a way of their own.
         let mut scenes = std::collections::HashSet::new();
-        for seed in 40..46 {
+        for seed in 40..64 {
             let mut g = two(seed, "0,0,0", "0,0,0");
             let mut order = Vec::new();
             run(&mut g, 3.0 * 3600.0, 0.25, |g| {
@@ -297,7 +298,7 @@ mod tests {
             assert!(order.len() >= 4, "seed {seed}: {order:?}");
             scenes.insert(order.iter().take(12).map(|k| k.name()).collect::<Vec<_>>().join(","));
         }
-        assert!(scenes.len() >= 4, "{scenes:?}");
+        assert!(scenes.len() >= 12, "{scenes:?}");
     }
 
     #[test]

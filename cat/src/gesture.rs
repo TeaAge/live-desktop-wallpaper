@@ -32,6 +32,11 @@ impl Gesture {
             Kind::Tap => rng.range(3.5, 7.0),
             Kind::Scoot => rng.range(2.5, 4.5),
             Kind::Sneeze | Kind::Shake | Kind::NoseLick => rng.range(0.65, 1.6),
+            Kind::HeadTilt => rng.range(1.8, 3.4),
+            Kind::Blep => rng.range(4.0, 9.0),
+            Kind::SilentMeow | Kind::Flehmen => rng.range(1.6, 2.6),
+            Kind::PawShake => rng.range(1.4, 2.2),
+            Kind::TailWrap => rng.range(10.0, 25.0),
             _ => rng.range(2.0, 4.0),
         };
         Self { kind, t: 0.0, duration, rate: rng.range(0.85, 1.25), side: if rng.chance(0.5) { -1.0 } else { 1.0 }, beat: 0 }
@@ -141,6 +146,44 @@ impl Gesture {
             }
             Kind::Tap => Pose::sit().lerp(&Pose::paw_tap((t * TAU * 1.8).sin(), self.side), k),
             Kind::Scoot => Pose::sit().lerp(&Pose::scoot((t * TAU * 1.3).sin()), k),
+            Kind::HeadTilt => {
+                // Over to one side; in a longer one, over to the other side as well.
+                let other = self.duration > 2.6 && self.t > self.duration * 0.55;
+                let mut p = Pose::sit();
+                p.head_roll = 0.5 * k * if other { -self.side } else { self.side };
+                p.head_pitch = 0.05 * k;
+                p
+            }
+            Kind::Blep => {
+                let mut p = Pose::sit();
+                p.mouth = 0.06 * k;
+                p.tongue = 0.6 * k;
+                p
+            }
+            Kind::SilentMeow => {
+                // The mouth opens once, wide enough to see, and nothing comes out.
+                let progress = self.t / self.duration;
+                let open = (1.0 - ((progress - 0.45) * 4.0).abs()).max(0.0);
+                let mut p = Pose::sit();
+                p.head_pitch = 0.15 * k;
+                p.mouth = 0.45 * smooth01(open);
+                p
+            }
+            Kind::Flehmen => {
+                // Head up, mouth a little open, lips drawn back: taking in a smell.
+                let mut p = Pose::sit();
+                p.head_pitch = 0.35 * k;
+                p.neck.y += 0.8 * k;
+                p.mouth = 0.3 * k;
+                p
+            }
+            Kind::PawShake => Pose::stand().lerp(&Pose::paw_shake((t * TAU * 4.5).sin(), self.side), k),
+            Kind::TailWrap => {
+                let mut p = Pose::sit();
+                p.tail_wrap = 0.9 * k * self.side;
+                p.tail_lift = 0.0;
+                p
+            }
             _ => Pose::stand(),
         }
     }
@@ -163,7 +206,11 @@ impl Act for Gesture {
                     c.body.turn(c.cursor_side(), true);
                     c.say(Call::Trill, false);
                 }
-                Kind::SlowBlink => c.body.turn(c.cursor_side(), true),
+                Kind::SlowBlink | Kind::SilentMeow => c.body.turn(c.cursor_side(), true),
+                Kind::HeadTilt => {
+                    let at = c.s.news.map(|n| n.1).unwrap_or(c.s.cursor);
+                    c.body.turn(if at.x >= c.body.pos.x { 1.0 } else { -1.0 }, true);
+                }
                 Kind::Yawn => {
                     c.anim.yawn();
                     c.say(Call::Yawn, false);
@@ -179,6 +226,12 @@ impl Act for Gesture {
         self.t += c.dt;
         if !c.body.on_ground() {
             return false;
+        }
+        if self.kind == Kind::PawShake {
+            // The paw on the side that faces the viewer, so that it can be seen.
+            let pl = c.body.placement(c.w);
+            let near = crate::model::view_rot(&pl).apply(v3(0.0, 0.0, 1.0)).z >= 0.0;
+            self.side = if (crate::rig::leg_side(FR) > 0.0) == near { 1.0 } else { -1.0 };
         }
         c.d.pose = self.pose();
         c.d.direct_legs = true;
@@ -317,6 +370,44 @@ impl Act for Gesture {
                 c.d.ears = EarMode::Side;
                 c.d.tail = TailMode::Low;
             }
+            Kind::HeadTilt => {
+                let at = c.s.news.map(|n| n.1).unwrap_or(c.s.cursor);
+                c.look_screen(at, 0.6);
+                c.d.ears = EarMode::Forward;
+                c.d.lids = 1.0;
+            }
+            Kind::Blep => {
+                c.d.lids = 0.55;
+                c.d.ears = EarMode::Swivel;
+            }
+            Kind::SilentMeow => {
+                c.look_viewer(0.8);
+                c.d.ears = EarMode::Forward;
+                c.d.lids = 0.9;
+                c.d.tail = TailMode::Up;
+                if self.t >= self.duration {
+                    c.needs.attention = (c.needs.attention - 0.1).max(0.0);
+                }
+            }
+            Kind::Flehmen => {
+                c.d.lids = 0.4;
+                c.d.ears = EarMode::Side;
+            }
+            Kind::PawShake => {
+                c.d.lids = 0.8;
+                c.d.ears = EarMode::Side;
+                c.d.tail = TailMode::Twitch;
+            }
+            Kind::TailWrap => {
+                c.d.lids = 0.45;
+                c.d.breath = 22.0;
+                c.d.ears = EarMode::Swivel;
+                // One slow blink in the middle of it.
+                if self.beat == 0 && self.t > self.duration * 0.5 {
+                    self.beat = 1;
+                    c.anim.slow_blink();
+                }
+            }
             _ => {}
         }
         self.t < self.duration
@@ -377,6 +468,18 @@ impl Pose {
         p.foot_angle[paw] = 0.3 + lift * 0.4;
         p.head_roll = 0.12 * side;
         p.tail_tip = 0.6;
+        p
+    }
+
+    /// Standing, a front paw (`side` −1 the left one) held up and flicked (`shake` −1..1).
+    pub fn paw_shake(shake: f32, side: f32) -> Self {
+        let paw = if side < 0.0 { FL } else { FR };
+        let mut p = Self::stand();
+        p.feet[paw].y += 7.5 + shake * 1.0;
+        p.feet[paw].x += 3.0 + shake * 1.2;
+        p.foot_angle[paw] = 1.0 + shake * 0.5;
+        p.paw_curl[paw] = 0.5 - shake * 0.5;
+        p.head_pitch = -0.3;
         p
     }
 

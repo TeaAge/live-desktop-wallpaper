@@ -272,6 +272,17 @@ impl Animator {
         self.phase
     }
 
+    /// An ear that is flicking right now: −1 the first, 1 the second, 0 none.
+    pub fn ear_flick(&self) -> i8 {
+        if self.ear_twitch[0].active() {
+            -1
+        } else if self.ear_twitch[1].active() {
+            1
+        } else {
+            0
+        }
+    }
+
     /// A slow, loving blink (the cat's “I trust you”).
     pub fn slow_blink(&mut self) {
         self.slow_blink = 0.0001;

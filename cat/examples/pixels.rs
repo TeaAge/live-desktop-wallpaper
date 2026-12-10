@@ -49,6 +49,17 @@ fn set(name: &str) -> Vec<Make> {
             Box::new(|sp: &Sprites| windmill_cat::pixels::knead(sp.frame(Clip::Laying, 4), 0)),
             Box::new(|sp: &Sprites| windmill_cat::pixels::knead(sp.frame(Clip::Laying, 4), 1)),
         ],
+        "new" => vec![
+            plain(Clip::Sitting, 0),
+            plain(Clip::Wrapped, 0),
+            plain(Clip::Idle, 0),
+            plain(Clip::PawUp, 0),
+            plain(Clip::PawUp, 1),
+            Box::new(|sp: &Sprites| sp.expressed(Clip::Sitting, 0, windmill_cat::pixels::Expr { flick: -1, ..Default::default() })),
+            Box::new(|sp: &Sprites| sp.expressed(Clip::Sitting, 0, windmill_cat::pixels::Expr { flick: 1, ..Default::default() })),
+            Box::new(|sp: &Sprites| sp.expressed(Clip::Sitting, 0, windmill_cat::pixels::Expr { tongue: true, ..Default::default() })),
+            Box::new(|sp: &Sprites| sp.expressed(Clip::Sitting, 0, windmill_cat::pixels::Expr { mouth: 1, ..Default::default() })),
+        ],
         "held" => vec![
             plain(Clip::Idle, 0),
             plain(Clip::Held, 0),

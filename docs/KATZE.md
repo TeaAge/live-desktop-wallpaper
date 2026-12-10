@@ -21,6 +21,13 @@ own and selects the matching strip; sprites are enlarged without smoothing. Each
 menu is one of the six cats with slightly shifted colors. Set `aussehen=fell` in `katze.ini`
 to restore the rendered, furred cat.
 
+The pack's strips are extended in the same style (`cat/src/pixels.rs`): her face shows blinks,
+slow blinks, yawns, a blep, an open mouth and laid-back ears, and an ear flicks now and then;
+she nods off, tilts her head, flicks her tail tip while sitting, treads with her front paws,
+wraps her tail round her paws and shakes a lifted paw. Picked up, she hangs straight from the
+scruff with her paws dangling and her lower body swinging with your hand; this picture is
+drawn for each of the six cats.
+
 ### The same cats as in the cat house
 
 The desktop cat and the cats of the [cat house](#the-cat-house) wallpaper are drawn alike
@@ -312,12 +319,18 @@ Over time she develops preferences, such as liking the laser more than the feath
 
 ## Short gestures
 
-Between longer activities, she can choose from twelve brief, context-sensitive gestures:
+Between longer activities, she can choose from brief, context-sensitive gestures:
 scratching with her front paws, scratching an ear, shaking herself, sneezing, licking her
 nose, chasing her tail, bunny-kicking, inviting a roll, bunting, tucking into a compact loaf,
-basking, and peeking. She selects these according to context, such as grooming needs, a nearby
-ball or pointer, a narrow spot, the time of day, or something new on screen. They are part of
-her ordinary behavior and do not require AI vision.
+basking, peeking, yawning, slow-blinking, batting at a dust mote, flicking her tail, kneading,
+a butt wiggle, nodding off, tapping a paw, and scooting. Newer ones: tilting her head at a
+pointer that stops near her, leaving the tip of her tongue out (a "blep", mostly after a wash),
+a silent meow when she wants attention, the open-mouthed "smelling face" (flehmen) after
+sniffing something, shaking a front paw, and sitting neatly with her tail round her paws.
+She selects these according to context, such as grooming needs, a nearby ball or pointer, a
+narrow spot, the time of day, or something new on screen; each has a long pause before it can
+come again, so they stay occasional. They are part of her ordinary behavior and do not require
+AI vision.
 
 ## Mood
 
