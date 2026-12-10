@@ -11,7 +11,7 @@ Windmill, a small and efficient Windows wallpaper engine in Rust: the IMO 2011 w
 
 ## Website
 
-Leave empty, or use the releases page: https://github.com/TeaAge/windmill/releases/latest
+Leave empty, or use the releases page: https://github.com/TeaAge/live-desktop-wallpaper/releases/latest
 
 ## Topics
 
@@ -23,5 +23,5 @@ wallpaper branch does not build for the web.
 ## Command (for the owner to run)
 
 ```
-gh repo edit TeaAge/windmill --description "Windmill, a small and efficient Windows wallpaper engine in Rust: the IMO 2011 windmill, simulations, shaders, videos, and a desktop cat." --add-topic rust --add-topic wallpaper --add-topic wallpaper-engine --add-topic windows --add-topic animation --add-topic simulation --add-topic direct3d11 --add-topic shaders --add-topic imo --add-topic desktop-pet
+gh repo edit TeaAge/live-desktop-wallpaper --description "Windmill, a small and efficient Windows wallpaper engine in Rust: the IMO 2011 windmill, simulations, shaders, videos, and a desktop cat." --add-topic rust --add-topic wallpaper --add-topic wallpaper-engine --add-topic windows --add-topic animation --add-topic simulation --add-topic direct3d11 --add-topic shaders --add-topic imo --add-topic desktop-pet
 ```

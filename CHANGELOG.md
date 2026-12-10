@@ -15,6 +15,13 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-10
 
+- **The repository is now `TeaAge/live-desktop-wallpaper`** (#22; branch `issue-22-rename`).
+  Renamed on GitHub after release 1.4.0, the first release that looks for updates under both
+  names (`wallpaper/src/update.rs`, `REPOS`). GitHub forwards the old name, so 1.3.0 still finds
+  updates as long as the forwarding lasts. Links now use the new name: the installer's
+  `URLInfoAbout` (`install.rs`), the exe's version info (`build.rs`), `README.md`, `CLAUDE.md`,
+  `docs/github-about.md` and the GNOME extension's metadata. The winget manifests for 1.2.0 stay
+  as they were released. The program is still called Windmühle and `Windmuehle.exe`.
 - **The cat on Linux runs the same code as on Windows** (#9; branch
   `claude/funny-ramanujan-9jg2cf`, `8edef38`, `2b0f732`). Until now the Linux cat was a separate,
   much smaller program in `linux/mod.rs`. She walked on windows, but had no toys, visitors,

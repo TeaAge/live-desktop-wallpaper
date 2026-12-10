@@ -378,7 +378,7 @@ fn register_uninstall(exe: &Path, names: &EntryText) {
         text("DisplayIcon", &exe_text);
         text("InstallLocation", &install_dir().display().to_string());
         text("UninstallString", &format!("\"{exe_text}\" {UNINSTALL_ARG}"));
-        text("URLInfoAbout", "https://github.com/TeaAge/windmill");
+        text("URLInfoAbout", "https://github.com/TeaAge/live-desktop-wallpaper");
         number("NoModify", 1);
         number("NoRepair", 1);
         let kb = std::fs::metadata(exe).map_or(0, |m| m.len().div_ceil(1024) as u32);

@@ -179,7 +179,7 @@ fn version_info() -> Vec<u8> {
         string("OriginalFilename", "Windmuehle.exe"),
         string("ProductName", "Windmühle"),
         string("ProductVersion", &text),
-        string("Comments", "Live-Hintergrundbild für Windows: https://github.com/TeaAge/windmill"),
+        string("Comments", "Live-Hintergrundbild für Windows: https://github.com/TeaAge/live-desktop-wallpaper"),
     ];
     let table = block(&format!("{LANG:04X}04B0"), &[], 0, true, &strings);
     let string_info = block("StringFileInfo", &[], 0, true, &[table]);

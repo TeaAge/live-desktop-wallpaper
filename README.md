@@ -41,7 +41,7 @@ This branch contains the wallpaper engine and the desktop cat. The browser debug
 C interface, and older machine-code version are on `main`.
 
 **Download:** get `Windmuehle.exe` from the
-[releases](https://github.com/TeaAge/windmill/releases/latest), double-click it, then click
+[releases](https://github.com/TeaAge/live-desktop-wallpaper/releases/latest), double-click it, then click
 „Starten“ (Start).
 
 **Layout of the repository:**
@@ -115,7 +115,7 @@ Starting lines:
 
 ### Setup
 
-1. Download [`Windmuehle.exe`](https://github.com/TeaAge/windmill/releases/latest).
+1. Download [`Windmuehle.exe`](https://github.com/TeaAge/live-desktop-wallpaper/releases/latest).
 2. Double-click it. For new, unsigned programs, Windows may show “Windows protected your PC”:
    click “More info” and then “Run anyway”.
 3. Choose a wallpaper on the left and click **„Starten“** (Start). Done.
@@ -434,7 +434,7 @@ Unabhängig davon lebt auf dem Desktop eine Katze (siehe [docs/KATZE.md](docs/KA
 englisch).
 
 **Installation:** `Windmuehle.exe` von den
-[Releases](https://github.com/TeaAge/windmill/releases/latest) herunterladen und starten. Das
+[Releases](https://github.com/TeaAge/live-desktop-wallpaper/releases/latest) herunterladen und starten. Das
 Programm nimmt die Sprache von Windows (Deutsch, sonst Englisch). Ein Klick auf „Starten“ kopiert das Programm nach
 `%LOCALAPPDATA%\Programs\Windmuehle`, legt einen Startmenü-Eintrag an, richtet auf Wunsch den
 Autostart ein und startet die Windmühle sofort. Das geht ohne Administratorrechte. In den

@@ -22,8 +22,8 @@ Ideas and plans for later live as GitHub issues with the label `future`. Before 
 there; a matching issue may describe what is wanted and when it is done:
 
 ```
-gh api "repos/TeaAge/windmill/issues?labels=future&state=open&per_page=100" --jq '.[] | "#\(.number) \(.title)"'
-gh api repos/TeaAge/windmill/issues/NUMBER --jq .body
+gh api "repos/TeaAge/live-desktop-wallpaper/issues?labels=future&state=open&per_page=100" --jq '.[] | "#\(.number) \(.title)"'
+gh api repos/TeaAge/live-desktop-wallpaper/issues/NUMBER --jq .body
 ```
 
 - When you implement one, mention it in the commit message (`Closes #N` once it is fully done).
