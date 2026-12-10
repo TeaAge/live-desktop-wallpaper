@@ -46,11 +46,6 @@ pub fn pause_range(frequency: u8) -> (f32, f32) {
     }
 }
 
-/// Late at night nobody comes.
-pub fn quiet_hours(hour: f32) -> bool {
-    !(7.0..22.5).contains(&hour)
-}
-
 /// What decides whether someone may come now.
 #[derive(Clone, Copy, Debug)]
 pub struct Welcome {
@@ -70,7 +65,7 @@ pub struct Welcome {
 
 impl Welcome {
     pub fn now(&self) -> bool {
-        self.enabled && !self.fullscreen && !self.away && !self.hidden && self.idle < 300.0 && !quiet_hours(self.hour)
+        self.enabled && !self.fullscreen && !self.away && !self.hidden && self.idle < 300.0
     }
 }
 
@@ -158,8 +153,9 @@ impl Schedule {
     }
 
     fn pick(&mut self, hour: f32) -> Who {
-        let evening = hour >= 17.5;
-        let daytime = hour < 17.5;
+        // Hedgehogs come out in the dark, robins in daylight.
+        let evening = !(6.0..17.5).contains(&hour);
+        let daytime = !evening;
         let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin];
         let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }];
         for (w, who) in weights.iter_mut().zip(all) {
@@ -631,15 +627,13 @@ mod tests {
     }
 
     #[test]
-    fn nobody_comes_while_off_hidden_away_in_a_game_or_at_night_and_never_a_second_one() {
+    fn nobody_comes_while_off_hidden_away_or_in_a_game_and_never_a_second_one() {
         let no = [
             Welcome { enabled: false, ..welcome() },
             Welcome { fullscreen: true, ..welcome() },
             Welcome { away: true, ..welcome() },
             Welcome { hidden: true, ..welcome() },
             Welcome { idle: 900.0, ..welcome() },
-            Welcome { hour: 23.5, ..welcome() },
-            Welcome { hour: 4.0, ..welcome() },
         ];
         for w in no {
             let mut s = Schedule::new(1, 2);
@@ -648,6 +642,14 @@ mod tests {
         // Someone is there already.
         let mut s = Schedule::new(1, 2);
         assert!((0..24 * 3600).all(|_| s.tick(1.0, &welcome(), true).is_none()));
+    }
+
+    #[test]
+    fn someone_comes_at_night_too() {
+        for hour in [23.5, 2.0, 4.0] {
+            let mut s = Schedule::new(1, 2);
+            assert!(!rings(&mut s, 6, &Welcome { hour, ..welcome() }).is_empty(), "{hour}");
+        }
     }
 
     #[test]

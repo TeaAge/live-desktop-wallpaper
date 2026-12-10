@@ -37,7 +37,7 @@ Windows display scaling and `groesse`.
 ## Visitors
 
 Now and then someone drops by for a few minutes, walks in from the edge of the screen, and leaves
-the same way. By default it is about once an hour of real use, never at night (22:30 to 07:00),
+the same way. By default it is about once an hour of real use, day and night,
 never twice at once. Who comes:
 
 - **Three neighbour cats** (always the same three for your cat, each with its own coat). She gets
