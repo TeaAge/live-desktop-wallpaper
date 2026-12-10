@@ -38,12 +38,16 @@ pub enum Clip {
     Tilt,
     /// Held up by the scruff, swaying: to the left, still, to the right. Hung from the foot point.
     Held,
+    /// Facing the viewer, sitting neatly with the tail wrapped round the front paws.
+    Wrapped,
+    /// Standing, shaking a front paw: lifted, then flicked forward.
+    PawUp,
 }
 
 /// The pack's strips; the made ones come after them.
 const CLIPS: usize = 12;
 /// All strips.
-const ALL_CLIPS: usize = 17;
+const ALL_CLIPS: usize = 19;
 pub const CELL: usize = 50;
 /// Where her feet touch the ground in a cell (the pack draws every cat standing on row 31).
 pub const FOOT: (i32, i32) = (25, 32);
@@ -253,13 +257,16 @@ impl Sprites {
         let tilt = vec![crate::pixels::head_moved(sit, &face, 0, -1), crate::pixels::head_moved(sit, &face, 0, 1)];
         let colours: Vec<[u8; 3]> = idle_colours.iter().map(|&c| shift(c, &tint)).collect();
         let held = [-1, 0, 1].iter().map(|&sway| crate::pixels::held(tint.cat, &colours, sway)).collect();
-        clips.extend([knead, sit_tail, nod, tilt, held]);
+        let wrapped = vec![crate::pixels::tail_wrapped(sit)];
+        let stand = &clips[Clip::Idle as usize][0];
+        let paw_up = vec![crate::pixels::paw_up(stand, 1, false), crate::pixels::paw_up(stand, 2, true)];
+        clips.extend([knead, sit_tail, nod, tilt, held, wrapped, paw_up]);
         debug_assert_eq!(clips.len(), ALL_CLIPS);
         let faces = clips
             .iter()
             .enumerate()
             .map(|(i, frames)| {
-                let front = [Clip::Sitting, Clip::Lick1, Clip::SitTail, Clip::Nod, Clip::Tilt].iter().any(|&c| c as usize == i);
+                let front = [Clip::Sitting, Clip::Lick1, Clip::SitTail, Clip::Nod, Clip::Tilt, Clip::Wrapped].iter().any(|&c| c as usize == i);
                 frames.iter().map(|f| crate::pixels::find_face(f, &eyes, front)).collect()
             })
             .collect();
@@ -402,7 +409,7 @@ impl Show {
 pub fn expr_of(p: &Pose) -> Expr {
     let flat = (p.ears[0].flat + p.ears[1].flat) * 0.5;
     let mouth = if p.mouth > 0.55 { 2 } else if p.mouth > 0.22 && p.tongue < 0.45 { 1 } else { 0 };
-    Expr { shut: p.eyes[0].max(p.eyes[1]) < 0.28, mouth, tongue: mouth == 0 && p.tongue > 0.45, ears_back: flat > 0.3 }
+    Expr { shut: p.eyes[0].max(p.eyes[1]) < 0.28, mouth, tongue: mouth == 0 && p.tongue > 0.45, ears_back: flat > 0.3, flick: 0 }
 }
 
 /// How a frame is laid down: turned a quarter (+1 clockwise, −1 the other way) and mirrored.
@@ -423,6 +430,8 @@ pub struct Animator {
     laying: f32,
     lying: bool,
     meow: f32,
+    /// An ear flick, held long enough to be seen (which ear, seconds left).
+    flick: (i8, f32),
 }
 
 impl Animator {
@@ -480,6 +489,9 @@ impl Animator {
             // With the things on the screen: the closest the pack has.
             Kind::HangEdge => Some((Clip::Walk, 6.0)),
             Kind::ScratchFrame => Some((Clip::Stretching, 8.0)),
+            // Lifting a front paw and flicking it.
+            Kind::PawShake if s.posture == Posture::Stand => Some((Clip::PawUp, 9.0)),
+            Kind::TailWrap if s.posture == Posture::Sit => Some((Clip::Wrapped, 1.0)),
             _ => None,
         } {
             let (clip, frame) = pick(clip, fps, self.t);
@@ -535,7 +547,11 @@ impl Animator {
         self.t += dt;
         // The face is laid over standing, sitting and lying pictures, not over a run or a jump.
         let calm = s.speed <= 4.0 && !s.air && s.climb.is_none() && !s.held;
-        let mut expr = if calm { s.expr } else { Expr::default() };
+        if s.expr.flick != 0 && self.flick.1 <= 0.0 {
+            self.flick = (s.expr.flick, 0.2);
+        }
+        self.flick.1 -= dt;
+        let mut expr = if calm { Expr { flick: if self.flick.1 > 0.0 { self.flick.0 } else { 0 }, ..s.expr } } else { Expr::default() };
         if self.meow > 0.0 && expr.mouth == 0 {
             expr.mouth = 1;
         }

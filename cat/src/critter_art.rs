@@ -28,6 +28,14 @@ fn colour(c: u8) -> Option<[u8; 3]> {
         b'y' => [222, 168, 62],
         b'l' => [112, 78, 56],
         b'k' => [22, 17, 15],
+        // The butterfly: dark wing edges, orange, a deeper inner orange, cream and blue spots,
+        // the body.
+        b'N' => [58, 38, 34],
+        b'M' => [232, 124, 44],
+        b'R' => [196, 84, 38],
+        b'C' => [240, 222, 164],
+        b'L' => [86, 122, 192],
+        b'G' => [78, 62, 54],
         _ => return None,
     })
 }
@@ -180,8 +188,57 @@ pub const ROBIN_FLY_DOWN: Art = &[
     "......d......",
 ];
 
+// ---- the butterfly ----------------------------------------------------------------------------
+
+/// In the air, seen from the front: wings spread wide.
+pub const BUTTERFLY_UP: Art = &[
+    "....N.N....",
+    ".NN..G..NN.",
+    "NMMN.G.NMMN",
+    "NMCMNGNMCMN",
+    "NMMRMGMRMMN",
+    ".NMMRGRMMN.",
+    "..NMLGLMN..",
+    "...NN.NN...",
+];
+
+/// In the air, seen from the front: wings clapped together over its back.
+pub const BUTTERFLY_DOWN: Art = &[
+    "....N.N....",
+    "....NMN....",
+    "...NMCMN...",
+    "...NMRMN...",
+    "...NMRMN...",
+    "....NGN....",
+    "....NLN....",
+    ".....N.....",
+];
+
+/// Sitting, wings shut over its back (from the side).
+pub const BUTTERFLY_SHUT: Art = &[
+    "..NN.....",
+    ".NMMN....",
+    "NMCMMN...",
+    "NMMRMN..N",
+    ".NMMLN.N.",
+    "..NNGGGG.",
+    "...N.N.N.",
+];
+
+/// Sitting, wings opened in the sun.
+pub const BUTTERFLY_OPEN: Art = &[
+    "....N.N....",
+    ".NN..G..NN.",
+    "NMMN.G.NMMN",
+    "NMCMNGNMCMN",
+    "NMMRMGMRMMN",
+    ".NMMRGRMMN.",
+    "..NMLGLMN..",
+    "...N.N.N...",
+];
+
 /// Every picture, with a name, for tests and previews.
-pub const ALL: [(&str, Art); 11] = [
+pub const ALL: [(&str, Art); 15] = [
     ("hedgehog walk", HEDGEHOG_WALK_A),
     ("hedgehog step", HEDGEHOG_WALK_B),
     ("hedgehog sniff", HEDGEHOG_SNIFF),
@@ -193,6 +250,10 @@ pub const ALL: [(&str, Art); 11] = [
     ("robin hop", ROBIN_HOP),
     ("robin wings up", ROBIN_FLY_UP),
     ("robin wings down", ROBIN_FLY_DOWN),
+    ("butterfly wings up", BUTTERFLY_UP),
+    ("butterfly wings down", BUTTERFLY_DOWN),
+    ("butterfly shut", BUTTERFLY_SHUT),
+    ("butterfly open", BUTTERFLY_OPEN),
 ];
 
 /// The picture as a frame of the cats' size, standing on their foot point, so that it is
@@ -223,7 +284,7 @@ mod tests {
             assert!(art.len() < FOOT.1 as usize && art[0].len() < 2 * FOOT.0 as usize, "{name}: too big");
             let f = frame(art);
             let drawn = f.px.chunks_exact(4).filter(|p| p[3] > 0).count();
-            assert!(drawn > 30, "{name}: {drawn}");
+            assert!(drawn > 25, "{name}: {drawn}");
         }
     }
 }

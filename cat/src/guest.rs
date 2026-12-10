@@ -1,6 +1,6 @@
 //! Guests: now and then someone drops by for a few minutes. Usually one of three neighbour cats
 //! that she gets to know over the weeks, sometimes a cat nobody has seen before, a hedgehog in
-//! the evening or a robin in the daytime. They walk in from the edge of the screen and leave the
+//! the evening, a robin in the daytime or a butterfly in the warm hours. They walk in from the edge of the screen and leave the
 //! way they came. Never more than one at a time.
 //!
 //! [`Schedule`] says when and who; [`Guest`] is the visit itself. The host only has to give it a
@@ -27,6 +27,7 @@ pub enum Who {
     Stranger,
     Hedgehog,
     Robin,
+    Butterfly,
 }
 
 /// How many neighbour cats there are.
@@ -143,6 +144,7 @@ impl Schedule {
             Who::Stranger => self.rng.range(3.0, 5.0),
             Who::Hedgehog => self.rng.range(1.5, 3.0),
             Who::Robin => self.rng.range(1.0, 2.0),
+            Who::Butterfly => self.rng.range(1.5, 3.0),
         } * 60.0;
         Invitation { who, stay, seed: (u64::from(self.rng.u32()) << 32) | u64::from(self.rng.u32()) }
     }
@@ -153,11 +155,12 @@ impl Schedule {
     }
 
     fn pick(&mut self, hour: f32) -> Who {
-        // Hedgehogs come out in the dark, robins in daylight.
+        // Hedgehogs come out in the dark, robins in daylight, butterflies in the warm hours.
         let evening = !(6.0..17.5).contains(&hour);
         let daytime = !evening;
-        let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin];
-        let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }];
+        let warm = (10.0..17.0).contains(&hour);
+        let all = [Who::Friend(0), Who::Friend(1), Who::Friend(2), Who::Stranger, Who::Hedgehog, Who::Robin, Who::Butterfly];
+        let mut weights = [0.2, 0.17, 0.13, 0.1, if evening { 0.4 } else { 0.08 }, if daytime { 0.32 } else { 0.03 }, if warm { 0.16 } else { 0.0 }];
         for (w, who) in weights.iter_mut().zip(all) {
             if self.last == Some(who) {
                 *w *= 0.3;
@@ -268,8 +271,12 @@ impl Guest {
                 cat.walk_in(side);
                 Body::Cat(Box::new(cat))
             }
-            Who::Hedgehog | Who::Robin => {
-                let species = if who == Who::Hedgehog { Species::Hedgehog } else { Species::Robin };
+            Who::Hedgehog | Who::Robin | Who::Butterfly => {
+                let species = match who {
+                    Who::Hedgehog => Species::Hedgehog,
+                    Who::Robin => Species::Robin,
+                    _ => Species::Butterfly,
+                };
                 Body::Critter(Box::new(Critter::arrive(species, &world, home.at, side, stay, seed)))
             }
         };
@@ -746,6 +753,31 @@ mod tests {
             watched |= seen.host.contains("Birdwatch");
         }
         assert!(sniffed && pricked && watched, "{sniffed} {pricked} {watched}");
+    }
+
+    #[test]
+    fn she_watches_a_butterfly_and_bats_at_it_but_never_catches_it() {
+        let (mut watched, mut batted) = (0, 0);
+        for seed in 1..=6 {
+            let (g, _, seen) = visit(Who::Butterfly, seed);
+            assert!(g.gone(), "{}", seen.seconds);
+            assert!(seen.visible > 30.0, "{}", seen.visible);
+            watched += seen.host.contains("Butterfly") as u32;
+            batted += (seen.pokes > 0) as u32;
+        }
+        assert!(watched >= 4 && batted >= 2, "watched {watched}, batted {batted}");
+    }
+
+    #[test]
+    fn butterflies_come_only_in_the_warm_hours() {
+        let count = |hour: f32| {
+            let mut s = Schedule::new(8, 2);
+            let all = rings(&mut s, 400, &Welcome { hour, ..welcome() });
+            all.iter().filter(|r| r.1.who == Who::Butterfly).count() as f32 / all.len() as f32
+        };
+        assert!(count(13.0) > 0.05, "{}", count(13.0));
+        assert_eq!(count(21.0), 0.0);
+        assert_eq!(count(7.0), 0.0);
     }
 
     #[test]

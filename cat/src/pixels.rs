@@ -40,6 +40,8 @@ pub struct Expr {
     pub tongue: bool,
     /// Ears laid back (irritated, scared, or in a yawn).
     pub ears_back: bool,
+    /// One ear flicks: −1 the one on the left of the picture, 1 the right one, 0 none.
+    pub flick: i8,
 }
 
 impl Expr {
@@ -162,8 +164,10 @@ pub fn express(f: &Frame, face: &Face, e: Expr) -> Frame {
             }
         }
     }
-    if e.ears_back {
-        for &(x, y) in &face.ears {
+    let mid = face.eyes.first().map(|e| e.0 + 1).unwrap_or(0);
+    let flicked = |x: usize| (e.flick < 0 && x < mid) || (e.flick > 0 && x > mid);
+    if e.ears_back || e.flick != 0 {
+        for &(x, y) in face.ears.iter().filter(|ear| e.ears_back || !face.front || flicked(ear.0)) {
             if face.front {
                 // Laid back, the tips no longer show over the head.
                 clear(&mut out, x, y);
@@ -338,6 +342,70 @@ pub fn sit_tail(f: &Frame, k: usize) -> Frame {
     let at = tail[k];
     for (i, c) in colours.iter().rev().enumerate() {
         set(&mut out, at, ground - 1 - i, *c);
+    }
+    out
+}
+
+/// The facing-the-viewer sitting picture with the tail wrapped round the front paws: it no
+/// longer lies on the ground beside her but along the bottom of the paws, the tip curled up at
+/// the far side.
+pub fn tail_wrapped(f: &Frame) -> Frame {
+    let Some((_, _, _, ground)) = bounds(f) else { return Frame { px: f.px.clone() } };
+    let body = (0..CELL).find(|&x| opaque(f, x, ground - 2)).unwrap_or(0);
+    let right = (0..CELL).rev().find(|&x| opaque(f, x, ground)).unwrap_or(body);
+    // The tail's own colours, from its root outwards.
+    let mut tail: Vec<[u8; 3]> = (0..body).rev().filter(|&x| opaque(f, x, ground)).map(|x| {
+        let c = px(f, x, ground);
+        [c[0], c[1], c[2]]
+    }).collect();
+    if tail.is_empty() {
+        return Frame { px: f.px.clone() };
+    }
+    let mut out = Frame { px: f.px.clone() };
+    for y in ground - 1..=ground {
+        for x in 0..body {
+            clear(&mut out, x, y);
+        }
+    }
+    // Along the bottom row from the root past the far paw, then the tip up.
+    let main = tail[tail.len() / 2];
+    let tip = *tail.last().unwrap_or(&main);
+    tail.truncate(2);
+    let mut x = body.saturating_sub(1);
+    let mut i = 0;
+    while x <= right {
+        set(&mut out, x, ground, *tail.get(i).unwrap_or(&main));
+        x += 1;
+        i += 1;
+    }
+    set(&mut out, right + 1, ground, main);
+    set(&mut out, right + 1, ground - 1, tip);
+    out
+}
+
+/// The standing side-on picture (facing right) with the near front paw lifted `dy` rows off the
+/// ground and, if `forward`, its foot pushed a pixel forward (shaking something off it).
+pub fn paw_up(stand: &Frame, dy: usize, forward: bool) -> Frame {
+    let Some((_, _, _, ground)) = bounds(stand) else { return Frame { px: stand.px.clone() } };
+    // The front leg: the right-most run of pixels just above the ground.
+    let row = ground - 1;
+    let Some(b) = (0..CELL).rev().find(|&x| opaque(stand, x, row)) else { return Frame { px: stand.px.clone() } };
+    let mut a = b;
+    while a > 0 && opaque(stand, a - 1, row) {
+        a -= 1;
+    }
+    let top = ground - 3;
+    let mut out = lift(stand, a, b, top, ground, dy);
+    if forward {
+        // The bottom pixel of the paw kicks forward.
+        let y = ground - dy;
+        for x in (a..=b).rev() {
+            if opaque(&out, x, y) {
+                let c = px(&out, x, y);
+                clear(&mut out, x, y);
+                set(&mut out, x + 1, y, [c[0], c[1], c[2]]);
+            }
+        }
     }
     out
 }

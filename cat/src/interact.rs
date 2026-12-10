@@ -326,7 +326,7 @@ fn in_and_out(t: f32, len: f32, edge: f32) -> f32 {
 }
 
 /// A forepaw reaching out: `k` from 0 (tucked) to 1 (all the way).
-fn reach_out(p: &mut Pose, k: f32, up: f32) {
+pub(crate) fn reach_out(p: &mut Pose, k: f32, up: f32) {
     p.feet[FR] = v3(8.0 + k * 13.0, 1.8 + k * up, 2.6);
     p.foot_angle[FR] = 0.3 + k * 1.2;
     p.paw_curl[FR] = k * 0.5;
