@@ -586,7 +586,7 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
 }
 
 /// The menu entry for a personality, German and English.
-fn character_label(c: Character) -> (&'static str, &'static str) {
+pub fn character_label(c: Character) -> (&'static str, &'static str) {
     match c {
         Character::Lazy => ("Faul (schläft viel)", "Lazy (sleeps a lot)"),
         Character::Calm => ("Ruhig", "Calm"),

@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use super::gl::Gpu;
 use super::raster::Frame;
+use super::scenes::simulation::Simulation;
 use super::scenes::{picture, shader, video, windmill::WindmillScene};
 use super::wake::Waker;
 use crate::i18n::tr;
@@ -25,7 +26,8 @@ pub struct Area {
 
 /// What a scene is made with.
 pub struct Env<'a> {
-    /// None without a usable graphics chip: then only the windmill works (software rasterizer).
+    /// None without a usable graphics chip: then only the windmill and the other simulations
+    /// work (software rasterizer).
     pub gpu: Option<&'a Rc<Gpu>>,
     pub area: Area,
     pub settings: &'a Settings,
@@ -62,9 +64,9 @@ pub trait Scene {
     fn pace(&self) -> Pace;
     /// Draw into the window. Returns whether something was drawn (then it is shown).
     fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String>;
-    /// Draw without a graphics chip: the frame and the layer over it (BGRA, window size).
-    /// None for scenes that need the GPU.
-    fn render_software(&mut self, _now: Instant) -> Option<(&Frame, &Frame)> {
+    /// Draw without a graphics chip: the frame and, if the scene has one, a layer over it
+    /// (BGRA, window size). None for scenes that need the GPU.
+    fn render_software(&mut self, _now: Instant) -> Option<(&Frame, Option<&Frame>)> {
         None
     }
     /// The window changed (monitor layout); [`Ctx::area`] has the new size as well.
@@ -116,6 +118,12 @@ pub fn create(value: &str, env: &Env) -> Result<Box<dyn Scene>, String> {
         if name == library::WINDMILL {
             return Ok(Box::new(WindmillScene::new(env.area, env.settings)));
         }
+        if let Some(simulation) = Simulation::new(name, env.area, env.settings) {
+            return Ok(Box::new(simulation));
+        }
+        if let Some(scene) = shader::builtin(name, env) {
+            return scene;
+        }
         return Err(format!("{}: {name}", tr("Diese Simulation gibt es unter Linux noch nicht", "This simulation is not available on Linux yet")));
     }
     if let Some(dir) = value.strip_prefix(library::FOLDER_PREFIX) {
@@ -135,5 +143,32 @@ pub fn create(value: &str, env: &Env) -> Result<Box<dyn Scene>, String> {
         Kind::Image | Kind::Gif => picture::create(&path, &entry.title, env),
         Kind::Shader => shader::create(&path, &entry.title, env),
         Kind::Simulation | Kind::Folder => Err(unknown()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linux::control;
+
+    /// What the settings offer as built-in, and what a machine without a graphics chip gets.
+    #[test]
+    fn built_in_animations_without_a_graphics_chip() {
+        let (_commands, inbox) = control::channel().unwrap();
+        let settings = Settings::default();
+        let env = Env { gpu: None, area: Area { w: 160, h: 90, scale: 1.0 }, settings: &settings, waker: inbox.waker() };
+        let mut missing = Vec::new();
+        for &(name, _, _) in library::BUILTINS {
+            match create(name, &env) {
+                Ok(mut scene) => {
+                    scene.set_playing(true);
+                    assert!(scene.render_software(Instant::now()).is_some(), "{name} draws nothing");
+                    assert_eq!(scene.title(), library::builtin_title(name).unwrap());
+                }
+                Err(_) => missing.push(name),
+            }
+        }
+        // The four shaders need the chip; the other three do not exist on Linux yet.
+        assert_eq!(missing, ["reaktion", "mandelbrot", "himmel", "polarlicht", "plasma", "spektrum", "katzenhaus"]);
     }
 }
