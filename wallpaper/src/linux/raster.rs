@@ -76,6 +76,41 @@ impl Frame {
         unsafe { over_raw(out.as_mut_ptr(), self.px.as_ptr(), layer.px.as_ptr(), len) }
     }
 
+    /// Scale a part of an RGBA picture of `sw` x `sh` pixels onto this frame, opaque and without
+    /// smoothing, picking the pixels the GPU picks. `src` is the part (normalized left, top,
+    /// right, bottom), `dst` where it goes (pixels, the same order; may reach past the frame).
+    pub fn blit_rgba(&mut self, rgba: &[u8], sw: usize, sh: usize, src: [f32; 4], dst: [f32; 4]) {
+        let (dw, dh) = (dst[2] - dst[0], dst[3] - dst[1]);
+        // `!(x > 0)` also refuses NaN.
+        if sw == 0 || sh == 0 || rgba.len() < sw * sh * 4 || !(dw > 0.0) || !(dh > 0.0) {
+            return;
+        }
+        // The pixels whose centre lies inside `dst`.
+        let span = |from: f32, to: f32, max: usize| ((from - 0.5).ceil().max(0.0) as usize, ((to - 0.5).ceil().max(0.0) as usize).min(max));
+        let ((x0, x1), (y0, y1)) = (span(dst[0], dst[2], self.w), span(dst[1], dst[3], self.h));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let pick = |at: usize, from: f32, len: f32, a: f32, b: f32, n: usize| (((a + (at as f32 + 0.5 - from) / len * (b - a)) * n as f32).max(0.0) as usize).min(n - 1);
+        let columns: Vec<usize> = (x0..x1).map(|x| pick(x, dst[0], dw, src[0], src[2], sw) * 4).collect();
+        let (stride, bytes) = (self.w * 4, (x1 - x0) * 4);
+        let mut previous = None;
+        for y in y0..y1 {
+            let sy = pick(y, dst[1], dh, src[1], src[3], sh);
+            let start = y * stride + x0 * 4;
+            // Enlarged pictures repeat rows: copy the one just made.
+            if previous == Some(sy) {
+                self.px.copy_within(start - stride..start - stride + bytes, start);
+                continue;
+            }
+            previous = Some(sy);
+            let row = &rgba[sy * sw * 4..(sy + 1) * sw * 4];
+            for (out, &x) in self.px[start..start + bytes].chunks_exact_mut(4).zip(&columns) {
+                out.copy_from_slice(&[row[x + 2], row[x + 1], row[x], 255]);
+            }
+        }
+    }
+
     /// Draw a triangle list. `m` is the affine transform `[a, b, c, d, e, f]` (canvas order:
     /// x' = a·x + c·y + e, y' = b·x + d·y + f), `scale` device pixels per logical unit.
     pub fn draw(&mut self, verts: &[Vertex], tex: Option<&Texture>, blend: Composite, m: [f32; 6], scale: f32) {
@@ -366,6 +401,36 @@ mod tests {
         assert_eq!(px(3, 8), [0, 0, 0, 0]);
         // No seam along the shared diagonal.
         assert!((0..8).all(|i| px(i, 7 - i) == [0, 0, 255, 255]));
+    }
+
+    #[test]
+    fn a_small_picture_is_enlarged_without_smoothing() {
+        // 2 x 2: red, green / blue, white.
+        let src = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        let mut f = Frame::new(8, 8);
+        f.blit_rgba(&src, 2, 2, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 8.0, 8.0]);
+        let px = |f: &Frame, x: usize, y: usize| <[u8; 4]>::try_from(&f.px[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4]).unwrap();
+        // BGRA.
+        let (red, green, blue, white) = ([0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255], [255; 4]);
+        for y in 0..8 {
+            for x in 0..8 {
+                let want = [[red, green], [blue, white]][y / 4][x / 4];
+                assert_eq!(px(&f, x, y), want, "{x},{y}");
+            }
+        }
+        // Reaching past every edge: clipped, and the middle of the picture stays in the middle.
+        let mut f = Frame::new(8, 8);
+        f.blit_rgba(&src, 2, 2, [0.0, 0.0, 1.0, 1.0], [-4.0, -4.0, 12.0, 12.0]);
+        assert_eq!((px(&f, 0, 0), px(&f, 7, 0), px(&f, 0, 7), px(&f, 7, 7)), (red, green, blue, white));
+        // Only a part of the target, and only a part of the source.
+        let mut f = Frame::new(8, 8);
+        f.blit_rgba(&src, 2, 2, [0.5, 0.5, 1.0, 1.0], [2.0, 2.0, 6.0, 6.0]);
+        assert_eq!((px(&f, 1, 1), px(&f, 2, 2), px(&f, 5, 5), px(&f, 6, 6)), ([0; 4], white, white, [0; 4]));
+        // Outside, empty or too little data: nothing and no panic.
+        f.blit_rgba(&src, 2, 2, [0.0, 0.0, 1.0, 1.0], [20.0, 20.0, 30.0, 30.0]);
+        f.blit_rgba(&src, 2, 2, [0.0, 0.0, 1.0, 1.0], [4.0, 4.0, 4.0, 4.0]);
+        f.blit_rgba(&src[..7], 2, 2, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 8.0, 8.0]);
+        assert_eq!(px(&f, 0, 0), [0; 4]);
     }
 
     #[test]

@@ -3,5 +3,6 @@
 mod heif;
 pub mod picture;
 pub mod shader;
+pub mod simulation;
 pub mod video;
 pub mod windmill;

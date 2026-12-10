@@ -157,6 +157,7 @@ const GL_RGBA: u32 = 0x1908;
 const GL_LUMINANCE: u32 = 0x1909;
 const GL_LUMINANCE_ALPHA: u32 = 0x190A;
 const GL_LINEAR: i32 = 0x2601;
+const GL_NEAREST: i32 = 0x2600;
 const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 const GL_BLEND: u32 = 0x0BE2;
 const GL_ONE: u32 = 1;
@@ -298,6 +299,20 @@ impl Texture {
     }
 }
 
+impl Texture {
+    /// Sample without smoothing from now on: pixel art stays crisp when it is scaled up.
+    pub fn set_nearest(&self) {
+        // SAFETY: see `Gpu::new`.
+        unsafe {
+            (self.gpu.gl.glBindTexture)(GL_TEXTURE_2D, self.id);
+            // MIN_FILTER, MAG_FILTER
+            for name in [0x2801, 0x2800] {
+                (self.gpu.gl.glTexParameteri)(GL_TEXTURE_2D, name, GL_NEAREST);
+            }
+        }
+    }
+}
+
 impl Drop for Texture {
     fn drop(&mut self) {
         // SAFETY: the context is current on this thread for the life of the program.
@@ -339,13 +354,18 @@ impl Gpu {
     /// Open the GPU for windows of the X visual `visual`. Fails where only a software OpenGL is
     /// available: the own rasterizer is cheaper than that.
     pub fn new(visual: u32) -> Result<Rc<Gpu>, String> {
+        Gpu::open(None, visual)
+    }
+
+    /// [`Gpu::new`] on the X display of this name (None: the one of `DISPLAY`).
+    fn open(name: Option<&CStr>, visual: u32) -> Result<Rc<Gpu>, String> {
         let x = Xlib::load(c"libX11.so.6")?;
         let egl = Egl::load(c"libEGL.so.1")?;
         let gl = Gles::load(c"libGLESv2.so.2")?;
         // SAFETY (all blocks below): plain EGL and GL calls with the arguments their headers
         // ask for; every pointer outlives the call it is passed to.
         let (display, config, context) = unsafe {
-            let x_display = (x.XOpenDisplay)(null());
+            let x_display = (x.XOpenDisplay)(name.map_or(null(), CStr::as_ptr));
             if x_display.is_null() {
                 return Err("cannot open the X display".into());
             }
@@ -387,7 +407,8 @@ impl Gpu {
             }
         };
         let renderer = text(GL_RENDERER);
-        if ["llvmpipe", "softpipe", "swrast"].iter().any(|s| renderer.contains(s)) {
+        // The tests run on a software OpenGL too: it is all that CI has.
+        if !cfg!(test) && ["llvmpipe", "softpipe", "swrast"].iter().any(|s| renderer.contains(s)) {
             return Err(format!("OpenGL runs in software here ({renderer})"));
         }
         let row_length = text(GL_EXTENSIONS).split(' ').any(|e| e == "GL_EXT_unpack_subimage");
@@ -592,10 +613,29 @@ impl Gpu {
     /// A copy of what is drawn in the current window now (for crossfades). Take it before `show`.
     pub fn snapshot(self: &Rc<Self>) -> Result<Texture, String> {
         let (w, h) = self.size();
-        let mut t = self.texture(w, h, Format::Rgb, None)?;
-        t.flipped = true;
+        let t = self.snapshot_texture(w, h)?;
         self.snapshot_into(&t);
         Ok(t)
+    }
+
+    /// An empty texture of `w` x `h` pixels for [`Gpu::snapshot_into`] and [`Gpu::reduced`].
+    pub fn snapshot_texture(self: &Rc<Self>, w: u32, h: u32) -> Result<Texture, String> {
+        let mut t = self.texture(w, h, Format::Rgb, None)?;
+        t.flipped = true;
+        Ok(t)
+    }
+
+    /// Let `draw` fill the whole of a picture of `small`'s size instead of the window and keep it
+    /// in `small` (made by [`Gpu::snapshot_texture`], not larger than the window). It overwrites
+    /// the lower left corner of the window, so draw over all of it afterwards.
+    pub fn reduced(&self, small: &Texture, draw: impl FnOnce()) {
+        let (w, h) = self.size.get();
+        // SAFETY: see `new`.
+        unsafe { (self.gl.glViewport)(0, 0, small.w as i32, small.h as i32) };
+        draw();
+        self.snapshot_into(small);
+        // SAFETY: see `new`.
+        unsafe { (self.gl.glViewport)(0, 0, w as i32, h as i32) };
     }
 
     /// `snapshot` into a texture of an earlier call (the window must still have its size).
@@ -695,12 +735,7 @@ impl Gpu {
                 if count == 0 {
                     return;
                 }
-                let from = match blend {
-                    Composite::Normal | Composite::Additive => GL_ONE,
-                    Composite::Multiply => GL_DST_COLOR,
-                };
-                let to = if blend == Composite::Additive { GL_ONE } else { GL_ONE_MINUS_SRC_ALPHA };
-                (gl.glBlendFunc)(from, to);
+                self.composite(blend);
                 (gl.glBindTexture)(GL_TEXTURE_2D, texture);
                 (gl.glUniform3f)(program.u_x, m[0], m[2], m[4]);
                 (gl.glUniform3f)(program.u_y, m[1], m[3], m[5]);
@@ -715,6 +750,40 @@ impl Gpu {
                 draw(points, white, p.point_blend, *tr);
             }
             draw(overlay, white, Composite::Normal, id);
+        }
+    }
+
+    /// How the next mesh goes onto what is there (blending must be on).
+    fn composite(&self, blend: Composite) {
+        let from = match blend {
+            Composite::Normal | Composite::Additive => GL_ONE,
+            Composite::Multiply => GL_DST_COLOR,
+        };
+        let to = if blend == Composite::Additive { GL_ONE } else { GL_ONE_MINUS_SRC_ALPHA };
+        // SAFETY: see `new`.
+        unsafe { (self.gl.glBlendFunc)(from, to) };
+    }
+
+    /// Draw a triangle list over what the window shows (the shared simulations). The positions
+    /// lie in a space of `size` that covers the window, moved by `m` (`[a, b, c, d, e, f]` in
+    /// canvas order). The vertex colours are multiplied with the flash sprite if `flash`.
+    pub fn triangles(&self, vertices: &[Vertex], flash: bool, blend: Composite, m: [f32; 6], size: (f32, f32)) {
+        if vertices.is_empty() {
+            return;
+        }
+        let gl = &self.gl;
+        let program = self.mesh.get();
+        // SAFETY: see `new`; exactly the uploaded vertices are drawn.
+        unsafe {
+            (gl.glUseProgram)(program.id);
+            (gl.glEnable)(GL_BLEND);
+            self.composite(blend);
+            (gl.glBindTexture)(GL_TEXTURE_2D, if flash { self.flash.get() } else { self.white.get() });
+            (gl.glUniform3f)(program.u_x, m[0], m[2], m[4]);
+            (gl.glUniform3f)(program.u_y, m[1], m[3], m[5]);
+            (gl.glUniform2f)(program.u_size, size.0, size.1);
+            (gl.glBufferData)(GL_ARRAY_BUFFER, std::mem::size_of_val(vertices) as isize, vertices.as_ptr().cast(), GL_STREAM_DRAW);
+            (gl.glDrawArrays)(GL_TRIANGLES, 0, vertices.len() as i32);
         }
     }
 
@@ -735,30 +804,71 @@ impl Gpu {
     }
 }
 
-/// An unmapped window and the GPU on it, for tests: nothing appears on the screen. None (with a
-/// message) where there is no X display or no graphics chip, as in CI.
+/// An unmapped window and the GPU on it, for tests: nothing appears on the screen. It is on a
+/// private Xvfb, where Mesa draws in software; set `WINDMILL_TEST_REAL_GPU` to use the session's
+/// display and graphics chip. None (with a message) where there is no X server or no OpenGL,
+/// unless `WINDMILL_REQUIRE_GL` is set (CI): then that is a failure.
 #[cfg(test)]
 pub fn test_surface(w: usize, h: usize) -> Option<(Rc<Gpu>, Surface, x11rb::rust_connection::RustConnection)> {
+    match try_test_surface(w, h) {
+        Ok(surface) => Some(surface),
+        Err(why) => {
+            assert!(std::env::var_os("WINDMILL_REQUIRE_GL").is_none(), "no OpenGL for the test: {why}");
+            eprintln!("skipped: {why}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+fn try_test_surface(w: usize, h: usize) -> Result<(Rc<Gpu>, Surface, x11rb::rust_connection::RustConnection), String> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, WindowClass};
-    let Ok((conn, num)) = x11rb::connect(None) else {
-        eprintln!("skipped: no X display");
-        return None;
-    };
+    let display = test_display()?;
+    let (conn, num) = x11rb::connect(Some(&display)).map_err(|e| format!("no X display {display}: {e}"))?;
     let screen = &conn.setup().roots[num];
-    let gpu = match Gpu::new(screen.root_visual) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("skipped: {e}");
-            return None;
-        }
-    };
+    let name = std::ffi::CString::new(display).map_err(|e| e.to_string())?;
+    let gpu = Gpu::open(Some(&name), screen.root_visual)?;
     let win = conn.generate_id().unwrap();
     conn.create_window(0, win, screen.root, 0, 0, w as u16, h as u16, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new()).unwrap();
+    // An unmapped window has no pixels of its own on every server.
+    conn.map_window(win).unwrap();
     conn.get_input_focus().unwrap().reply().unwrap();
-    let surface = gpu.window(win, w, h).unwrap();
+    let surface = gpu.window(win, w, h)?;
     assert!(gpu.begin(surface));
-    Some((gpu, surface, conn))
+    Ok((gpu, surface, conn))
+}
+
+/// The display the GPU tests draw on. One private server for all of them; it ends by itself when
+/// the test process, and with it the last connection, is gone.
+#[cfg(test)]
+fn test_display() -> Result<String, String> {
+    use std::io::BufRead as _;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+    type Server = (String, x11rb::rust_connection::RustConnection);
+    static SERVER: OnceLock<Result<Server, String>> = OnceLock::new();
+    if std::env::var_os("WINDMILL_TEST_REAL_GPU").is_some() {
+        return std::env::var("DISPLAY").map_err(|_| "DISPLAY is not set".to_string());
+    }
+    let server = SERVER.get_or_init(|| {
+        // Xvfb picks a free number and writes it to the given descriptor once it is ready.
+        let mut child = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-terminate"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Xvfb does not start: {e}"))?;
+        let mut number = String::new();
+        let out = child.stdout.take().ok_or("no pipe to Xvfb")?;
+        std::io::BufReader::new(out).read_line(&mut number).map_err(|e| e.to_string())?;
+        let display = format!(":{}", number.trim().parse::<u32>().map_err(|_| "Xvfb names no display".to_string())?);
+        // Held for good: with no connection left the server would end.
+        let (conn, _) = x11rb::connect(Some(&display)).map_err(|e| format!("no X display {display}: {e}"))?;
+        Ok((display, conn))
+    });
+    server.as_ref().map(|s| s.0.clone()).map_err(Clone::clone)
 }
 
 #[cfg(test)]

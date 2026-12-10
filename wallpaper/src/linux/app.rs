@@ -710,7 +710,10 @@ impl App {
         let Some(scene) = s.scene.as_mut() else { return Ok(()) };
         let Some(gpu) = gpu else {
             if let Some((frame, over)) = scene.render_software(now) {
-                self.x.present_over(&s.backdrop, frame, over);
+                match over {
+                    Some(over) => self.x.present_over(&s.backdrop, frame, over),
+                    None => self.x.present(&s.backdrop, &frame.px),
+                }
                 // The server reads the shared memory after this point: wait before the next frame.
                 self.x.sync();
                 self.count(now);

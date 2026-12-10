@@ -31,6 +31,10 @@ mod settings;
 mod theme;
 #[cfg(target_os = "linux")]
 mod linux;
+// The simulations of `scenes/` also run on Linux, which gives them these under the names they
+// have on Windows.
+#[cfg(target_os = "linux")]
+use linux::shared::{gpu, scene, scenes};
 
 #[cfg(windows)]
 mod app;
