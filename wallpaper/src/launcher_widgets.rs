@@ -662,6 +662,17 @@ unsafe extern "system" fn paint_widget(window: HWND, msg: u32, wp: WPARAM, lp: L
         return DefSubclassProc(window, msg, wp, lp);
     }
     let (widget, surface) = Widget::unpack(data);
+    match msg {
+        // On a scrolling page the control that got the keyboard is brought into view.
+        0x0007 => {
+            PostMessageW(GetParent(window), crate::launcher_scroll::WM_REVEAL, window as usize, 0);
+        }
+        // The wheel scrolls the page, it does not turn a drop-down list that happens to be below it.
+        0x020A if widget == Widget::Combo && SendMessageW(window, 0x0157, 0, 0) == 0 => {
+            return SendMessageW(GetParent(window), msg, wp, lp);
+        }
+        _ => {}
+    }
     // The portrait is not a control of Windows': it is painted in high contrast too.
     if plain() && widget != Widget::Portrait {
         return DefSubclassProc(window, msg, wp, lp);

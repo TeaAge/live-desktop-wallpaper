@@ -63,6 +63,8 @@ const WM_CALL: u32 = WM_APP + 2;
 pub const WM_KI: u32 = WM_APP + 3;
 /// The wallpaper's tray menu asks for hers (she has no icon of her own inside it).
 const WM_MENU: u32 = WM_APP + 4;
+/// The settings window asks for something her menu offers (`wp` is the entry's id).
+const WM_DO: u32 = WM_APP + 5;
 const HOTKEY_HIDE: i32 = 1;
 
 const GUID_CONSOLE_DISPLAY_STATE: GUID = crate::com::guid(0x6fe69556, 0x704a, 0x47a0, [0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47]);
@@ -99,6 +101,10 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_MENU => {
             push(Ev::Menu);
+            0
+        }
+        WM_DO => {
+            push(Ev::Command(wp as u32));
             0
         }
         WM_KI => {
@@ -864,6 +870,14 @@ pub fn call() {
     let h = running();
     if h != 0 {
         unsafe { PostMessageW(h, WM_CALL, 0, 0) };
+    }
+}
+
+/// Do what her menu entry `id` does, as if it had been picked there.
+pub fn command(id: u32) {
+    let h = running();
+    if h != 0 {
+        unsafe { PostMessageW(h, WM_DO, id as usize, 0) };
     }
 }
 

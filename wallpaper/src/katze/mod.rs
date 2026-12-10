@@ -37,8 +37,14 @@ pub const ARG: &str = "--katze";
 
 #[cfg(any(windows, target_os = "linux"))]
 pub use host::{character_label, run, set_wanted, wanted};
+/// What the settings window can ask the running cat to do (the ids of her menu entries), and the
+/// words she uses before a stage of the AI is switched on.
 #[cfg(windows)]
-pub use sys::{call, dismiss, game_in_front, is_embedded_here, open_menu, run_embedded, running, start, stop, take_note, uninstall};
+pub use host::{ID_BALL, ID_BOX, ID_CALL, ID_FEATHER, ID_GUEST_NOW, ID_HIDE, ID_LASER, ID_MOUSE, ID_STOP_PLAY, ID_TREAT};
+#[cfg(windows)]
+pub use ki::{consent_cloud, consent_local, consent_vision, ID_TALK};
+#[cfg(windows)]
+pub use sys::{command, call, dismiss, game_in_front, is_embedded_here, open_menu, run_embedded, running, start, stop, take_note, uninstall};
 
 /// The tray icon: a cat's head in her coat colour, with ears and two eyes.
 /// `size`×`size` pixels, BGRA with straight alpha (like the windmill icon).

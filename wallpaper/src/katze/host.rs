@@ -43,15 +43,15 @@ const ICONS_EVERY: Duration = Duration::from_secs(30);
 
 // ---- menu ids --------------------------------------------------------------------------------
 
-const ID_FEATHER: u32 = 10;
-const ID_LASER: u32 = 11;
-const ID_BALL: u32 = 12;
-const ID_STOP_PLAY: u32 = 13;
-const ID_MOUSE: u32 = 14;
-const ID_BOX: u32 = 15;
-const ID_TREAT: u32 = 20;
-const ID_CALL: u32 = 21;
-const ID_HIDE: u32 = 22;
+pub const ID_FEATHER: u32 = 10;
+pub const ID_LASER: u32 = 11;
+pub const ID_BALL: u32 = 12;
+pub const ID_STOP_PLAY: u32 = 13;
+pub const ID_MOUSE: u32 = 14;
+pub const ID_BOX: u32 = 15;
+pub const ID_TREAT: u32 = 20;
+pub const ID_CALL: u32 = 21;
+pub const ID_HIDE: u32 = 22;
 const ID_PUSH: u32 = 23;
 const ID_SIZE: u32 = 100;
 const ID_COAT: u32 = 120;
@@ -75,7 +75,7 @@ const ID_SLIDE_FREQ: u32 = 200;
 const ID_DESIGN: u32 = 195;
 const ID_GUESTS: u32 = 205;
 const ID_GUEST_FREQ: u32 = 206;
-const ID_GUEST_NOW: u32 = 209;
+pub const ID_GUEST_NOW: u32 = 209;
 pub const ID_KI: u32 = 300;
 const ID_COMPANION_ADD: u32 = 490;
 const ID_COMPANION_FIRST: u32 = 500;

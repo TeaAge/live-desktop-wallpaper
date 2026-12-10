@@ -156,7 +156,7 @@ fn capture_settings_window() {
             ("de-light", 1, 1, 96, 1, library::WINDMILL),
             ("en-dark", 2, 2, 96, 2, library::WINDMILL),
             ("de-dark", 1, 2, 96, 1, library::WINDMILL),
-            ("en-light", 2, 1, 96, 1, "parkour"),
+            ("en-light", 2, 1, 96, 3, "parkour"),
             ("de-light-150", 1, 1, 144, 2, library::WINDMILL),
             ("en-dark-200", 2, 2, 192, 1, "leben"),
         ];
@@ -172,6 +172,38 @@ fn capture_settings_window() {
                 l.select_page(page);
                 pump(&mut l);
                 capture(l.hwnd, &out.join(format!("{name}-{page}-{page_name}.png")));
+            }
+            // The cat's page scrolls: one picture per screenful.
+            l.select_page(PAGE_CAT);
+            let area = l.pages[PAGE_CAT][0];
+            let step = l.px(440);
+            for n in 1..8 {
+                launcher_scroll::scroll_to(area, n * step);
+                pump(&mut l);
+                capture(l.hwnd, &out.join(format!("{name}-cat-scroll{n}.png")));
+                if launcher_scroll::offset() < n * step {
+                    break;
+                }
+            }
+            launcher_scroll::scroll_to(area, 0);
+            // The monitor chooser, and the wallpaper page after a choice.
+            if monitors > 1 {
+                l.select_page(PAGE_WALLPAPER);
+                let index = l.entries.iter().position(|e| e.value == "parkour").unwrap_or(1);
+                let (dlg, value) = l.monitor_dialog(index).expect("chooser");
+                pump(&mut l);
+                capture(dlg, &out.join(format!("{name}-chooser.png")));
+                // Move the (made-up) pointer over the second monitor's box.
+                let boxes = launcher_monitors::box_centres();
+                if let Some(&(x, y)) = boxes.get(1) {
+                    // (No pump: Windows would send "pointer left" at once, the pointer is not there.)
+                    SendMessageW(dlg, 0x0200, 0, ((y as isize) << 16) | (x as isize & 0xFFFF));
+                    capture(dlg, &out.join(format!("{name}-chooser-hover.png")));
+                }
+                DestroyWindow(dlg);
+                l.apply_choice(value, launcher_monitors::Choice::Monitor(1));
+                pump(&mut l);
+                capture(l.hwnd, &out.join(format!("{name}-after-choice.png")));
             }
             DestroyWindow(l.hwnd);
             let mut msg: MSG = std::mem::zeroed();
