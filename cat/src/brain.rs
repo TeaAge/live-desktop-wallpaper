@@ -323,9 +323,30 @@ pub enum Kind {
     AwaitPointer,
     /// Swipes at the pointer.
     Swat,
+    // More small gestures (#10).
+    /// Tilts her head at something, curious.
+    HeadTilt,
+    /// The tip of her tongue left out.
+    Blep,
+    /// Opens her mouth at the person without a sound.
+    SilentMeow,
+    /// The smelling face: head up, mouth a little open.
+    Flehmen,
+    /// Shakes a front paw.
+    PawShake,
+    /// Sits neatly with the tail round her paws.
+    TailWrap,
+    /// Watches a butterfly and bats at it.
+    Butterfly,
+    /// Sniffs a snail, pats it and shakes the wet off her paw.
+    Snail,
+    /// Watches a firefly at night and bats at it.
+    Firefly,
+    /// Watches a ladybird, creeps up and pats it.
+    Ladybird,
 }
 
-pub const KINDS: usize = 75;
+pub const KINDS: usize = 85;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -404,9 +425,19 @@ impl Kind {
         Kind::RubPointer,
         Kind::AwaitPointer,
         Kind::Swat,
+        Kind::HeadTilt,
+        Kind::Blep,
+        Kind::SilentMeow,
+        Kind::Flehmen,
+        Kind::PawShake,
+        Kind::TailWrap,
+        Kind::Butterfly,
+        Kind::Snail,
+        Kind::Firefly,
+        Kind::Ladybird,
     ];
 
-    pub const GESTURES: [Kind; 21] = [
+    pub const GESTURES: [Kind; 27] = [
         Kind::Rake,
         Kind::EarScratch,
         Kind::Shake,
@@ -428,6 +459,12 @@ impl Kind {
         Kind::Doze,
         Kind::Tap,
         Kind::Scoot,
+        Kind::HeadTilt,
+        Kind::Blep,
+        Kind::SilentMeow,
+        Kind::Flehmen,
+        Kind::PawShake,
+        Kind::TailWrap,
     ];
 
     /// A short lowercase name (for settings, logs and the AI).
@@ -508,6 +545,16 @@ impl Kind {
             Kind::RubPointer => "rubpointer",
             Kind::AwaitPointer => "awaitpointer",
             Kind::Swat => "swat",
+            Kind::HeadTilt => "headtilt",
+            Kind::Blep => "blep",
+            Kind::SilentMeow => "silentmeow",
+            Kind::Flehmen => "flehmen",
+            Kind::PawShake => "pawshake",
+            Kind::TailWrap => "tailwrap",
+            Kind::Butterfly => "butterfly",
+            Kind::Snail => "snail",
+            Kind::Firefly => "firefly",
+            Kind::Ladybird => "ladybird",
         }
     }
 
@@ -1853,7 +1900,7 @@ pub fn stay_put(me: &Personality) -> f32 {
 /// Activities that answer something going on around or inside her.
 fn reacts(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
+    matches!(k, Nap | Watch | WatchWork | Invite | Sulk | Greet | Chatter | Notice | Approach | Nose | Ignore | Hiss | Envy | Hedgehog | Birdwatch | Butterfly | Snail | Firefly | Ladybird | TailFlick | Peek | SlowBlink | Bunt | RollInvite | InBox | Swat)
 }
 
 /// Activities that take her somewhere (or pounce) for no particular reason: not chosen while
@@ -1890,6 +1937,12 @@ impl Brain {
 
     pub fn since(&self, k: Kind, now: f64) -> f32 {
         (now - self.last[kind_index(k)]) as f32
+    }
+
+    /// Pretend she did `k` at `now` (for tests).
+    #[cfg(test)]
+    pub(crate) fn mark(&mut self, k: Kind, now: f64) {
+        self.last[kind_index(k)] = now;
     }
 
     /// Replace the current activity.
@@ -2050,6 +2103,19 @@ impl Brain {
                 (Kind::Tap, if !work && n.attention > 0.6 && s.cursor_dist < 500.0 && self.since(Kind::Tap, now) > 1800.0 { 0.40 + n.attention * 0.35 + (1.0 - me.cuddly) * 0.15 } else { 0.0 }),
                 // Dragging her rear along the floor: only when she needs a wash, and rarely.
                 (Kind::Scoot, if !work && n.groom > 0.6 && self.since(Kind::Scoot, now) > 3600.0 { 0.36 + n.groom * 0.3 } else { 0.0 }),
+                // A curious tilt of the head at a pointer that just stopped near her, or at
+                // something that changed on the screen.
+                (Kind::HeadTilt, if !work && self.since(Kind::HeadTilt, now) > 900.0 && (s.news.is_some() || (s.cursor_still > 0.3 && s.cursor_still < 3.0 && s.cursor_dist < 220.0)) { 0.45 + me.curious * 0.4 } else { 0.0 }),
+                // The tip of the tongue left out, mostly just after a wash.
+                (Kind::Blep, if n.energy < 0.85 && self.since(Kind::Blep, now) > 2400.0 { 0.30 + me.cuddly * 0.1 + if self.since(Kind::Groom, now) < 120.0 { 0.45 } else { 0.0 } } else { 0.0 }),
+                // Opening her mouth at the person without a sound: asking for something.
+                (Kind::SilentMeow, if !work && pause && n.attention > 0.5 && s.cursor_dist < 300.0 && self.since(Kind::SilentMeow, now) > 1800.0 { 0.40 + n.attention * 0.3 + me.cuddly * 0.2 } else { 0.0 }),
+                // The "smelling face" after sniffing something interesting.
+                (Kind::Flehmen, if self.since(Kind::Flehmen, now) > 600.0 && (self.since(Kind::Nose, now) < 30.0 || self.since(Kind::SniffIcon, now) < 30.0 || self.since(Kind::Hedgehog, now) < 60.0 || self.since(Kind::Snail, now) < 60.0) { 0.75 } else { 0.0 }),
+                // Shaking a front paw as if she stepped in something; rare.
+                (Kind::PawShake, if !work && self.since(Kind::PawShake, now) > 2400.0 { 0.28 + me.curious * 0.12 } else { 0.0 }),
+                // Sitting neatly with the tail round her paws, content and drowsy.
+                (Kind::TailWrap, if (0.25..0.85).contains(&n.energy) && c.mood.affection > 20.0 && self.since(Kind::TailWrap, now) > 1200.0 { 0.36 + me.cuddly * 0.2 + (1.0 - n.energy) * 0.2 } else { 0.0 }),
             ];
             v.extend(scores.into_iter().filter(|(kind, score)| *score > 0.0 && self.since(*kind, now) > 110.0));
         }
@@ -2197,12 +2263,12 @@ impl Brain {
             },
             // A visitor is rare and short, so going over to look is allowed even in the middle
             // of a staying-put spell (the trip itself starts a new one).
-            Kind::Hedgehog | Kind::Birdwatch => match crate::critter::make(c, k, true) {
+            Kind::Hedgehog | Kind::Birdwatch | Kind::Butterfly | Kind::Snail | Kind::Firefly | Kind::Ladybird => match crate::critter::make(c, k, true) {
                 Some(a) => a,
                 // It has gone.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
             },
-            k if k as usize >= Kind::PeekOver as usize => match crate::interact::make(c, k) {
+            k if (Kind::PeekOver as usize..=Kind::Swat as usize).contains(&(k as usize)) => match crate::interact::make(c, k) {
                 Some(a) => a,
                 // Nothing like that here (any more).
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),

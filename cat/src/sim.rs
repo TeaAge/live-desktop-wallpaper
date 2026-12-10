@@ -199,6 +199,8 @@ pub struct Cat {
     turn: Option<i8>,
     paw: Option<(f32, f32)>,
     droop: f32,
+    /// What the tail does this frame (for the pixel look).
+    tail: crate::anim::TailMode,
     untouchable: bool,
     /// Her paw met the pointer this frame.
     nudge: Option<Nudge>,
@@ -261,6 +263,7 @@ impl Cat {
             turn: None,
             paw: None,
             droop: 0.0,
+            tail: crate::anim::TailMode::Posture,
             untouchable: false,
             nudge: None,
             sighting: None,
@@ -1073,6 +1076,7 @@ impl Cat {
                 d.speed = 0.0;
             }
             self.asleep = self.brain.act.asleep();
+            self.tail = d.tail;
             self.pose = self.anim.update(dt, &d);
         }
         self.last_call = last_call;
@@ -1188,6 +1192,19 @@ impl Cat {
                 _ => None,
             },
             held: self.body.held(),
+            // The picture is mirrored when she faces left, so its swing is too.
+            swing: self.body.swing() * self.body.dir.signum(),
+            // Her face, with an ear flicking now and then.
+            expr: crate::pixels::Expr { flick: self.anim.ear_flick(), ..crate::sprites::expr_of(&self.pose) },
+            // The head sinks while she nods off, jerks down in a sneeze, or is lowered to look
+            // at something below her (a lower pitch is further down).
+            nod: match self.brain.act.kind() {
+                Kind::Doze => self.pose.eyes[0] < 0.28,
+                Kind::Sneeze => self.pose.mouth > 0.5,
+                _ => self.pose.head_pitch < -0.4 && self.pose.mouth < 0.2,
+            },
+            tilt: if self.pose.head_roll > 0.3 { 1 } else if self.pose.head_roll < -0.3 { -1 } else { 0 },
+            tail: self.tail,
         };
         // No shadow when there is nothing under her feet.
         let hanging = self.shift.y > 6.0 * self.pl.scale || self.turn.is_some();
@@ -1337,7 +1354,9 @@ impl Cat {
                 let (clip, i) = crate::sprites::SIDE_SIT;
                 let pawing = self.paw.filter(|p| p.0 > 0.12 && pick.clip == crate::sprites::Clip::Sitting).map(|p| crate::sprites::paw(sp.frame(clip, i), p.0, p.1));
                 let drooping = (self.droop > 0.1).then(|| crate::sprites::droop(sp.frame(pick.clip, pick.frame), self.droop));
-                let frame = dreaming.as_ref().or(pawing.as_ref()).or(drooping.as_ref()).unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
+                // Her face (blinks, a yawn, …) over the picture she shows.
+                let expressed = (dreaming.is_none() && pawing.is_none() && drooping.is_none() && !pick.expr.none()).then(|| sp.expressed(pick.clip, pick.frame, pick.expr));
+                let frame = dreaming.as_ref().or(pawing.as_ref()).or(drooping.as_ref()).or(expressed.as_ref()).unwrap_or_else(|| sp.frame(pick.clip, pick.frame));
                 let (w, h, foot) = crate::sprites::compose_lit(frame, zoom, left, pick.turn, self.light, &mut self.img.px);
                 self.img.w = w;
                 self.img.h = h;
@@ -1835,7 +1854,11 @@ mod tests {
     }
 
     fn calm_cat(energy: f32) -> (Cat, Input) {
-        let mut cat = Cat::new(Settings::default(), &desk(), None, 1_700_000_000.0);
+        calm_seeded(energy, Settings::default().seed)
+    }
+
+    fn calm_seeded(energy: f32, seed: u64) -> (Cat, Input) {
+        let mut cat = Cat::new(Settings { seed, ..Settings::default() }, &desk(), None, 1_700_000_000.0);
         cat.needs.energy = energy;
         cat.mood.affection = 80.0;
         let input = Input { now: 1_700_000_000.0, hour: 13.0, day: 1, cursor: v2(900.0, 1000.0), keys: 1000.0, idle: 20.0, ..Default::default() };
@@ -1844,7 +1867,7 @@ mod tests {
 
     #[test]
     fn new_gestures_can_be_asked_for_and_end() {
-        for kind in [Kind::Yawn, Kind::SlowBlink, Kind::Mote, Kind::TailFlick, Kind::Knead, Kind::Wiggle, Kind::Doze, Kind::Tap, Kind::Scoot] {
+        for kind in [Kind::Yawn, Kind::SlowBlink, Kind::Mote, Kind::TailFlick, Kind::Knead, Kind::Wiggle, Kind::Doze, Kind::Tap, Kind::Scoot, Kind::HeadTilt, Kind::Blep, Kind::SilentMeow, Kind::Flehmen, Kind::PawShake, Kind::TailWrap] {
             let (mut cat, mut input) = calm_cat(0.9);
             let _ = watch(&mut cat, &mut input, 3.0, |_, _| {});
             cat.brain.want = Some(kind);
@@ -1977,9 +2000,123 @@ mod tests {
             i.keys = 0.1;
             i.idle = 0.0;
         });
-        for k in [Kind::Knead, Kind::Mote, Kind::SlowBlink, Kind::Wiggle, Kind::Tap, Kind::Scoot] {
+        for k in [Kind::Knead, Kind::Mote, Kind::SlowBlink, Kind::Wiggle, Kind::Tap, Kind::Scoot, Kind::HeadTilt, Kind::SilentMeow, Kind::PawShake] {
             assert!(!kinds.contains(&k), "{k:?}");
         }
+    }
+
+    /// How often each activity began.
+    fn starts(cat: &mut Cat, input: &mut Input, secs: f32, mut each: impl FnMut(&mut Cat, &mut Input)) -> std::collections::HashMap<Kind, usize> {
+        let dt = 1.0 / 20.0;
+        let mut n = std::collections::HashMap::new();
+        let mut last = cat.activity();
+        for _ in 0..(secs / dt) as usize {
+            input.now += dt as f64;
+            each(cat, input);
+            cat.update(dt, input);
+            let now = cat.activity();
+            if now != last {
+                *n.entry(now).or_insert(0) += 1;
+                last = now;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn the_smelling_face_comes_only_after_a_sniff() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        let kinds = watch(&mut cat, &mut input, 3.0 * 3600.0, |c, _| c.needs.energy = 0.8);
+        assert!(!kinds.contains(&Kind::Flehmen), "{kinds:?}");
+        // Right after she sniffed something, now and then.
+        let mut seen = 0;
+        for round in 0..12 {
+            let (mut cat, mut input) = calm_seeded(0.8, round as u64);
+            let _ = watch(&mut cat, &mut input, 2.0, |_, _| {});
+            cat.brain.mark(Kind::SniffIcon, input.now);
+            seen += watch(&mut cat, &mut input, 40.0, |c, _| c.needs.energy = 0.8).contains(&Kind::Flehmen) as usize;
+        }
+        assert!(seen >= 2, "{seen} of 12");
+    }
+
+    #[test]
+    fn tilts_her_head_at_a_pointer_that_stops_near_her() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        cat.me.curious = 1.0;
+        let at = cat.pos();
+        // The pointer comes over, stops for a few seconds, goes away again; once a minute.
+        let mut t = 0.0f32;
+        let kinds = watch(&mut cat, &mut input, 3.0 * 3600.0, |c, i| {
+            t += 1.0 / 20.0;
+            i.cursor = if t % 60.0 < 6.0 { at + v2(120.0, -60.0) } else { at + v2(900.0 + t % 60.0 * 10.0, -400.0) };
+            c.needs.energy = 0.8;
+        });
+        assert!(kinds.contains(&Kind::HeadTilt), "{kinds:?}");
+    }
+
+    #[test]
+    fn a_blep_mostly_after_a_wash() {
+        let after = |groomed: bool| {
+            let mut n = 0;
+            for round in 0..30 {
+                let (mut cat, mut input) = calm_seeded(0.7, round as u64);
+                let _ = watch(&mut cat, &mut input, 2.0, |_, _| {});
+                if groomed {
+                    cat.brain.mark(Kind::Groom, input.now);
+                }
+                n += watch(&mut cat, &mut input, 60.0, |c, _| c.needs.energy = 0.7).contains(&Kind::Blep) as usize;
+            }
+            n
+        };
+        let (with, without) = (after(true), after(false));
+        assert!(with > without, "after a wash {with}, otherwise {without}");
+    }
+
+    #[test]
+    fn asks_without_a_sound_only_when_she_wants_attention() {
+        let (mut cat, mut input) = calm_cat(0.8);
+        input.cursor = cat.pos() + v2(150.0, -40.0);
+        let kinds = watch(&mut cat, &mut input, 4.0 * 3600.0, |c, i| {
+            c.needs.energy = 0.8;
+            c.needs.attention = 0.9;
+            i.cursor = c.pos() + v2(150.0, -40.0);
+        });
+        assert!(kinds.contains(&Kind::SilentMeow), "{kinds:?}");
+        let (mut cat, mut input) = calm_cat(0.8);
+        let kinds = watch(&mut cat, &mut input, 2.0 * 3600.0, |c, i| {
+            c.needs.energy = 0.8;
+            c.needs.attention = 0.0;
+            i.cursor = c.pos() + v2(150.0, -40.0);
+        });
+        assert!(!kinds.contains(&Kind::SilentMeow), "{kinds:?}");
+    }
+
+    #[test]
+    fn the_new_gestures_stay_occasional() {
+        // A long, quiet afternoon with someone at the computer now and then: each of the new
+        // gestures is seen, and none of them more than a few times an hour.
+        let (hours, mut seen) = (8.0f32, std::collections::HashMap::new());
+        for seed in 0..3 {
+            let (mut cat, mut input) = calm_seeded(0.7, seed as u64);
+            let home = cat.pos();
+            let mut t = 0.0f32;
+            let n = starts(&mut cat, &mut input, hours * 3600.0 / 3.0, |c, i| {
+                t += 1.0 / 20.0;
+                c.needs.energy = c.needs.energy.clamp(0.4, 0.8);
+                c.needs.attention = c.needs.attention.min(0.7);
+                // The pointer rests near her for a while every few minutes.
+                i.cursor = if t % 300.0 < 20.0 { home + v2(140.0, -50.0) } else { home + v2(1200.0, -600.0) };
+            });
+            for (k, v) in n {
+                *seen.entry(k).or_insert(0usize) += v;
+            }
+        }
+        for k in [Kind::HeadTilt, Kind::Blep, Kind::SilentMeow, Kind::PawShake, Kind::TailWrap] {
+            let per_hour = *seen.get(&k).unwrap_or(&0) as f32 / hours;
+            assert!(per_hour <= 4.0, "{k:?}: {per_hour} an hour");
+        }
+        let total: usize = [Kind::HeadTilt, Kind::Blep, Kind::SilentMeow, Kind::PawShake, Kind::TailWrap].iter().map(|k| *seen.get(k).unwrap_or(&0)).sum();
+        assert!(total > 0, "{seen:?}");
     }
 
     /// Seconds per hour she is on the move, over a few cats and afternoons at the computer.

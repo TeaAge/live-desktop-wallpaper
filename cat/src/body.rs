@@ -144,6 +144,15 @@ impl Body {
         matches!(self.motion, Motion::Held { .. })
     }
 
+    /// How far the held cat swings (−1..1, negative when her lower body swings to the left of
+    /// the screen); 0 when she is not held.
+    pub fn swing(&self) -> f32 {
+        match self.motion {
+            Motion::Held { swing, .. } => swing,
+            _ => 0.0,
+        }
+    }
+
     /// The platform index she stands on in `w`.
     pub fn platform(&self, w: &World) -> Option<usize> {
         if !matches!(self.motion, Motion::Ground) {

@@ -559,6 +559,10 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::Envy => tr("sieht neidisch beim Spielen zu", "is watching the play, a little envious"),
         Kind::Hedgehog => tr("beschnuppert einen Igel", "is sniffing at a hedgehog"),
         Kind::Birdwatch => tr("pirscht sich an einen Vogel heran", "is stalking a bird"),
+        Kind::Butterfly => tr("beobachtet einen Schmetterling", "is watching a butterfly"),
+        Kind::Snail => tr("beschnuppert eine Schnecke", "is sniffing at a snail"),
+        Kind::Firefly => tr("beobachtet ein Glühwürmchen", "is watching a firefly"),
+        Kind::Ladybird => tr("beobachtet einen Marienkäfer", "is watching a ladybird"),
         Kind::House => tr("ist beim Katzenhaus", "is at the cat house"),
         Kind::Scratch => tr("kratzt am Kratzbaum", "is scratching the post"),
         Kind::Perch => tr("sitzt hoch oben", "is sitting up high"),
@@ -582,6 +586,12 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::RubPointer => tr("reibt sich am Mauszeiger", "is rubbing against the pointer"),
         Kind::AwaitPointer => tr("wartet auf deine Aufmerksamkeit", "is waiting for your attention"),
         Kind::Swat => tr("haut nach dem Mauszeiger", "is swatting at the pointer"),
+        Kind::HeadTilt => tr("legt den Kopf schief", "is tilting her head"),
+        Kind::Blep => tr("hat die Zunge vergessen", "forgot her tongue out"),
+        Kind::SilentMeow => tr("miaut stumm", "is meowing silently"),
+        Kind::Flehmen => tr("zieht eine Geruchsgrimasse", "is pulling a smelling face"),
+        Kind::PawShake => tr("schüttelt eine Pfote", "is shaking a paw"),
+        Kind::TailWrap => tr("sitzt mit Schwanz um die Pfoten", "is sitting with her tail round her paws"),
     }
 }
 

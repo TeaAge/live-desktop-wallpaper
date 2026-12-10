@@ -21,6 +21,13 @@ own and selects the matching strip; sprites are enlarged without smoothing. Each
 menu is one of the six cats with slightly shifted colors. Set `aussehen=fell` in `katze.ini`
 to restore the rendered, furred cat.
 
+The pack's strips are extended in the same style (`cat/src/pixels.rs`): her face shows blinks,
+slow blinks, yawns, a blep, an open mouth and laid-back ears, and an ear flicks now and then;
+she nods off, tilts her head, flicks her tail tip while sitting, treads with her front paws,
+wraps her tail round her paws and shakes a lifted paw. Picked up, she hangs straight from the
+scruff with her paws dangling and her lower body swinging with your hand; this picture is
+drawn for each of the six cats.
+
 ### The same cats as in the cat house
 
 The desktop cat and the cats of the [cat house](#the-cat-house) wallpaper are drawn alike
@@ -55,19 +62,34 @@ never twice at once. Who comes:
 - **A robin**, mostly by day. It lands on the taskbar or a window's title bar, hops and pecks,
   and flies off when a cat gets too close. The cat flattens herself and stalks it, always a
   moment too late.
+- **A butterfly**, only in the warm hours of the day. It flutters about near the cat, rests on
+  the taskbar or a title bar opening and closing its wings, and flutters on. The cat follows it
+  with her eyes, chatters, edges closer while it sits and, when it comes down within reach, sits
+  up and bats at it. It always gets away; after a few frights it leaves.
+- **A snail**, when it is damp: in the evening, at night and early in the morning. It glides in
+  very slowly along the taskbar, stops to feel about with its feelers and pulls into its shell
+  when touched. The cat watches it for a while, walks over, sniffs it, pats it carefully, shakes
+  the wet off her paw and licks it clean, sometimes with a funny face at the smell.
+- **A firefly**, late at night (21–3 h). A small light that drifts about near the cat, blinking
+  on and off; it never settles. She follows it with her eyes and, when it comes down within
+  reach, bats at it. It always gets away.
+- **A ladybird**, by day (9–18 h). It flies in, lands on the taskbar or a title bar and crawls
+  about there for a while, stopping now and then. The cat watches, creeps closer and pats at
+  it; it flies off and lands somewhere else, and after a few pats it is gone.
 
 Guests are shy (clicks pass through them) and they never wake a cat that is sleeping deeply. They
 do not appear while a fullscreen program or game is in front, the screen is locked, or the cat
 is in her basket or in the cat house; a guest that is there when a game starts goes home at once.
 
-You can also shoo them: a hedgehog rolls up when the pointer comes near it, a robin flies off.
+You can also shoo them: a hedgehog rolls up and a snail pulls into its shell when the
+pointer comes near it, a robin, a butterfly, a firefly or a ladybird flies off.
 
 Tray menu, Settings: "Visits from other cats and animals" (on/off), "Visit frequency" (rare:
 about every 3 hours, normal: hourly, often: every half hour), and "Invite a guest now". In
 `katze.ini`: `besuch=aus` and `besuchshaeufigkeit=0..2`. Set the environment variable
 `WINDMILL_KATZE_BESUCH` to get the first guest after five seconds (for testing).
 
-`cargo run --release -p windmill-cat --example visit -- out friend|stranger|hedgehog|robin [seed]`
+`cargo run --release -p windmill-cat --example visit -- out friend|stranger|hedgehog|robin|butterfly|snail|firefly|ladybird [seed]`
 renders a whole visit as a contact sheet, `--example critters` the animals' pictures.
 
 ## Companion cats and dragon visits
@@ -318,12 +340,18 @@ Over time she develops preferences, such as liking the laser more than the feath
 
 ## Short gestures
 
-Between longer activities, she can choose from twelve brief, context-sensitive gestures:
+Between longer activities, she can choose from brief, context-sensitive gestures:
 scratching with her front paws, scratching an ear, shaking herself, sneezing, licking her
 nose, chasing her tail, bunny-kicking, inviting a roll, bunting, tucking into a compact loaf,
-basking, and peeking. She selects these according to context, such as grooming needs, a nearby
-ball or pointer, a narrow spot, the time of day, or something new on screen. They are part of
-her ordinary behavior and do not require AI vision.
+basking, peeking, yawning, slow-blinking, batting at a dust mote, flicking her tail, kneading,
+a butt wiggle, nodding off, tapping a paw, and scooting. Newer ones: tilting her head at a
+pointer that stops near her, leaving the tip of her tongue out (a "blep", mostly after a wash),
+a silent meow when she wants attention, the open-mouthed "smelling face" (flehmen) after
+sniffing something, shaking a front paw, and sitting neatly with her tail round her paws.
+She selects these according to context, such as grooming needs, a nearby ball or pointer, a
+narrow spot, the time of day, or something new on screen; each has a long pause before it can
+come again, so they stay occasional. They are part of her ordinary behavior and do not require
+AI vision.
 
 ## Mood
 
