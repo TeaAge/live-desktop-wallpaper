@@ -15,6 +15,15 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-11
 
+- **Parkour: deep night most of the way** (#33, branch `issue-33-night`). The owner finds the
+  night theme the best looking and asked for it 90 % of the time. Without a picked theme the
+  colours now follow one "day" of 30 000 units (about four minutes at normal speed): 90 % night,
+  then a short sunrise and a short dusk (5 % each), blending over 900 units; before, the three
+  themes took a third each. Every run starts at night; the seed only moves where in the night.
+  A theme picked in the settings still stays fixed. `wallpaper/src/scenes/parkour.rs`
+  (`DAY`, `palette_at`); the test checks the order, that no colour jumps and that at least 85 %
+  of the day is pure night (the blends make up the rest).
+
 - **Parkour runner: 37 techniques, more obstacles and roof shapes, 20 % faster** (#33, branch
   `issue-33-parkour-moves`). The owner asked for a complete rework with many more fluid moves,
   more varied roofs and obstacles, and a smoother, faster feel. The bulk was written by an
