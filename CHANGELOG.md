@@ -13,6 +13,41 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-11
+
+- **Parkour runner: 37 techniques, more obstacles and roof shapes, 20 % faster** (#33, branch
+  `issue-33-parkour-moves`). The owner asked for a complete rework with many more fluid moves,
+  more varied roofs and obstacles, and a smoother, faster feel. The bulk was written by an
+  outside assistant from a snapshot of `c111475` without a compiler; it was then built, tested,
+  rendered and fixed here.
+  - `wallpaper/src/scenes/parkour.rs`: a catalogue of 37 techniques (`REPERTOIRE`): hops, jumps
+    and leaps (tuck, pike, scissor, hitch kick, split, sail), four hurdle styles, three
+    somersault shapes, three slides, two rolls, three landings, two drops, two hangs, two
+    mantles, wall ascent, wall kick and the old double jump. Selection is seeded per obstacle,
+    so a replay is identical. Hands and soles touch the ledge, wall or roof in world space.
+    Many techniques are pose variants of the same physical action; hand-supported vaults, bars,
+    rails, wall runs along a side wall, tic-tacs and side or corkscrew flips are not in yet.
+  - Seven new blocking obstacles (low wall, air conditioner, framed skylight, long crate,
+    bulkhead, sign, scaffold), each from one size table that the generator and the tests share,
+    four new shallow roof profiles (pitched, stepped, sloped, glazed) whose collision is the
+    drawn surface, and new scenery (billboard, crane, fire escape, railing).
+  - `TIME_SCALE` 1.2 -> 1.44 (20 % faster; the speed setting still multiplies it). The camera
+    follows with a critically damped spring that does not depend on the frame rate.
+  - Fixes after the first real run: a slide lowered the body too fast (a joint moved 17 units in
+    one frame), so the slides take twice as long to get down; the double jump, split landing,
+    scissor jump and feet-first drop got calmer take-off poses; getting up out of a slide or roll
+    and dropping off an edge blend over 0.22 / 0.2 s instead of 0.14 s. Joint jumps over the
+    limit went from 3091 to 62 in 200 000 frames.
+  - Tests: 11 new ones (every technique happens and gets a film strip, every obstacle size has
+    a working plan, roof collision matches the drawing, 48 long runs over all speeds and
+    30/60/144/240 Hz, replay across frame rates, the camera, contact points). Three old tests
+    were adjusted to the new tempo and course: the per-frame movement limits grow with the
+    20 % (5 -> 6, 8 -> 9.6), the obstacle-coverage check now counts over all seeds, and fewer
+    wall runs are required because walls now have several answers.
+  - Checked: builds without warnings on Windows; all parkour tests pass; film strips of all 37
+    techniques and the landscape pictures looked at. Not yet seen running on a real screen;
+    CPU cost not measured.
+
 ## 1.4.1 (released 2026-12-11)
 
 Tag `v1.4.1`, from `v1.2` after the cat page and monitor chooser were merged. It also brings the
