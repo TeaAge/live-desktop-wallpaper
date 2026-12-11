@@ -8,6 +8,9 @@ pub mod sims;
 #[path = "../../scenes/parkour.rs"]
 pub mod parkour;
 
+#[path = "../../scenes/dvd.rs"]
+pub mod dvd;
+
 /// What the simulations take from the Windows windmill.
 pub mod windmill {
     pub fn random_seed() -> u64 {

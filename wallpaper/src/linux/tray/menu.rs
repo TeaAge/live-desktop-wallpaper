@@ -442,6 +442,22 @@ mod tests {
     }
 
     #[test]
+    fn no_wallpaper_is_listed_and_marked_when_chosen() {
+        let mut list = entries();
+        list.insert(1, library::Entry::none());
+        let mut s = state();
+        s.settings.wallpaper = library::NONE.into();
+        let (root, scenes) = build(&Facts { state: &s, entries: &list, autostart: true, cat: false, character: Character::Calm, minute: 0 });
+        let wall = root.find(SUB_WALLPAPER).unwrap();
+        assert_eq!(labels(wall), ["Windmühle", "Kein Hintergrund", "Spiel des Lebens", "-", "Meer  (Video)"]);
+        assert_eq!(scenes[1], (None, library::NONE.to_string()));
+        assert_eq!(root.find(ID_SCENE + 1).unwrap().toggle, Toggle::Radio(true));
+        assert_eq!(root.find(ID_SCENE).unwrap().toggle, Toggle::Radio(false));
+        // The cat's switch is there like with any wallpaper.
+        assert!(root.find(ID_CAT).is_some_and(|c| c.enabled));
+    }
+
+    #[test]
     fn next_and_monitors_only_when_they_mean_something() {
         let mut s = state();
         s.settings.playlist = vec!["leben".into()];

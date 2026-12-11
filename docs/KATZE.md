@@ -174,6 +174,12 @@ updates.
 - **Command line**: `Windmuehle.exe --katze` switches her on (if she is there already, she
   comes to the pointer); `Windmuehle.exe --katze --beenden` switches her off.
 
+She does not depend on what the wallpaper shows: with **„Kein Hintergrund“** (No wallpaper, the
+wallpaper entry that draws nothing and leaves the system's own wallpaper visible) she is switched
+on, used and switched off in the same places. The program keeps running, only without a window
+over the desktop. The cat house wallpaper is the exception: she can only live in its room while
+that wallpaper is shown.
+
 Without a running wallpaper (`--katze` on its own) she runs by herself and has her own
 notification area icon, a cat's head in her coat color, with „Mit Windows starten“ (Start with
 Windows) in its menu. A wallpaper that starts later takes her in.

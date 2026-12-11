@@ -11,6 +11,24 @@ use crate::i18n::tr;
 /// Setting value of the built-in windmill simulation.
 pub const WINDMILL: &str = "windmuehle";
 
+/// Setting value for "no wallpaper": the program draws nothing, the system's own wallpaper stays
+/// visible and the cat still works. It is a normal value everywhere (a monitor's wallpaper, a
+/// playlist or schedule entry, a favourite), only the engines treat it as "no scene".
+pub const NONE: &str = "keiner";
+
+/// Is the settings value [`NONE`]?
+pub fn is_none(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case(NONE)
+}
+
+/// What [`NONE`] means, for the places that show a hint (picker, tray).
+pub fn none_description() -> &'static str {
+    tr(
+        "Nichts wird gezeichnet: Dein eigener Hintergrund bleibt sichtbar. Die Katze läuft weiter.",
+        "Nothing is drawn: your own wallpaper stays visible. The cat keeps running.",
+    )
+}
+
 /// Setting values of folders shown as a slide show start with this.
 pub const FOLDER_PREFIX: &str = "ordner:";
 
@@ -35,6 +53,7 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("spektrum", "Klangspektrum (reagiert auf Ton)", "Sound spectrum (reacts to audio)"),
     ("katzenhaus", "Katzenhaus (Pixel-Katzen)", "Cat house (pixel cats)"),
     ("parkour", "Parkour-Läufer", "Parkour runner"),
+    ("dvd", "Springendes Logo (DVD-Bildschirmschoner)", "Bouncing logo (DVD screen saver)"),
 ];
 
 /// The built-in simulation a setting value names.
@@ -118,6 +137,11 @@ impl Entry {
             value: format!("{FOLDER_PREFIX}{}", path.display()),
             preview: None,
         }
+    }
+
+    /// The entry for [`NONE`]. A simulation without a scene, listed with the built-ins.
+    pub fn none() -> Self {
+        Entry { title: tr("Kein Hintergrund", "No wallpaper").to_string(), kind: Kind::Simulation, source: "eingebaut", value: NONE.to_string(), preview: None }
     }
 
     pub fn path(&self) -> Option<PathBuf> {
@@ -286,10 +310,51 @@ pub fn scan(settings: &crate::settings::Settings) -> Vec<Entry> {
             }
         }
     }
+    media.extend(added_file_entries(&settings.added_files, &media));
     media.sort_by_key(|e| (kind_rank(e.kind), e.title.to_lowercase()));
-    let mut all: Vec<Entry> = BUILTINS.iter().map(Entry::builtin).collect();
+    let mut all = builtin_entries();
     all.extend(folders);
     all.extend(media);
+    all
+}
+
+/// The entries of the single files the user added by hand. A file that is gone (or no longer a
+/// media file) is skipped quietly; it comes back when the file does. A file the library already
+/// lists through a folder or another source is not listed twice.
+fn added_file_entries(files: &[String], listed: &[Entry]) -> Vec<Entry> {
+    let mut seen: std::collections::HashSet<String> = listed.iter().map(|e| path_key(&e.value)).collect();
+    let mut out = Vec::new();
+    for f in files {
+        let path = Path::new(f.trim());
+        if !path.is_file() || !seen.insert(path_key(f)) {
+            continue;
+        }
+        if let Some(e) = Entry::file(path) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// Can the user take this entry off the list with "Remove from list"? Only the files added one
+/// by one: everything else comes from a source (built-in, Steam, Lively, a folder) that has its
+/// own way to go away.
+pub fn is_removable(entry: &Entry) -> bool {
+    entry.source == "Datei" && entry.kind != Kind::Folder
+}
+
+/// A file taken off the list: its value leaves a playlist or favourites list. (The same value
+/// may be in the list in another case; the library compares values without regard to case.)
+pub fn drop_value(list: &mut Vec<String>, value: &str) {
+    list.retain(|v| !v.eq_ignore_ascii_case(value));
+}
+
+/// The built-in simulations and "no wallpaper". The latter is second, not first: the lists fall
+/// back to their first entry (the windmill) when a value vanished, and a vanished file must
+/// never turn into "no wallpaper".
+fn builtin_entries() -> Vec<Entry> {
+    let mut all: Vec<Entry> = BUILTINS.iter().map(Entry::builtin).collect();
+    all.insert(1.min(all.len()), Entry::none());
     all
 }
 
@@ -303,20 +368,21 @@ fn kind_rank(k: Kind) -> u8 {
 }
 
 thread_local! {
-    static CACHE: std::cell::RefCell<Option<(std::time::Instant, Vec<String>, Vec<Entry>)>> = const { std::cell::RefCell::new(None) };
+    /// When, for which folders and added files, and what the last scan found.
+    static CACHE: std::cell::RefCell<Option<(std::time::Instant, Vec<String>, Vec<String>, Vec<Entry>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// [`scan`], at most every 20 seconds (scene changes look values up often).
 pub fn scan_cached(settings: &crate::settings::Settings) -> Vec<Entry> {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some((at, folders, entries)) = c.as_ref() {
-            if at.elapsed().as_secs() < 20 && *folders == settings.folders {
+        if let Some((at, folders, files, entries)) = c.as_ref() {
+            if at.elapsed().as_secs() < 20 && *folders == settings.folders && *files == settings.added_files {
                 return entries.clone();
             }
         }
         let entries = scan(settings);
-        *c = Some((std::time::Instant::now(), settings.folders.clone(), entries.clone()));
+        *c = Some((std::time::Instant::now(), settings.folders.clone(), settings.added_files.clone(), entries.clone()));
         entries
     })
 }
@@ -325,6 +391,9 @@ pub fn scan_cached(settings: &crate::settings::Settings) -> Vec<Entry> {
 pub fn find(entries: &[Entry], value: &str) -> Option<Entry> {
     if let Some(e) = entries.iter().find(|e| e.value.eq_ignore_ascii_case(value)) {
         return Some(e.clone());
+    }
+    if is_none(value) {
+        return Some(Entry::none());
     }
     if let Some(b) = BUILTINS.iter().find(|b| b.0.eq_ignore_ascii_case(value)) {
         return Some(Entry::builtin(b));
@@ -666,6 +735,28 @@ mod tests {
     }
 
     #[test]
+    fn no_wallpaper_is_a_library_entry_after_the_windmill() {
+        let all = builtin_entries();
+        assert_eq!(all[0].value, WINDMILL, "list fallbacks keep landing on the windmill");
+        assert_eq!(all[1].value, NONE);
+        assert_eq!(all.iter().filter(|e| is_none(&e.value)).count(), 1);
+        let none = &all[1];
+        assert_eq!((none.kind, none.source), (Kind::Simulation, "eingebaut"));
+        assert!(none.path().is_none() && none.preview.is_none());
+        assert_eq!(group_of(none, &[]).key, "eingebaut");
+        // Found with or without a scanned library, in any case; it is no built-in simulation.
+        assert_eq!(find(&all, "KEINER").map(|e| e.value), Some(NONE.to_string()));
+        assert_eq!(find(&[], NONE).map(|e| e.value), Some(NONE.to_string()));
+        assert_eq!(find(&[], " keiner ").map(|e| e.kind), Some(Kind::Simulation));
+        assert_eq!(builtin(NONE), None);
+        assert!(!is_none("keiner.mp4") && !is_none("") && !is_none(WINDMILL));
+        assert!(!none_description().is_empty());
+        // A category can hold it like any entry.
+        let cat = Category { name: "Ruhe".into(), entries: vec![NONE.into(), "weg".into()] };
+        assert_eq!(present_values(&cat, &all), vec![NONE.to_string()]);
+    }
+
+    #[test]
     fn drop_under_keeps_the_rest() {
         let mut list = vec![r"D:\Wall\a.mp4".to_string(), r"D:\Wallpaper\x.mp4".into(), "windmuehle".into(), r"ordner:D:\WALL".into()];
         drop_under(&mut list, r"d:\wall");
@@ -706,5 +797,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(builtin("Leben"), Some("leben"));
         assert!(find(&[], "ordner:C:\\x").is_some_and(|e| e.kind == Kind::Folder));
+    }
+
+    #[test]
+    fn added_files_are_listed_once_and_missing_ones_skipped() {
+        let dir = std::env::temp_dir().join(format!("windmill-added-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, text) = (dir.join("a.png"), dir.join("b.mp4"), dir.join("notes.txt"));
+        for f in [&a, &b, &text] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let listed = vec![Entry::file(&b).map(|mut e| { e.source = "Ordner"; e }).unwrap()];
+        let files = vec![
+            a.display().to_string(),
+            a.display().to_string().to_uppercase(),
+            b.display().to_string(),
+            text.display().to_string(),
+            dir.join("gone.png").display().to_string(),
+            dir.display().to_string(),
+        ];
+        let found = added_file_entries(&files, &listed);
+        let _ = std::fs::remove_dir_all(&dir);
+        // Only a.png: the upper-case copy is the same file on Windows (the key ignores case), b.mp4 is
+        // listed through its folder, the text file is no media, the missing file and the folder are skipped.
+        assert_eq!(found.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(found[0].source, "Datei");
+        assert!(is_removable(&found[0]));
+        assert!(!is_removable(&listed[0]));
+        assert!(!is_removable(&Entry::folder(Path::new("D:\\x"))));
+        assert!(!is_removable(&builtin_entries()[0]));
+    }
+
+    #[test]
+    fn a_removed_file_leaves_the_lists() {
+        let mut playlist = vec!["windmuehle".to_string(), r"D:\a.png".to_string(), r"D:\b.png".to_string()];
+        drop_value(&mut playlist, r"d:\A.PNG");
+        assert_eq!(playlist, ["windmuehle", r"D:\b.png"]);
     }
 }

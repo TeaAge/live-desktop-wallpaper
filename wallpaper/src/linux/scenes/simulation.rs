@@ -9,7 +9,7 @@ use crate::gpu::{Gpu, Target};
 use crate::linux::raster::Frame;
 use crate::linux::scene::{Area, Ctx, Mouse, Pace, Scene};
 use crate::scene::Scene as Shared;
-use crate::scenes::{parkour, sims};
+use crate::scenes::{dvd, parkour, sims};
 use crate::settings::Settings;
 
 pub struct Simulation {
@@ -34,6 +34,7 @@ fn inner(name: &str, area: Area, settings: &Settings) -> Option<(Box<dyn Shared>
         "fourier" => (Box::new(sims::Fourier::new(a)), false),
         "sonnensystem" => (Box::new(sims::Solar::new(a)), false),
         "parkour" => (Box::new(parkour::Parkour::new(a, settings)), false),
+        "dvd" => (Box::new(dvd::Dvd::new(a)), false),
         _ => return None,
     })
 }
@@ -144,7 +145,7 @@ mod tests {
     use super::*;
     use crate::linux::gl::test_surface;
 
-    const NAMES: [&str; 7] = ["leben", "schwarm", "pendel", "lorenz", "fourier", "sonnensystem", "parkour"];
+    const NAMES: [&str; 8] = ["leben", "schwarm", "pendel", "lorenz", "fourier", "sonnensystem", "parkour", "dvd"];
 
     fn colours(px: &[u8]) -> usize {
         px.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len()

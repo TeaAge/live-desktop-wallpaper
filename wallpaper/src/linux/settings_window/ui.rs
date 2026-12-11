@@ -250,6 +250,8 @@ pub enum Event {
     Context(Hit, i32, i32),
     /// A line of the context menu was chosen.
     Menu(u32),
+    /// The Delete key on a picture of the grid (item number): take it off the list, if it may be.
+    Remove(usize),
     /// A picture of the grid was dragged and let go over this (None: outside the list).
     Drop(usize, Option<Hit>),
 }
@@ -791,6 +793,9 @@ impl Ui {
             Kind::Grid => {
                 if key == Key::Enter {
                     return vec![Event::Default];
+                }
+                if key == Key::Delete {
+                    return self.grid.focus.map(Event::Remove).into_iter().collect();
                 }
                 if key == Key::Menu {
                     let focused = self.grid.focus.and_then(|f| Some((f, self.grid.cell(r, f)?)));

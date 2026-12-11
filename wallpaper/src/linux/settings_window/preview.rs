@@ -87,6 +87,9 @@ impl Preview {
     pub fn open(value: &str, settings: &Settings) -> Result<Preview, String> {
         let (w, h) = (640u32, 360u32);
         let unavailable = || tr("Dafür gibt es unter Linux noch keine Vorschau.", "There is no preview for this on Linux yet.").to_string();
+        if library::is_none(value) {
+            return Err(tr("Für „Kein Hintergrund“ gibt es nichts anzuzeigen.", "There is nothing to preview for \"No wallpaper\".").to_string());
+        }
         let content = if value.eq_ignore_ascii_case(library::WINDMILL) {
             Content::Windmill(Box::new(windmill(w, h, settings)), Instant::now())
         } else if let Some(p) = library::builtin(value).and_then(|name| simulation::Preview::new(name, w, h, settings)) {

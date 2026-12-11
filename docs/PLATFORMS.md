@@ -96,8 +96,8 @@ both systems.
 The wallpaper engine is not shared yet: `app.rs` and `launcher.rs` on Windows,
 `linux/app.rs`, `linux/tray/`, `linux/settings_window/` on Linux. Shared already are the
 settings (`settings.rs`), the library (`library.rs`), pacing and progress, the mixing of sound
-(`mixing.rs`), the windmill itself (`core/`), and the simulations `scenes/sims.rs` and
-`scenes/parkour.rs` (through the shim in `linux/shared/`).
+(`mixing.rs`), the windmill itself (`core/`), and the simulations `scenes/sims.rs`,
+`scenes/parkour.rs` and `scenes/dvd.rs` (through the shim in `linux/shared/`).
 
 The plan, in the order that pays most:
 

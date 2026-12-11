@@ -82,6 +82,8 @@ fn deliver(out: &Shared, waker: &Waker, i: usize, picture: Vec<u8>) {
 
 fn make(e: &Entry, settings: &Settings, dir: &Path) -> Option<Vec<u8>> {
     match e.kind {
+        // Nothing to draw: the placeholder is its picture.
+        Kind::Simulation if library::is_none(&e.value) => None,
         Kind::Simulation if e.value.eq_ignore_ascii_case(library::WINDMILL) => Some(windmill(settings)),
         Kind::Simulation => simulated(&e.value, settings),
         Kind::Shader => None,
@@ -154,6 +156,8 @@ fn video(path: &Path, dir: &Path) -> Option<Vec<u8>> {
 /// A calm gradient with the kind's colour when nothing better is possible.
 fn placeholder(e: &Entry) -> Vec<u8> {
     let c: [f32; 3] = match e.kind {
+        // A neutral grey, as an empty desktop.
+        Kind::Simulation if library::is_none(&e.value) => [0.45, 0.47, 0.5],
         Kind::Shader => [0.55, 0.25, 0.75],
         Kind::Video => [0.2, 0.35, 0.6],
         Kind::Folder => [0.6, 0.45, 0.2],

@@ -17,6 +17,10 @@ parentheses.
   the Look page.
 
   ![Parkour runner](docs/parkour.png)
+- **Bouncing logo (DVD screen saver)**: the idle screen of old DVD players, redrawn as crisp
+  vector graphics at any resolution: an original WINDMILL logo drifts over a black screen,
+  bounces off the edges, changes colour at every bounce and now and then hits a corner exactly,
+  which is celebrated and counted in the lower right (about every few minutes).
 - **Shaders**: custom HLSL files and Shadertoy GLSL (`mainImage`, `iTime`, `iMouse`, audio
   as `iChannel0`).
 - **Videos**: custom H.264 and HEVC decoders directly on the graphics card (without Windows
@@ -142,12 +146,26 @@ preview or the Windows thumbnail. Choose what to run at the top:
 - **„Ein Hintergrund“** (One wallpaper): Click an image to select it. Choose the same
   wallpaper on all monitors, individual wallpapers, or one wallpaper spanning them all. In
   individual mode, **„Anordnung …“** (Layout) shows the position of each monitor and lets you
-  pick it directly.
+  pick it directly. The first entries of the gallery include **„Kein Hintergrund“** (No
+  wallpaper): the program draws nothing and your own system wallpaper stays visible, while the
+  tray icon, the settings window and the desktop cat keep working (see below).
 - **„Playlist (wechselt ab)“** (Playlist, takes turns): Click an image to add or remove it,
   and use **„Hoch“** and **„Runter“** (Move up, Move down) to change its position. Set the
   interval and random order above the list.
 
-Files and folders can be dragged into the window. A navigation on the left leads to six pages:
+**Adding and removing images:** **„Andere Datei …“** (Other file …) and dropping a file on the
+window put a single video, image, GIF or shader into the gallery (group „Einzelne Dateien“,
+Single files). It stays there the next time the window opens (settings key `eigene_dateien`). To
+take it off again, right-click it and choose **„Aus der Liste entfernen“** (Remove from list), or
+select it and press **Delete**. The file on disk is never deleted. The entry also leaves the
+playlist, favourites and categories, and if it was the wallpaper the windmill takes its place.
+**„Ordner hinzufügen …“** (Add folder …, next to „Andere Datei …“) or dropping a folder on the
+window adds a whole folder: its media appear in the gallery with a slide show of the folder.
+The right-click menu of such a picture offers **„Ordner aus der Liste entfernen“** (Remove folder
+from list); the list of folders is also on the page „Wechsel“ (Changing). Nothing is deleted
+either way.
+
+A navigation on the left leads to six pages:
 „Hintergrund“ (Wallpaper, the gallery above) and the five below. **„Abschnitt zurücksetzen …“**
 (Reset section) restores the defaults for the active page:
 
@@ -155,7 +173,7 @@ Files and folders can be dragged into the window. A navigation on the left leads
   their own); for the windmill, style, points, speed, direction, starting line, trail,
   brightness, automatic transitions, and progress.
 - **„Ton“** (Sound): on/off, volume, windmill sound, and when audio is allowed (see below).
-- **„Wechsel“** (Changing): crossfade, schedule (e.g. windmill from 7 a.m., night video from 8 p.m.), custom folders.
+- **„Wechsel“** (Changing): crossfade, schedule (e.g. windmill from 7 a.m., night video from 8 p.m.), custom folders (add and remove).
 - **„Katze“** (Cat): the cat on the desktop on or off, coat, size, sensitivity, personality and
   her sounds. Changes are written to her own file and apply at once. Until the program is
   installed, the choice „Katze auf dem Desktop“ is also offered at the bottom of the navigation.
@@ -166,6 +184,18 @@ Files and folders can be dragged into the window. A navigation on the left leads
 
 While a wallpaper is running, every change takes effect immediately without a restart. The
 taskbar icon menu contains the main settings, plus pause, next wallpaper, sound, and quit.
+
+**No wallpaper** („Kein Hintergrund“, setting value `keiner`) is an entry like any other, in the
+gallery, in the tray menu and in the settings file (`hintergrund = keiner`). It can be chosen for
+all monitors or for one monitor only. The program then opens no window on that monitor, so
+Windows' (or the desktop's) own wallpaper shows, also the one a still image of ours had replaced.
+Nothing is drawn and the program rests (about 0 % CPU); it stays running, so the tray icon, the
+settings window and the cat work as always: the cat is switched on and off in the same places
+(Cat page, tray menu, `--katze`). In a playlist it is one turn like the others (the own
+wallpaper shows for that long); in the schedule it means „from this time on nothing“. Choosing a
+wallpaper again brings the window back. There is no live preview for it. A plain
+`--hintergrund` start with `hintergrund = keiner` and the cat on gives a program that only
+hosts the cat.
 
 **Keyboard shortcuts** (can be disabled): Ctrl+Alt+P pause, Ctrl+Alt+N next wallpaper,
 Ctrl+Alt+M sound on/off. In the German interface these read Strg+Alt+… If a shortcut is
@@ -308,7 +338,7 @@ a draft release with a checksum. The winget manifests are in `packaging/winget`.
 | `--hintergrund` | Start as wallpaper (used by startup). Also `--background` |
 | `--deinstallieren` | Uninstall Windmühle (after confirmation). Also `--uninstall` |
 | `--aktualisieren` | Finish an update (started by the updater). Also `--update` |
-| `--szene X` | Display X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum`, `katzenhaus`, `parkour`, or a file. Also `--scene` |
+| `--szene X` | Display X: `windmuehle`, `leben`, `schwarm`, `reaktion`, `pendel`, `lorenz`, `fourier`, `sonnensystem`, `mandelbrot`, `himmel`, `polarlicht`, `plasma`, `spektrum`, `katzenhaus`, `parkour`, `dvd`, or a file. Also `--scene` |
 | `--fenster` | Open in a regular window instead of as wallpaper (keys `1`–`9`, `←` `→`, Space, `N`, `R`, `Esc`, right-click = menu). Also `--window` |
 | `--beenden` | Quit the running wallpaper. Also `--quit` |
 | `--katze` | Start the desktop cat (with `--beenden`: dismiss her), see [docs/KATZE.md](docs/KATZE.md) |
@@ -383,7 +413,7 @@ program in `~/.local/bin`, an application entry, autostart and a GNOME Shell ext
 GNOME loads at the next login. `--deinstallieren` removes all of it, settings included.
 
 - **Wallpapers:** the windmill, the Game of Life, flocking birds, double pendulums, the Lorenz
-  attractor, Fourier epicycles, the solar system, the parkour runner, the four shader animations
+  attractor, Fourier epicycles, the solar system, the parkour runner, the bouncing logo, the four shader animations
   (Mandelbrot zoom, sky, aurora, plasma; these need a graphics chip), pictures, GIFs, HEIC, videos
   and your own shaders, behind the desktop icons. Videos play through GStreamer; on Ubuntu install the decoders with
   `sudo apt install gstreamer1.0-plugins-bad gstreamer1.0-libav intel-media-va-driver`.
@@ -446,6 +476,10 @@ Informationen“ und dann „Trotzdem ausführen“ klicken.
 und im Menü des Symbols im Infobereich. Gespeichert werden sie in
 `%APPDATA%\Windmill\wallpaper.ini`, das Protokoll steht in `wallpaper.log`. Die
 Einstellungen der Katze liegen in `%APPDATA%\Windmill\katze.ini`.
+
+**Kein Hintergrund:** In der Auswahl gibt es den Eintrag „Kein Hintergrund“ (`hintergrund = keiner`).
+Dann zeichnet das Programm nichts, dein eigener Windows-Hintergrund bleibt sichtbar, und die Katze
+lässt sich trotzdem einschalten und benutzen. Das geht auch für einen einzelnen Monitor.
 
 **Deinstallieren:** Windows-Einstellungen → „Apps & Features“ → „Windmühle“ →
 „Deinstallieren“, oder „Deinstallieren …“ im Einstellungsfenster.

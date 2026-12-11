@@ -132,6 +132,7 @@ fn builtin(name: &str, gpu: &Rc<Gpu>, area: Area, settings: &Settings) -> Result
         "reaktion" => Box::new(reaction::Reaction::new(gpu, area)?),
         "katzenhaus" => Box::new(cathouse::CatHouse::new(area)?),
         "parkour" => Box::new(parkour::Parkour::new(area, settings)),
+        "dvd" => Box::new(dvd::Dvd::new(area)),
         "mandelbrot" | "himmel" | "polarlicht" | "plasma" => Box::new(shader::ShaderScene::builtin(gpu, name, settings)?),
         other => return Err(format!("unbekannte Simulation: {other}")),
     })

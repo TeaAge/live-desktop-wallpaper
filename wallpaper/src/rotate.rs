@@ -153,6 +153,37 @@ mod tests {
     }
 
     #[test]
+    fn no_wallpaper_is_a_value_like_any_other() {
+        use crate::library::NONE;
+        let never = || panic!("no schedule, no clock");
+        // Picked: also on its own monitor.
+        let mut s = Settings { wallpaper: NONE.into(), monitor_mode: 1, monitor_wallpapers: list(&["a"]), ..Settings::default() };
+        assert_eq!([0, 1].map(|i| wanted(&s, i, never, 0, true)), [NONE, "a"]);
+        s.monitor_wallpapers = list(&[NONE]);
+        s.wallpaper = "x".into();
+        assert_eq!([0, 1].map(|i| wanted(&s, i, never, 0, true)), ["x", NONE]);
+        // In a playlist it is one turn like the others: the system wallpaper shows for that long,
+        // then the next entry follows; it can be picked first and continues the list from there.
+        let mut s = Settings { wallpaper: NONE.into(), playlist: list(&["a", NONE, "c"]), playlist_minutes: 5, ..Settings::default() };
+        assert_eq!(playlist_start(&s), (1, false));
+        assert_eq!([0, 1, 2].map(|p| wanted(&s, 0, never, p, false)), ["a", NONE, "c"]);
+        let (mut pos, mut first) = playlist_start(&s);
+        playlist_tick(&s, &mut pos, &mut first, || 0);
+        assert_eq!(wanted(&s, 0, never, pos, first), "c");
+        // Each monitor its own: the offset moves it from monitor to monitor.
+        s.monitor_mode = 1;
+        assert_eq!([0, 1, 2].map(|i| wanted(&s, i, never, 0, false)), ["a", NONE, "c"]);
+        // A playlist of only this stays blank, whatever the timer does.
+        let only = Settings { playlist: list(&[NONE]), playlist_minutes: 1, ..Settings::default() };
+        let (mut pos, mut first) = (0, false);
+        playlist_tick(&only, &mut pos, &mut first, || 0);
+        assert_eq!(wanted(&only, 0, never, pos, first), NONE);
+        // Schedule: "from 22:00 nothing", also across midnight.
+        let s = Settings { schedule: vec![(8 * 60, "day".into()), (22 * 60, NONE.into())], ..Settings::default() };
+        assert_eq!([12 * 60, 23 * 60, 3 * 60].map(|m| wanted(&s, 0, || m, 0, false)), ["day", NONE, NONE]);
+    }
+
+    #[test]
     fn a_pick_from_the_playlist_continues_there() {
         let mut s = Settings { wallpaper: "b".into(), playlist: list(&["a", "b", "c"]), ..Settings::default() };
         assert_eq!(playlist_start(&s), (1, false));

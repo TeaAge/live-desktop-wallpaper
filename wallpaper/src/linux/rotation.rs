@@ -209,6 +209,27 @@ mod tests {
     }
 
     #[test]
+    fn no_wallpaper_passes_through_playlist_schedule_and_monitors() {
+        let none = library::NONE;
+        let mut s = Settings { wallpaper: none.into(), monitor_mode: 1, monitor_wallpapers: list(&["/a/b.png"]), ..Settings::default() };
+        let mut r = Rotation::new(&s);
+        assert_eq!((r.shows(&s, 0), r.shows(&s, 1)), (none.to_string(), "/a/b.png".to_string()));
+        // A playlist turn of nothing, then the next entry; the timer keeps running.
+        s = Settings { playlist: list(&["a", none]), playlist_minutes: 1, schedule: Vec::new(), ..Settings::default() };
+        let mut r = Rotation::new(&s);
+        let (t, min) = (Instant::now(), Duration::from_secs(60));
+        assert_eq!(at(&mut r, &s, 0, t, 0), "windmuehle", "the pick is not in the list: it is shown first");
+        let shown: Vec<String> = (1..=3).map(|n| at(&mut r, &s, 0, t + n * min, 0)).collect();
+        assert_eq!(shown, ["a", none, "a"]);
+        assert!(r.deadline().is_some());
+        // Schedule: nothing from 22:00 on.
+        let s = Settings { schedule: vec![(8 * 60, "day".into()), (22 * 60, none.into())], ..Settings::default() };
+        let mut r = Rotation::new(&s);
+        assert_eq!(at(&mut r, &s, 0, t, 23 * 3600), none);
+        assert_eq!(at(&mut r, &s, 0, t, 9 * 3600), "day");
+    }
+
+    #[test]
     fn folder_slide_shows_move_on_per_screen() {
         let dir = std::env::temp_dir().join(format!("windmill-rotation-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
