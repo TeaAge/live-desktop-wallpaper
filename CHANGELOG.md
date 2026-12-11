@@ -13,7 +13,16 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+## 1.4.2 (released 2026-12-11)
+
+Tag `v1.4.2`, from `v1.2` after the parkour rework (#33) and the bouncing logo, „No wallpaper“
+and own files and folders were merged. The owner tried a test build of the parkour first; the
+other three were only compiled for Windows. User notes: `packaging/release-notes/v1.4.2.md`.
+
 ### 2026-12-11
+
+- **Release 1.4.2.** Version 1.4.2 in `wallpaper/Cargo.toml` and `Cargo.lock`, and the release
+  notes. Built and published by the release workflow from the tag.
 
 - **New built-in wallpaper: bouncing logo (DVD screen saver)** (branch
   `claude/wizardly-darwin-cqatcv`, cut from `v1.2`; no issue). The owner asked for the DVD
