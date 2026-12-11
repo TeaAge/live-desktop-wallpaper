@@ -17,6 +17,9 @@ pub const CTRL_CLASS: &str = "WindmillWallpaperCtrl";
 pub const WM_RELOAD_SETTINGS: u32 = WM_APP + 2;
 /// "The cat is wanted": the wallpaper takes her in.
 pub const WM_CAT_ON: u32 = WM_APP + 5;
+/// Sent to the running wallpaper by the settings window when it found a newer version: look
+/// for it now (the wallpaper is the one that installs updates by itself).
+pub const WM_LOOK_FOR_UPDATE: u32 = WM_APP + 7;
 /// Command-line switch that starts the wallpaper (without arguments the launcher opens).
 pub const BACKGROUND_ARG: &str = "--hintergrund";
 pub const UNINSTALL_ARG: &str = "--deinstallieren";
@@ -157,6 +160,12 @@ pub fn start_wallpaper(exe: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("{} {}: {e}", exe.display(), tr("konnte nicht gestartet werden", "could not be started")))
+}
+
+/// Tell the running wallpaper that there is a newer version (it decides whether to install it).
+pub fn tell_update_found() -> bool {
+    let h = running();
+    h != 0 && unsafe { PostMessageW(h, WM_LOOK_FOR_UPDATE, 0, 0) } != 0
 }
 
 /// Tell the running wallpaper to apply the settings file.
