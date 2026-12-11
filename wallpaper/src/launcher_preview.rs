@@ -58,6 +58,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 /// Destroy the old preview before opening another. All rendering uses this process's UI thread.
 pub fn open(owner: HWND, value: &str, settings: &Settings) -> Result<(), String> {
     close();
+    if crate::library::is_none(value) {
+        return Err(tr("Für „Kein Hintergrund“ gibt es nichts anzuzeigen.", "There is nothing to preview for \"No wallpaper\".").into());
+    }
     if value.starts_with(crate::library::FOLDER_PREFIX) {
         return Err(tr("Für Diashows ist keine Live-Vorschau verfügbar. Wähle eine einzelne Datei.", "Live preview is unavailable for slide shows. Choose an individual file.").into());
     }

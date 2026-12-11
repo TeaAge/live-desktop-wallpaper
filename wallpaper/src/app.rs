@@ -307,6 +307,9 @@ struct Screen {
     native: bool,
     /// Which of Windows' wallpapers that changed (their originals are in the file).
     native_targets: Vec<Target>,
+    /// "No wallpaper" (`library::NONE`): no window, no scene, nothing drawn; Windows' own
+    /// wallpaper shows. Like `native`, but without a picture of ours handed over.
+    blank: bool,
     /// Slide show of a folder: its items and where we are.
     folder: Vec<String>,
     folder_pos: usize,
@@ -349,6 +352,7 @@ impl Screen {
             house_cleanup: false,
             native: false,
             native_targets: Vec::new(),
+            blank: false,
             folder: Vec::new(),
             folder_pos: 0,
             folder_dir: String::new(),
@@ -361,6 +365,12 @@ impl Screen {
             gaps: Default::default(),
             last_sent: None,
         }
+    }
+
+    /// No window of ours is wanted: Windows shows the picture (`native`) or its own wallpaper
+    /// (`blank`).
+    fn windowless(&self) -> bool {
+        self.native || self.blank
     }
 
     fn size(&self) -> (u32, u32) {
@@ -819,6 +829,7 @@ impl App {
                 s.title = std::mem::take(&mut o.title);
                 s.native = o.native;
                 s.native_targets = std::mem::take(&mut o.native_targets);
+                s.blank = o.blank;
                 s.folder = std::mem::take(&mut o.folder);
                 s.folder_pos = o.folder_pos;
                 s.folder_dir = std::mem::take(&mut o.folder_dir);
@@ -843,7 +854,7 @@ impl App {
                 first_error.get_or_insert(e);
             }
         }
-        if self.screens.iter().all(|s| s.swap.is_none() && !s.native) {
+        if self.screens.iter().all(|s| s.swap.is_none() && !s.windowless()) {
             return Err(first_error.unwrap_or_else(|| "keine Zeichenfläche".into()));
         }
         self.reattach_at = None;
@@ -853,13 +864,13 @@ impl App {
     /// Window and swap chain for screen `i`, and its scene if it has none yet.
     fn attach_screen(&mut self, i: usize) -> Result<(), String> {
         let value = self.desired(i);
-        if self.screens[i].scene.is_none() && !self.screens[i].native {
+        if self.screens[i].scene.is_none() && !self.screens[i].windowless() {
             self.screens[i].value.clear();
         }
-        if !self.screens[i].native {
+        if !self.screens[i].windowless() {
             self.create_window(i)?;
         }
-        if self.screens[i].value != value || (self.screens[i].scene.is_none() && !self.screens[i].native) {
+        if self.screens[i].value != value || (self.screens[i].scene.is_none() && !self.screens[i].windowless()) {
             self.switch_to(i, &value, false);
         } else {
             let (w, h) = self.screens[i].size();
@@ -962,6 +973,22 @@ impl App {
     fn switch_to(&mut self, i: usize, value: &str, fade: bool) {
         let Some(gpu) = self.gpu.clone() else { return };
         log(&format!("Monitor {}: Hintergrund {value}", i + 1));
+        // "No wallpaper": nothing of ours is drawn. (The test window has nothing else to show.)
+        if library::is_none(value) && self.wallpaper {
+            self.show_nothing(i, value);
+            return;
+        }
+        // Coming from "no wallpaper": the window is made first, so the scene can use it.
+        if self.screens[i].blank {
+            self.screens[i].blank = false;
+            if let Err(e) = self.create_window(i) {
+                // The desktop is not there (yet): try again with the next attach.
+                log(&format!("Monitor {}: {e}", i + 1));
+                self.screens[i].value.clear();
+                self.reattach_at = Some(Instant::now() + Duration::from_secs(2));
+                return;
+            }
+        }
         // Folder: a slide show of its items.
         let mut shown = value.to_string();
         if let Some(dir) = value.strip_prefix(library::FOLDER_PREFIX) {
@@ -1052,6 +1079,42 @@ impl App {
         s.scene = Some(sc);
         s.fade = snap.map(|snap| Fade { snap, start: Instant::now(), seconds: fade_seconds });
         s.playing = false; // set again by maintain
+        self.update_tray();
+    }
+
+    /// Show nothing on screen `i`: no window, no scene, Windows' own wallpaper (also the one a
+    /// still image of ours had replaced) is visible. The program goes on: tray, settings, cat.
+    fn show_nothing(&mut self, i: usize, value: &str) {
+        if self.screens[i].native {
+            self.restore_native(i);
+            self.screens[i].native = false;
+        }
+        let s = &mut self.screens[i];
+        let parent = s.parent;
+        let had_window = s.hwnd != 0;
+        s.fade = None;
+        s.swap = None;
+        s.scene = None;
+        s.error = None;
+        s.folder.clear();
+        s.folder_dir.clear();
+        s.folder_next = None;
+        s.house_resident = None;
+        s.house_cleanup = false;
+        s.covered = None;
+        s.open_windows = 0;
+        s.playing = false;
+        s.redraw = false;
+        s.blank = true;
+        s.value = value.to_string();
+        s.title = library::Entry::none().title;
+        if had_window {
+            unsafe { DestroyWindow(s.hwnd) };
+            s.hwnd = 0;
+            s.parent = 0;
+            // Explorer may keep our last frame on the desktop layer: have it paint its own.
+            desktop::restore_wallpaper(parent);
+        }
         self.update_tray();
     }
 
@@ -1299,7 +1362,7 @@ impl App {
         };
         self.gpu = Some(gpu.clone());
         for i in 0..self.screens.len() {
-            if self.screens[i].native {
+            if self.screens[i].windowless() {
                 continue;
             }
             if self.screens[i].hwnd != 0 {
@@ -1325,7 +1388,7 @@ impl App {
         let monitors: Vec<RECT> = desktop::monitors().iter().map(|m| m.rect).collect();
         // Windows sends this also when nothing we care about changed (e.g. at start).
         let current: Vec<RECT> = self.screens.iter().flat_map(|s| s.monitors.clone()).collect();
-        if monitors == current && scale == self.scale && refresh == self.refresh && self.screens.iter().all(|s| s.swap.is_some() || s.native) {
+        if monitors == current && scale == self.scale && refresh == self.refresh && self.screens.iter().all(|s| s.swap.is_some() || s.windowless()) {
             return;
         }
         log(&format!("Anzeige geändert: {} Monitor(e), Skalierung {scale}, {refresh} Hz", monitors.len()));
@@ -2382,7 +2445,7 @@ impl App {
                 self.look_for_update();
             }
         }
-        if self.screens.iter().all(|s| s.swap.is_none() && !s.native) || self.screens.is_empty() {
+        if self.screens.iter().all(|s| s.swap.is_none() && !s.windowless()) || self.screens.is_empty() {
             if let Some(at) = self.reattach_at {
                 if now >= at && !self.gpu_lost {
                     if let Err(e) = self.attach() {
@@ -2392,7 +2455,7 @@ impl App {
                 }
             }
         } else if let Some(at) = self.reattach_at {
-            if now >= at && self.screens.iter().any(|s| s.swap.is_none() && !s.native) {
+            if now >= at && self.screens.iter().any(|s| s.swap.is_none() && !s.windowless()) {
                 self.reattach_at = None;
                 let _ = self.attach();
             }
@@ -2404,6 +2467,10 @@ impl App {
         if self.wallpaper && now >= self.next_cover_check {
             let t0 = Instant::now();
             for i in 0..self.screens.len() {
+                // Nothing of ours on this screen: nothing to cover, no reason to look.
+                if self.screens[i].blank {
+                    continue;
+                }
                 let mut cover = None;
                 let mut open = 0;
                 for m in self.screens[i].monitors.clone() {

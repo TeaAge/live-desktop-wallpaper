@@ -84,6 +84,8 @@ fn deliver(out: &Shared, hwnd: HWND, i: usize, pic: Vec<u8>) {
 
 unsafe fn make(e: &Entry, gpu: &mut Option<Rc<Gpu>>, settings: &Settings) -> Option<Vec<u8>> {
     match e.kind {
+        // Nothing to draw: the placeholder is its picture.
+        Kind::Simulation if crate::library::is_none(&e.value) => None,
         Kind::Simulation => render(&e.value, gpu, settings),
         Kind::Shader => {
             let ext = Path::new(&e.value).extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -225,9 +227,13 @@ unsafe fn shell_thumbnail(path: &Path) -> Option<Vec<u8>> {
     (lines > 0).then(|| scale_fill(&pixels, w, h))
 }
 
+/// The picture of "no wallpaper": a neutral grey, as an empty desktop.
+const NONE_COLOR: [f32; 3] = [0.45, 0.47, 0.5];
+
 /// A calm gradient with the kind's color when nothing better is possible.
 fn placeholder(e: &Entry) -> Vec<u8> {
     let c: [f32; 3] = match e.kind {
+        Kind::Simulation if crate::library::is_none(&e.value) => NONE_COLOR,
         Kind::Shader => [0.55, 0.25, 0.75],
         Kind::Video => [0.2, 0.35, 0.6],
         Kind::Folder => [0.6, 0.45, 0.2],

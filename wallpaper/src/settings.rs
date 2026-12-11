@@ -600,7 +600,7 @@ impl Settings {
         let _ = writeln!(t, "# Windmühle als Hintergrundbild. Wird beim Beenden und bei jeder Änderung");
         let _ = writeln!(t, "# im Menü neu geschrieben. Änderungen von Hand gelten nach einem Neustart.");
         let _ = writeln!(t, "#");
-        let _ = writeln!(t, "# windmuehle oder der Pfad eines Videos, Bilds oder GIFs");
+        let _ = writeln!(t, "# windmuehle, keiner (kein Hintergrund: der eigene von Windows bleibt) oder der Pfad eines Videos, Bilds oder GIFs");
         let _ = writeln!(t, "hintergrund = {}", self.wallpaper);
         let _ = writeln!(t, "# fuellen (ganzer Bildschirm, Ränder abgeschnitten) oder einpassen (ganzes Bild)");
         let _ = writeln!(t, "anpassung = {}", if self.fit == 1 { "einpassen" } else { "fuellen" });
@@ -792,6 +792,44 @@ mod tests {
         let back = Settings::load(&path);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn no_wallpaper_survives_load_save_and_clamp() {
+        let none = crate::library::NONE;
+        let s = Settings {
+            wallpaper: none.into(),
+            monitor_mode: 1,
+            monitor_wallpapers: vec![none.into(), "leben".into()],
+            playlist: vec!["windmuehle".into(), none.into()],
+            favorites: vec![none.into()],
+            playlist_minutes: 10,
+            schedule: vec![(7 * 60, "windmuehle".into()), (23 * 60, none.into())],
+            ..Settings::default()
+        };
+        let text = s.to_text();
+        assert!(text.contains("hintergrund = keiner\n") && text.contains("hintergrund_2 = keiner\n") && text.contains("hintergrund_3 = leben\n"));
+        let dir = std::env::temp_dir().join(format!("windmill-settings-none-{}", std::process::id()));
+        let path = dir.join("wallpaper.ini");
+        s.save(&path).unwrap();
+        let back = Settings::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back, s);
+        // Lookups and the schedule hand it out like any other value.
+        assert_eq!((back.wallpaper_for(0), back.wallpaper_for(1), back.wallpaper_for(2)), (none, none, "leben"));
+        assert_eq!(scheduled(&back.schedule, 23 * 60 + 30), Some(none));
+        assert_eq!(scheduled(&back.schedule, 3 * 60), Some(none), "after midnight the last entry of the day before still holds");
+        // Clamping neither drops nor replaces it; an empty value still becomes the windmill.
+        let mut c = back.clone();
+        c.clamp();
+        assert_eq!(c, back);
+        let mut empty = Settings { wallpaper: "  ".into(), ..Settings::default() };
+        empty.clamp();
+        assert_eq!(empty.wallpaper, crate::library::WINDMILL);
+        // By hand, in any case, with blanks: kept as written (the engines compare without case).
+        let mut by_hand = Settings::default();
+        by_hand.set("hintergrund", "KEINER");
+        assert!(crate::library::is_none(&by_hand.wallpaper));
     }
 
     #[test]

@@ -142,7 +142,9 @@ preview or the Windows thumbnail. Choose what to run at the top:
 - **„Ein Hintergrund“** (One wallpaper): Click an image to select it. Choose the same
   wallpaper on all monitors, individual wallpapers, or one wallpaper spanning them all. In
   individual mode, **„Anordnung …“** (Layout) shows the position of each monitor and lets you
-  pick it directly.
+  pick it directly. The first entries of the gallery include **„Kein Hintergrund“** (No
+  wallpaper): the program draws nothing and your own system wallpaper stays visible, while the
+  tray icon, the settings window and the desktop cat keep working (see below).
 - **„Playlist (wechselt ab)“** (Playlist, takes turns): Click an image to add or remove it,
   and use **„Hoch“** and **„Runter“** (Move up, Move down) to change its position. Set the
   interval and random order above the list.
@@ -166,6 +168,18 @@ Files and folders can be dragged into the window. A navigation on the left leads
 
 While a wallpaper is running, every change takes effect immediately without a restart. The
 taskbar icon menu contains the main settings, plus pause, next wallpaper, sound, and quit.
+
+**No wallpaper** („Kein Hintergrund“, setting value `keiner`) is an entry like any other, in the
+gallery, in the tray menu and in the settings file (`hintergrund = keiner`). It can be chosen for
+all monitors or for one monitor only. The program then opens no window on that monitor, so
+Windows' (or the desktop's) own wallpaper shows, also the one a still image of ours had replaced.
+Nothing is drawn and the program rests (about 0 % CPU); it stays running, so the tray icon, the
+settings window and the cat work as always: the cat is switched on and off in the same places
+(Cat page, tray menu, `--katze`). In a playlist it is one turn like the others (the own
+wallpaper shows for that long); in the schedule it means „from this time on nothing“. Choosing a
+wallpaper again brings the window back. There is no live preview for it. A plain
+`--hintergrund` start with `hintergrund = keiner` and the cat on gives a program that only
+hosts the cat.
 
 **Keyboard shortcuts** (can be disabled): Ctrl+Alt+P pause, Ctrl+Alt+N next wallpaper,
 Ctrl+Alt+M sound on/off. In the German interface these read Strg+Alt+… If a shortcut is
@@ -446,6 +460,10 @@ Informationen“ und dann „Trotzdem ausführen“ klicken.
 und im Menü des Symbols im Infobereich. Gespeichert werden sie in
 `%APPDATA%\Windmill\wallpaper.ini`, das Protokoll steht in `wallpaper.log`. Die
 Einstellungen der Katze liegen in `%APPDATA%\Windmill\katze.ini`.
+
+**Kein Hintergrund:** In der Auswahl gibt es den Eintrag „Kein Hintergrund“ (`hintergrund = keiner`).
+Dann zeichnet das Programm nichts, dein eigener Windows-Hintergrund bleibt sichtbar, und die Katze
+lässt sich trotzdem einschalten und benutzen. Das geht auch für einen einzelnen Monitor.
 
 **Deinstallieren:** Windows-Einstellungen → „Apps & Features“ → „Windmühle“ →
 „Deinstallieren“, oder „Deinstallieren …“ im Einstellungsfenster.

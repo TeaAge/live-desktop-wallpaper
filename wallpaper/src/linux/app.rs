@@ -127,6 +127,9 @@ struct Screen {
     redraw: bool,
     /// The window has a picture. Without one it is drawn even while resting.
     shown: bool,
+    /// "No wallpaper" (`library::NONE`): the window is taken off the screen and nothing is drawn,
+    /// the desktop's own wallpaper shows.
+    blank: bool,
     last_frame: Instant,
 }
 
@@ -241,7 +244,15 @@ impl App {
         for place in places {
             let backdrop = app.x.backdrop(place.rect)?;
             let scale = app.x.scale();
-            app.screens.push(Screen { place, backdrop, scale, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, last_frame: now });
+            app.screens.push(Screen { place, backdrop, scale, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, blank: false, last_frame: now });
+        }
+        // The windows start on the screen: where nothing is wanted they go at once, so there is
+        // no black flash before the first turn.
+        for i in 0..app.screens.len() {
+            if library::is_none(&app.wanted(i)) {
+                app.screens[i].blank = true;
+                app.x.set_visible(&app.screens[i].backdrop, false);
+            }
         }
         let opened = app.open_gpu().and_then(|gpu| {
             let renderer = gpu.renderer();
@@ -292,13 +303,16 @@ impl App {
             let backdrop = self.x.backdrop(place.rect)?;
             let previous = old.next();
             let scale = self.x.scale();
-            let mut s = Screen { place, backdrop, scale, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, last_frame: Instant::now() };
+            let mut s = Screen { place, backdrop, scale, surface: None, scene: None, value: String::new(), title: String::new(), error: None, fade: None, covered: None, playing: false, redraw: true, shown: false, blank: false, last_frame: Instant::now() };
             if let Some(p) = previous {
-                (s.scene, s.value, s.title, s.error) = (p.scene, p.value, p.title, p.error);
+                (s.scene, s.value, s.title, s.error, s.blank) = (p.scene, p.value, p.title, p.error, p.blank);
                 let area = s.area();
                 if let Some(sc) = s.scene.as_mut() {
                     sc.resize(area);
                     sc.set_playing(false);
+                }
+                if s.blank {
+                    self.x.set_visible(&s.backdrop, false);
                 }
                 if let (Some(gpu), Some(surface)) = (&self.gpu, p.surface) {
                     gpu.destroy(surface);
@@ -325,14 +339,19 @@ impl App {
 
     // ---- what the screens show --------------------------------------------------------------
 
+    /// What screen `i` should show now: the command line's scene, else what the rotation says.
+    fn wanted(&mut self, i: usize) -> String {
+        match &self.options.scene {
+            Some(v) => v.clone(),
+            None => self.rotation.shows(&self.settings, i),
+        }
+    }
+
     /// Switch the screens whose wanted wallpaper changed (settings, playlist, schedule).
     fn update_wallpapers(&mut self, fade: bool) {
         for i in 0..self.screens.len() {
-            let want = match &self.options.scene {
-                Some(v) => v.clone(),
-                None => self.rotation.shows(&self.settings, i),
-            };
-            if self.screens[i].value != want || self.screens[i].scene.is_none() {
+            let want = self.wanted(i);
+            if self.screens[i].value != want || (self.screens[i].scene.is_none() && !self.screens[i].blank) {
                 self.switch_to(i, &want, fade);
             }
         }
@@ -344,6 +363,16 @@ impl App {
     /// Show `value` on screen `i`, crossfading from what was there.
     fn switch_to(&mut self, i: usize, value: &str, fade: bool) {
         log(&format!("monitor {}: wallpaper {value}", i + 1));
+        if library::is_none(value) {
+            self.show_nothing(i, value);
+            return;
+        }
+        if self.screens[i].blank {
+            // The window comes back, below everything; it has no picture yet.
+            let s = &mut self.screens[i];
+            (s.blank, s.shown, s.redraw) = (false, false, true);
+            self.x.set_visible(&self.screens[i].backdrop, true);
+        }
         let seconds = self.settings.fade;
         let snap = if fade && seconds > 0.0 && self.screens[i].shown { self.snapshot(i) } else { None };
         self.screens[i].scene = None;
@@ -374,6 +403,24 @@ impl App {
         s.redraw = true;
         s.playing = false; // new scenes stand still until `maintain` starts them
         s.fade = snap.map(|snap| Fade { snap, start: None, seconds });
+        self.tray_dirty = true;
+    }
+
+    /// Show nothing on screen `i`: its window goes off the screen and the desktop's own wallpaper
+    /// shows. The program goes on: tray, settings, cat.
+    fn show_nothing(&mut self, i: usize, value: &str) {
+        let s = &mut self.screens[i];
+        s.scene = None;
+        s.error = None;
+        s.fade = None;
+        s.covered = None;
+        s.playing = false;
+        s.redraw = false;
+        s.shown = false;
+        s.blank = true;
+        s.value = value.to_string();
+        s.title = library::Entry::none().title;
+        self.x.set_visible(&self.screens[i].backdrop, false);
         self.tray_dirty = true;
     }
 
@@ -536,7 +583,7 @@ impl App {
             self.resting = reason;
         }
         for (i, s) in self.screens.iter_mut().enumerate() {
-            let covered = if self.settings.pause_when_covered { self.rest.covered(&self.settings, &s.place.monitors) } else { None };
+            let covered = if self.settings.pause_when_covered && !s.blank { self.rest.covered(&self.settings, &s.place.monitors) } else { None };
             if covered != s.covered {
                 match &covered {
                     Some(c) => log(&format!("monitor {} rests: {c}", i + 1)),
@@ -634,7 +681,7 @@ impl App {
         let was = self.native.active();
         self.native.show(want);
         if self.native.active() != was {
-            for s in &mut self.screens {
+            for s in self.screens.iter_mut().filter(|s| !s.blank) {
                 self.x.set_visible(&s.backdrop, was);
                 if was {
                     (s.redraw, s.shown) = (true, false);
@@ -836,7 +883,7 @@ impl App {
                 self.rules();
             }
             if self.lowering.as_mut().is_some_and(|l| l.due(now)) {
-                self.screens.iter().for_each(|s| self.x.keep_below(&s.backdrop));
+                self.screens.iter().filter(|s| !s.blank).for_each(|s| self.x.keep_below(&s.backdrop));
             }
             self.maintain(now);
             self.frames()?;

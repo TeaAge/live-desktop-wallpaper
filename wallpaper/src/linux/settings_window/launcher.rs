@@ -826,7 +826,11 @@ impl Launcher {
                 n => format!("{n} {}", tr("Bilder wechseln sich ab. Klick nimmt eins dazu oder heraus.", "pictures take turns. A click adds or removes one.")),
             }
         } else if self.monitors() < 2 {
-            tr("Klicke auf ein Bild, um es als Hintergrund zu nehmen.", "Click a picture to make it the wallpaper.").to_string()
+            if self.picks.first().is_some_and(|p| library::is_none(p)) {
+                library::none_description().to_string()
+            } else {
+                tr("Klicke auf ein Bild, um es als Hintergrund zu nehmen.", "Click a picture to make it the wallpaper.").to_string()
+            }
         } else {
             match self.mode {
                 1 => format!("{} {}.", tr("Klicke auf das Bild für Monitor", "Click the picture for monitor"), self.target + 1),

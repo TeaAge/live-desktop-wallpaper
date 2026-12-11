@@ -13,6 +13,52 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-11
+
+- **"No wallpaper": the program draws nothing, the cat still works** (branch
+  `claude/wizardly-darwin-cqatcv`, cut from `v1.2`; no issue). The owner asked that no wallpaper
+  can be chosen, with the system's own wallpaper staying visible and the desktop cat still
+  switchable and usable.
+  - **One new setting value, `keiner`** (`library::NONE`, `library::is_none`): a normal value
+    everywhere (`hintergrund`, `hintergrund_N` per monitor, playlist, schedule, favourites,
+    categories), so settings load, save and clamp need no special case and unknown values behave
+    as before. `library.rs` lists it as an entry „Kein Hintergrund“ / "No wallpaper" (kind
+    simulation, source built-in) **second** in the library, right after the windmill: several
+    lists fall back to their first entry when a value vanished, and a vanished file must not
+    turn into a blank desktop. `find` knows it without a scan. The settings window and the tray
+    menus take it from the library, so both systems show it; the launcher hint says what it
+    does (`library::none_description`), the live preview says there is nothing to show, and the
+    gallery picture is a neutral grey placeholder instead of a rendered scene (`thumbs.rs`,
+    `launcher_preview.rs`, `launcher.rs`, `linux/thumbs.rs`, `linux/settings_window/`).
+  - **Windows** (`app.rs`): a screen can be `blank` (like `native`, which has no window because
+    Windows shows our still image, but without handing anything over). Switching a screen to
+    the value destroys its window, swap chain and scene, undoes a still image handed to Windows
+    through the existing restore (`restore_native`) and has Explorer repaint its own wallpaper
+    (`desktop::restore_wallpaper`). Switching back first recreates the window, then the scene,
+    so scenes with a window of their own work. Nothing assumes a drawing screen any more: the
+    attach/re-attach, display-change and GPU-recovery checks count blank screens as done, the
+    cover check skips them, and with only blank screens the loop sleeps a second at a time
+    (the same idle path as paused or covered). The cat, her thread (`keep_cat`), the `CatOn`
+    event and the tray menu do not look at the screens, so they are unchanged. In the test
+    window (`--fenster`) the value shows the windmill with an error, as there is no desktop to
+    show through.
+  - **Linux** (`linux/app.rs`): the same `blank` state hides the screen's X window
+    (`set_visible`) and draws nothing; the windows of blank screens are hidden at start (no
+    black flash), after a display change, and are not brought back by the still-image hand-over.
+  - **Playlist and schedule** (`rotate.rs`, `linux/rotation.rs`): no change in the rules. In a
+    playlist it is one turn like the others (the own wallpaper shows for that long), in the
+    schedule "from this time on nothing". With "each monitor its own" it can be set for one
+    monitor.
+  - **Docs:** `README.md` (wallpaper section, English and German part), `docs/KATZE.md`.
+  - **Tested:** unit tests for the library entry and lookup, the settings round trip and clamp
+    with the value in every list, the rotation rules (playlist, schedule, per monitor, both
+    engines) and the Linux tray menu; `cargo test --workspace` and
+    `cargo check --target x86_64-pc-windows-gnu --workspace --all-targets` pass without new
+    warnings. The Windows program was not run: the window handling in `app.rs` is untried on a
+    real desktop (choose „Kein Hintergrund“ with a video running, with the cat on, on one of two
+    monitors, then choose a wallpaper again). Open: the gallery could show the hint as a
+    tooltip, and a description line in the tray menu.
+
 ## 1.4.1 (released 2026-12-11)
 
 Tag `v1.4.1`, from `v1.2` after the cat page and monitor chooser were merged. It also brings the
