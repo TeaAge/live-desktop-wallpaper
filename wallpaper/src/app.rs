@@ -21,7 +21,7 @@ use crate::gpu::{write_bmp, Gpu, SwapChain, Texture, DXGI_ERROR_DEVICE_REMOVED, 
 use crate::house_link::{self, Link as HouseLink};
 use crate::house_protocol::{Intent as HouseIntent, Report as HouseReport, Request as HouseRequest, Resident as HouseResident, Room as HouseRoom};
 use crate::i18n::tr;
-use crate::install::{self, CTRL_CLASS, WM_CAT_ON, WM_RELOAD_SETTINGS};
+use crate::install::{self, CTRL_CLASS, WM_CAT_ON, WM_LOOK_FOR_UPDATE, WM_RELOAD_SETTINGS};
 use crate::library::{self, Kind};
 use crate::pacing::{fade_alpha, timed_min_interval};
 use crate::rotate::{self, folder_advance, folder_start_pos, playlist_start};
@@ -64,6 +64,7 @@ enum Event {
     PowerSource(bool),
     Resumed,
     UpdateFound,
+    LookForUpdate,
     CatOn,
     UpdateReady,
 }
@@ -102,6 +103,10 @@ unsafe extern "system" fn ctrl_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_RELOAD_SETTINGS => {
             push(Event::ReloadSettings);
+            0
+        }
+        WM_LOOK_FOR_UPDATE => {
+            push(Event::LookForUpdate);
             0
         }
         WM_CAT_ON => {
@@ -2309,6 +2314,15 @@ impl App {
                 Event::Redraw => self.screens.iter_mut().for_each(|s| s.redraw = true),
                 Event::Key(k) => self.key(k),
                 Event::ReloadSettings => self.reload_settings(),
+                Event::LookForUpdate => {
+                    // The settings window found a newer version: look now, whenever we last did,
+                    // unless one is already known or on its way.
+                    let known = self.update.lock().is_ok_and(|u| u.is_some());
+                    if self.settings.update_check && !known && !self.downloading {
+                        log("Einstellungsfenster meldet ein Update");
+                        self.look_for_update();
+                    }
+                }
                 Event::Recheck => {
                     let soon = Instant::now() + Duration::from_millis(100);
                     if self.next_cover_check > soon {

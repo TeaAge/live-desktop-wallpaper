@@ -13,6 +13,26 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-11
+
+- **An update found by the settings window is installed by itself again** (branch
+  `issue-update-handoff`). The owner had „Neue Versionen von selbst installieren“ on, but 1.4.2
+  was only offered as a button. Cause, from the log: opening the settings window at 17:48:38
+  looked for updates and wrote that time to `updates_geprueft`; the wallpaper started twelve
+  seconds later, saw a check less than ten minutes old and did not look itself. Only the
+  wallpaper installs by itself, so nothing happened (and a wallpaper that runs for days would
+  only have looked again after twelve hours).
+  - `wallpaper/src/launcher.rs` (`update_check_on_open`): the window no longer remembers the
+    time of its check, neither in the file nor in its own copy of the settings that later saves
+    write. It looks once per opening.
+  - When the window finds a newer version it tells a running wallpaper
+    (`install::tell_update_found`, new message `WM_LOOK_FOR_UPDATE` = `WM_APP + 7` on the
+    control window), which looks at once (`Event::LookForUpdate` in `wallpaper/src/app.rs`) and
+    then installs by itself under the usual conditions (switched on, running from the installed
+    copy, no game in front, not a version that already failed).
+  - Tested: compiles without warnings, update tests pass. Not yet seen doing an update for real;
+    that needs a release after this one.
+
 ## 1.4.2 (released 2026-12-11)
 
 Tag `v1.4.2`, from `v1.2` after the parkour rework (#33) and the bouncing logo, „No wallpaper“

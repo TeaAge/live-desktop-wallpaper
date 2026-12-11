@@ -3065,14 +3065,9 @@ impl Launcher {
         if !update::due(&self.settings) || update::metered() {
             return;
         }
-        // Remember the check in the file right away, like the wallpaper does.
-        let path = settings::path();
-        if path.exists() {
-            let mut s = Settings::load(&path);
-            s.update_checked = update::now_unix();
-            let _ = s.save(&path);
-            self.settings.update_checked = s.update_checked;
-        }
+        // The time is not remembered (not in the file, and not in `self.settings`, which later
+        // saves would write): the wallpaper's own check, the one that installs by itself, must not
+        // be skipped because the window looked a moment earlier. The window looks once per opening.
         self.start_update_check();
     }
 
@@ -3129,7 +3124,11 @@ impl Launcher {
     unsafe fn update_done(&mut self) {
         let Some(done) = self.update_slot.lock().ok().and_then(|mut s| s.take()) else { return };
         match done {
-            UpdateDone::Checked(Ok(Some(info))) => self.update_state = UpdateState::Found(info),
+            UpdateDone::Checked(Ok(Some(info))) => {
+                // A running wallpaper installs it by itself if that is switched on.
+                install::tell_update_found();
+                self.update_state = UpdateState::Found(info);
+            }
             UpdateDone::Checked(Ok(None)) => self.update_state = UpdateState::Current,
             UpdateDone::Checked(Err(e)) => self.update_state = UpdateState::Failed(e),
             UpdateDone::Downloaded(result) => match result.and_then(|file| update::start_installer(&file)) {
