@@ -10,8 +10,9 @@
 //!   walls hit within [`CORNER_PX`] of each other are a corner, and the logo is set exactly into
 //!   it;
 //! * the **corner planner** ([`plan_corner`]): left alone, a corner would come about once an hour
-//!   or two on a full HD screen. After a random wait of a few minutes, the planner looks at the
-//!   next wall hits at each bounce and picks one that a tiny change of the angle (at most
+//!   or two on a full HD screen. After a random wait (uniform between [`CORNER_WAIT`], so the
+//!   corner comes five minutes to two hours after the start or after the last corner), the
+//!   planner looks at the next wall hits at each bounce and picks one that a tiny change of the angle (at most
 //!   [`MAX_NUDGE`] of one speed component, invisible) turns into an exact corner. Natural corners
 //!   still count, and the wait is random, so it is never on a fixed schedule;
 //! * the **drawing**: the logo is vector geometry (antialiased lines, discs and polygons of
@@ -112,6 +113,12 @@ impl Bouncer {
         hits
     }
 }
+
+/// The random wait in seconds before the planner starts to aim at the next corner. The aimed
+/// corner then comes within about a minute and a half, so the corner arrives between five
+/// minutes and two hours after the start or after the previous corner (natural corners
+/// included, which restart the wait).
+pub const CORNER_WAIT: (f64, f64) = (300.0, 7080.0);
 
 /// The largest change of one speed component the planner makes (3.5 %, about one degree).
 pub const MAX_NUDGE: f64 = 0.035;
@@ -454,7 +461,7 @@ impl Dvd {
     pub fn with_seed(w: u32, h: u32, scale: f32, seed: u64) -> Dvd {
         let mut rng = Rng::new(seed);
         let colour = rng.below(PALETTE.len());
-        let first_aim = rng.range(45.0, 150.0);
+        let first_aim = rng.range(CORNER_WAIT.0, CORNER_WAIT.1);
         let mut d = Dvd {
             logo: Logo::new(),
             k: 1.0,
@@ -563,7 +570,7 @@ impl Dvd {
             Hit::Corner { right, bottom } => {
                 self.corners += 1;
                 self.aimed = None;
-                self.next_aim = self.clock + self.rng.range(75.0, 250.0);
+                self.next_aim = self.clock + self.rng.range(CORNER_WAIT.0, CORNER_WAIT.1);
                 // A fresh start out of the corner: back to the nominal speed, same angle.
                 let speed = self.speed();
                 let b = &mut self.bouncer;
@@ -908,13 +915,12 @@ mod tests {
     }
 
     #[test]
-    fn corners_come_every_few_minutes_and_the_colour_always_changes() {
+    fn the_colour_always_changes_at_a_bounce() {
         for seed in 1..=4 {
             let mut d = Dvd::with_seed(1920, 1080, 1.0, seed);
             let mut last = d.colour;
             let (mut bounces, mut changes) = (0, 0);
-            let hour = 3600 * 60;
-            for _ in 0..hour {
+            for _ in 0..3600 * 60 {
                 let before = d.bounced;
                 d.update(1.0 / 60.0);
                 if d.bounced != before {
@@ -926,13 +932,40 @@ mod tests {
                 }
             }
             assert_eq!(bounces, changes, "seed {seed}");
-            // An hour: about a corner every three minutes, never every bounce.
-            assert!((8..=40).contains(&d.corners), "seed {seed}: {} corners in an hour, {bounces} bounces", d.corners);
             let b = &d.bouncer;
             assert!(b.pos[0] >= 0.0 && b.pos[0] <= b.range[0] && b.pos[1] >= 0.0 && b.pos[1] <= b.range[1]);
             let ratio = b.vel[1].abs() / b.vel[0].abs();
             assert!((RATIO[0] * 0.99..=RATIO[1] * 1.01).contains(&ratio), "{ratio}");
         }
+    }
+
+    /// The time from the start (and then from each corner) to the next corner is random,
+    /// between about five minutes and two hours, and not the same for every seed.
+    #[test]
+    fn corners_come_after_five_minutes_to_two_hours() {
+        let mut gaps = Vec::new();
+        for seed in 1..=24 {
+            let mut d = Dvd::with_seed(1920, 1080, 1.0, seed);
+            let (mut clock, mut since, mut corners) = (0.0_f64, 0.0_f64, 0);
+            while corners < 2 && clock < 3.0 * 3600.0 {
+                let before = d.corners;
+                d.update(0.25);
+                clock += 0.25;
+                since += 0.25;
+                if d.corners != before {
+                    gaps.push(since);
+                    since = 0.0;
+                    corners += 1;
+                }
+            }
+        }
+        assert!(gaps.len() >= 24, "only {} corners", gaps.len());
+        // A natural corner can come a little earlier than five minutes, a planned one cannot.
+        let early = gaps.iter().filter(|&&g| g < 295.0).count();
+        assert!(early <= 2, "{early} corners before five minutes: {gaps:?}");
+        assert!(gaps.iter().all(|&g| g <= 7200.0 + 10.0), "{gaps:?}");
+        let (min, max) = (gaps.iter().copied().fold(f64::MAX, f64::min), gaps.iter().copied().fold(0.0, f64::max));
+        assert!(max - min > 1800.0, "gaps too alike: {gaps:?}");
     }
 
     #[test]

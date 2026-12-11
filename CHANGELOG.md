@@ -35,11 +35,14 @@ code. Releases are listed newest first. Changes made after the last release are 
     neither of the last two, with a short crossfade.
   - **Corners:** two walls hit within one pixel of travel count as a corner, and the logo is
     set exactly into it. Left alone that happens about once in one or two hours on full HD, so
-    after a random wait (75 to 250 s, the first after 45 to 150 s) a planner looks at the next
-    six wall hits of each axis at a bounce and picks one that a change of at most 3.5 % of one
-    speed component (about a degree, invisible; the angle stays between 30 and 60 degrees)
-    turns into an exact corner. Natural corners count too. Simulated hour at 1920 x 1080:
-    15 to 21 corners in about 670 bounces with four seeds. A corner gives a flash, three
+    after a random wait (uniform, 300 to 7080 s, the same for the first corner after the start
+    and after each corner) a planner looks at the next six wall hits of each axis at a bounce
+    and picks one that a change of at most 3.5 % of one speed component (about a degree,
+    invisible; the angle stays between 30 and 60 degrees) turns into an exact corner. The aimed
+    corner comes within about a minute and a half, so a corner arrives between five minutes and
+    two hours after the start or the previous corner (`CORNER_WAIT`; the owner's choice). Natural
+    corners count too and restart the wait. Test: 24 seeds, two corners each, all gaps at most
+    two hours, spread over more than half an hour. A corner gives a flash, three
     coloured ripples and sparks out of it, lifts the logo towards white, spins the rotor up,
     and counts up a small dim number in the lower right (shown after the first corner, lit in
     the colour for a few seconds); the count is not kept across restarts.
