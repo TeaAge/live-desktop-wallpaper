@@ -2249,16 +2249,31 @@ const SUNRISE: Palette = Palette {
     lit: 0.05,
 };
 
+/// The themes a user can pick (`parkour_theme` 1..=3).
 const THEMES: [&Palette; 3] = [&DUSK, &NIGHT, &SUNRISE];
-/// Distance over which one theme lasts.
-const THEME_LEN: f32 = 4400.0;
+/// Distance of one whole day along the way.
+const THEME_LEN: f32 = 30_000.0;
+/// The day along the way: deep night most of it (the owner likes it best), then a short sunrise
+/// and a short dusk. Each is (theme, share of the day); the shares add up to 1.
+const DAY: [(&Palette, f32); 3] = [(&NIGHT, 0.9), (&SUNRISE, 0.05), (&DUSK, 0.05)];
+/// Distance over which one theme blends into the next, at the end of each part.
+const THEME_BLEND: f32 = 900.0;
 
+/// The colours at distance `dist`. `first` (0..3, from the seed) only moves where in the night
+/// a run starts, so every run starts at night.
 fn palette_at(dist: f32, first: usize) -> Palette {
-    let p = (dist / THEME_LEN).max(0.0);
-    let i = p.floor() as usize;
-    let frac = p - p.floor();
-    let t = smooth((frac - 0.7) / 0.3);
-    Palette::mix(THEMES[(i + first) % 3], THEMES[(i + first + 1) % 3], t)
+    let d = (dist.max(0.0) + first as f32 * 1500.0) % THEME_LEN;
+    let mut start = 0.0;
+    for (i, &(theme, share)) in DAY.iter().enumerate() {
+        let end = start + share * THEME_LEN;
+        if d < end || i == DAY.len() - 1 {
+            let next = DAY[(i + 1) % DAY.len()].0;
+            let t = smooth((d - (end - THEME_BLEND)) / THEME_BLEND);
+            return Palette::mix(theme, next, t);
+        }
+        start = end;
+    }
+    unreachable!()
 }
 
 // ---- the picture -------------------------------------------------------------------------------
@@ -4147,12 +4162,23 @@ mod tests {
 
     #[test]
     fn themes_change_gradually_over_distance() {
-        let a = palette_at(THEME_LEN * 0.5, 0);
-        let b = palette_at(THEME_LEN * 0.85, 0);
-        let c = palette_at(THEME_LEN * 1.5, 0);
-        assert_eq!(a.sky_top, DUSK.sky_top);
-        assert!(b.sky_top[2] < a.sky_top[2] && b.sky_top[2] > NIGHT.sky_top[2]);
-        assert_eq!(c.sky_top, NIGHT.sky_top);
+        // Night at the start, through most of the day, and again on the next day.
+        for x in [0.0, THEME_LEN * 0.5, THEME_LEN * 0.85, THEME_LEN * 1.2] {
+            assert_eq!(palette_at(x, 0).sky_top, NIGHT.sky_top, "at {x}");
+        }
+        assert_eq!(palette_at(THEME_LEN * 0.915, 0).sky_top, SUNRISE.sky_top);
+        assert_eq!(palette_at(THEME_LEN * 0.965, 0).sky_top, DUSK.sky_top);
+        // In between, a blend: no jump from one frame to the next.
+        let (mut night, mut worst) = (0, 0.0f32);
+        let mut prev = palette_at(0.0, 0).sky_top;
+        for i in 1..=30_000 {
+            let c = palette_at(i as f32, 0).sky_top;
+            night += (c == NIGHT.sky_top) as u32;
+            worst = worst.max((0..3).map(|k| (c[k] - prev[k]).abs()).fold(0.0, f32::max));
+            prev = c;
+        }
+        assert!(worst < 1.0, "theme jumped by {worst}");
+        assert!(night >= 30_000 * 85 / 100, "night only {night} of 30000");
     }
 
     /// Write a PNG with stored blocks (no compression): enough to look at test pictures.
