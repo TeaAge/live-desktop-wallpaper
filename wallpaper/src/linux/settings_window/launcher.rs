@@ -61,6 +61,9 @@ const ID_CAT_DELETE: u32 = 6004;
 const ID_CAT_ADD_MENU: u32 = 6005;
 const ID_CAT_RENAME_MENU: u32 = 6006;
 const ID_CAT_DELETE_MENU: u32 = 6007;
+/// "Remove from list" on a picture: a file added by hand, or the folder a picture comes from.
+const ID_FILE_REMOVE: u32 = 6008;
+const ID_FOLDER_REMOVE: u32 = 6009;
 const ID_CAT_TOGGLE: u32 = 6100; // + category index
 const ID_CAT_RENAME_AT: u32 = 6400; // + category index
 const ID_CAT_DELETE_AT: u32 = 6700; // + category index
@@ -382,6 +385,8 @@ pub struct Launcher {
     list: usize,
     collapsed: Vec<String>,
     categories: Vec<Category>,
+    /// The single files the user added by hand (working copy; saved with the other settings).
+    added_files: Vec<String>,
     /// The context menu: what it is about and where it is.
     ctx: (CtxTarget, i32, i32),
     pending: Option<Pending>,
@@ -465,6 +470,7 @@ impl Launcher {
             list: 0,
             collapsed: Vec::new(),
             categories: Vec::new(),
+            added_files: Vec::new(),
             ctx: (CtxTarget::Elsewhere, 0, 0),
             pending: None,
             group_search: false,
@@ -628,7 +634,9 @@ impl Launcher {
         self.list = self.add(Kind::Grid, "", LIST_X, LIST_Y, LIST_W, LIST_H, ID_LIST);
         let by = LIST_Y + LIST_H + 8;
         self.add(button(), tr("Andere Datei …", "Other file …"), LIST_X, by, 130, 28, ID_ADD_FILE);
-        self.add(button(), tr("Live-Vorschau …", "Live preview …"), LIST_X + 138, by, LIST_W - 138, 28, ID_PREVIEW);
+        // The same button as under "Own folders" on the page "Changing": a folder is a library source too.
+        self.add(button(), tr("Ordner hinzufügen …", "Add folder …"), LIST_X + 138, by, 158, 28, ID_ADD_FOLDER);
+        self.add(button(), tr("Live-Vorschau …", "Live preview …"), LIST_X + 304, by, LIST_W - 304, 28, ID_PREVIEW);
 
         // Right: tabs.
         let labels = tab_labels().iter().map(|s| s.to_string()).collect();
@@ -1013,8 +1021,27 @@ impl Launcher {
     fn rebuild_library(&mut self) {
         let mut s = self.settings.clone();
         s.folders = self.ui.items(self.c.folders).to_vec();
+        s.added_files = self.added_files.clone();
         let scheduled: Vec<Option<String>> = (0..2).map(|k| self.entries.get(self.ui.sel(self.c.sched_entry[k])).map(|e| e.value.clone())).collect();
-        let fresh = library::scan(&s);
+        let mut fresh = library::scan(&s);
+        self.keep_named_files(&mut fresh, &scheduled);
+        self.replace_entries(fresh, &scheduled);
+    }
+
+    /// A single file that is still chosen, in the playlist or in the schedule stays listed even
+    /// when it is not among the added files (settings from before they were kept).
+    fn keep_named_files(&self, fresh: &mut Vec<Entry>, scheduled: &[Option<String>]) {
+        let named: Vec<&String> = self.picks.iter().chain(&self.playlist).chain(scheduled.iter().flatten()).collect();
+        for e in &self.entries {
+            if e.source == "Datei" && named.iter().any(|v| v.eq_ignore_ascii_case(&e.value)) && !fresh.iter().any(|f| f.value.eq_ignore_ascii_case(&e.value)) {
+                fresh.push(e.clone());
+            }
+        }
+    }
+
+    /// Show `fresh` as the library; the schedule's choices (indexes into the list) are looked up
+    /// again by value.
+    fn replace_entries(&mut self, fresh: Vec<Entry>, scheduled: &[Option<String>]) {
         self.set_entries(fresh);
         for (k, value) in scheduled.iter().enumerate() {
             let row = value.as_deref().and_then(|v| self.entries.iter().position(|e| e.value.eq_ignore_ascii_case(v))).unwrap_or(0);
@@ -1078,7 +1105,16 @@ impl Launcher {
                     Some(k) => item(ID_CAT_REMOVE, &format!("{} „{}“", tr("Aus Kategorie entfernen:", "Remove from category:"), self.categories[k].name), true),
                     None => item(ID_CAT_REMOVE, tr("Aus Kategorie entfernen", "Remove from category"), false),
                 };
-                vec![item(ID_CAT_ADD_MENU, &format!("{}  ›", tr("Zu Kategorie hinzufügen", "Add to category")), true), remove]
+                let mut items = vec![item(ID_CAT_ADD_MENU, &format!("{}  ›", tr("Zu Kategorie hinzufügen", "Add to category")), true), remove];
+                // Taking it off the list never deletes anything on disk; the text says so.
+                if library::is_removable(&self.entries[i]) {
+                    items.push(item(ID_NONE, "", false));
+                    items.push(item(ID_FILE_REMOVE, tr("Aus der Liste entfernen (die Datei bleibt erhalten)", "Remove from list (the file stays on disk)"), true));
+                } else if self.folder_of(&self.entries[i]).is_some() {
+                    items.push(item(ID_NONE, "", false));
+                    items.push(item(ID_FOLDER_REMOVE, tr("Ordner aus der Liste entfernen (nichts wird gelöscht)", "Remove folder from list (nothing is deleted)"), true));
+                }
+                items
             }
             CtxTarget::Header(k) => {
                 let any = !library::present_values(&self.categories[k], &self.entries).is_empty();
@@ -1152,6 +1188,12 @@ impl Launcher {
                     }
                 }
             }
+            (ID_FILE_REMOVE, CtxTarget::Entry(i)) => self.remove_from_list(i),
+            (ID_FOLDER_REMOVE, CtxTarget::Entry(i)) => {
+                if let Some(dir) = self.entries.get(i).and_then(|e| self.folder_of(e)) {
+                    self.remove_folder_named(&dir);
+                }
+            }
             (ID_CAT_PLAY, CtxTarget::Header(k)) => self.play_category(k),
             (ID_CAT_RENAME, CtxTarget::Header(k)) => self.rename_category_ui(k),
             (ID_CAT_DELETE, CtxTarget::Header(k)) => self.delete_category_ui(k),
@@ -1207,12 +1249,108 @@ impl Launcher {
 
     /// Files and folders dropped onto the window from a file manager.
     pub fn dropped_files(&mut self, files: &[PathBuf]) {
-        let new: Vec<Entry> = files.iter().filter_map(|p| Entry::file(p)).collect();
-        if new.is_empty() {
+        self.add_paths(files);
+    }
+
+    /// The library folder an entry comes from (as written in the folder list), if it comes from one.
+    fn folder_of(&self, e: &Entry) -> Option<String> {
+        if e.source != "Ordner" {
+            return None;
+        }
+        Some(library::group_of(e, self.ui.items(self.c.folders)).subtitle).filter(|d| !d.is_empty())
+    }
+
+    /// Take a library folder off the list (nothing on disk is touched).
+    fn remove_folder_named(&mut self, dir: &str) {
+        let mut folders = self.ui.items(self.c.folders).to_vec();
+        let Some(i) = folders.iter().position(|f| f.trim().eq_ignore_ascii_case(dir)) else { return };
+        folders.remove(i);
+        self.ui.set_items(self.c.folders, folders);
+        self.folders_removed(&[dir.to_string()]);
+        self.changed();
+    }
+
+    /// "Remove from list" on a picture: a file the user added by hand leaves the library, the
+    /// playlist, the favourites and the categories, and the schedule falls back to the first
+    /// entry. If it was the wallpaper, the windmill takes its place. The file on disk is never
+    /// touched.
+    fn remove_from_list(&mut self, index: usize) {
+        let Some(e) = self.entries.get(index).filter(|e| library::is_removable(e)) else { return };
+        let value = e.value.clone();
+        settings::remove_file(&mut self.added_files, &value);
+        library::drop_value(&mut self.playlist, &value);
+        library::drop_value(&mut self.favorites, &value);
+        settings::drop_file(&mut self.categories, &value);
+        if self.last_preview.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(&value)) {
+            self.last_preview = None;
+        }
+        for pick in self.picks.iter_mut().filter(|p| p.eq_ignore_ascii_case(&value)) {
+            *pick = library::WINDMILL.to_string();
+        }
+        let scheduled: Vec<Option<String>> = (0..2).map(|k| self.entries.get(self.ui.sel(self.c.sched_entry[k])).map(|e| e.value.clone())).collect();
+        let fresh = self.entries.iter().filter(|e| !e.value.eq_ignore_ascii_case(&value)).cloned().collect();
+        self.replace_entries(fresh, &scheduled);
+        self.update_hint();
+        self.select_current();
+        self.update_favorite();
+        self.show_windmill_rows();
+        self.changed();
+    }
+
+    /// Files and folders that were dropped or picked. A folder becomes a library folder, exactly
+    /// as "Add folder …" does it; a file is kept in the list of added files, so it is still there
+    /// the next time. The first thing that is new (or already there) is chosen as the wallpaper.
+    fn add_paths(&mut self, paths: &[PathBuf]) {
+        let mut first = None;
+        let mut any = false;
+        let mut files = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                any = true;
+                let i = self.add_folder(p);
+                first = first.or(i);
+            } else if let Some(e) = Entry::file(p) {
+                any = true;
+                files.push(e);
+            }
+        }
+        // A file the library lists already (through a folder, for instance) is not added a second time.
+        for e in &files {
+            if !self.entries.iter().any(|x| x.value.eq_ignore_ascii_case(&e.value) && x.source != "Datei") {
+                settings::add_file(&mut self.added_files, &e.value);
+            }
+        }
+        if !files.is_empty() {
+            let i = self.add_entries(files);
+            first = first.or(i);
+            self.changed();
+        }
+        if !any {
             self.error(tr("Das ist kein Video, Bild, GIF, Shader oder Ordner.", "That is no video, image, GIF, shader or folder."));
-        } else if let Some(i) = self.add_entries(new) {
+        } else if let Some(i) = first {
             self.choose(i);
         }
+    }
+
+    /// Put a folder into the list of library folders (if it is not there), select it there, and
+    /// list what it holds. Returns the entry to choose: the folder's slide show.
+    fn add_folder(&mut self, dir: &std::path::Path) -> Option<usize> {
+        let shown = dir.display().to_string();
+        let mut folders = self.ui.items(self.c.folders).to_vec();
+        if !folders.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
+            folders.push(shown.clone());
+            self.ui.set_items(self.c.folders, folders.clone());
+        }
+        if let Some(i) = folders.iter().position(|f| f.eq_ignore_ascii_case(&shown)) {
+            self.ui.select(self.c.folders, i);
+        }
+        self.update_folder_buttons();
+        let mut s = self.settings.clone();
+        s.folders = folders;
+        s.added_files = self.added_files.clone();
+        let found: Vec<Entry> = library::scan(&s).into_iter().filter(|e| e.path().is_some_and(|p| p.starts_with(dir))).collect();
+        self.changed();
+        self.add_entries(found)
     }
 
     /// A box with one line to type.
@@ -1368,6 +1506,7 @@ impl Launcher {
         self.favorites = s.favorites.clone();
         self.collapsed = s.collapsed.clone();
         self.categories = s.categories.clone();
+        self.added_files = s.added_files.clone();
         self.ui.grid.groups.clear(); // the old groups must not overwrite what was just loaded
         // A "playlist" of one never changes: that is one wallpaper.
         self.playlist_mode = s.playlist.len() > 1 && s.playlist_minutes > 0;
@@ -1438,6 +1577,7 @@ impl Launcher {
         s.favorites = self.favorites.clone();
         s.collapsed = self.collapsed_now();
         s.categories = self.categories.clone();
+        s.added_files = self.added_files.clone();
         let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
         if self.playlist_mode && !s.playlist.is_empty() {
             s.playlist_minutes = PLAYLIST_MINUTES[u.sel(c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
@@ -1722,30 +1862,9 @@ impl Launcher {
     pub fn picked(&mut self, what: Pick, path: Option<PathBuf>) {
         let Some(path) = path else { return };
         match what {
-            Pick::File => match Entry::file(&path) {
-                Some(e) => {
-                    if let Some(i) = self.add_entries(vec![e]) {
-                        self.choose(i);
-                    }
-                }
-                None => self.error(tr("Das ist kein Video, Bild, GIF, Shader oder Ordner.", "That is no video, image, GIF, shader or folder.")),
-            },
+            Pick::File => self.add_paths(std::slice::from_ref(&path)),
             Pick::Folder => {
-                let shown = path.display().to_string();
-                let mut folders = self.ui.items(self.c.folders).to_vec();
-                if !folders.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
-                    folders.push(shown.clone());
-                    self.ui.set_items(self.c.folders, folders.clone());
-                }
-                if let Some(i) = folders.iter().position(|f| f.eq_ignore_ascii_case(&shown)) {
-                    self.ui.select(self.c.folders, i);
-                }
-                self.update_folder_buttons();
-                let mut s = self.settings.clone();
-                s.folders = folders;
-                let found: Vec<Entry> = library::scan(&s).into_iter().filter(|e| e.path().is_some_and(|p| p.starts_with(&path))).collect();
-                self.changed();
-                if let Some(i) = self.add_entries(found) {
+                if let Some(i) = self.add_folder(&path) {
                     self.choose(i);
                 }
             }
@@ -1757,13 +1876,14 @@ impl Launcher {
             self.apply_live();
         }
         // Folding groups in or out is no change to apply, but it is remembered; so are the
-        // categories while nothing runs.
+        // categories and the files added by hand while nothing runs.
         let folded = self.collapsed_now();
         let path = settings::path();
-        if (folded != self.settings.collapsed || self.categories != self.settings.categories) && !self.outdated && path.exists() {
+        if (folded != self.settings.collapsed || self.categories != self.settings.categories || self.added_files != self.settings.added_files) && !self.outdated && path.exists() {
             let mut s = Settings::load(&path);
             s.collapsed = folded;
             s.categories = self.categories.clone();
+            s.added_files = self.added_files.clone();
             let _ = s.save(&path);
         }
         self.quit = true;
@@ -1838,7 +1958,7 @@ impl Launcher {
             }
             (TAG_DEFAULTS, 0) => {
                 let cur = self.read();
-                let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, collapsed: cur.collapsed, categories: cur.categories, ..Settings::default() };
+                let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, added_files: cur.added_files, collapsed: cur.collapsed, categories: cur.categories, ..Settings::default() };
                 self.show(&d, true);
                 self.changed();
             }
@@ -1874,6 +1994,11 @@ impl Launcher {
                 self.ui.open_menu(x, y, items);
             }
             Event::Menu(id) => self.menu(id),
+            Event::Remove(row) => {
+                if let Some(&i) = self.visible.get(row) {
+                    self.remove_from_list(i);
+                }
+            }
             Event::Drop(row, hit) => self.dropped_picture(row, hit),
             Event::Close => self.close(),
             Event::Default => self.command(ID_START),
@@ -2100,6 +2225,61 @@ mod tests {
         assert!(l.ui.modal.take().is_some());
         l.dropped_files(&["/nowhere/a b.png".into()]);
         assert_eq!((l.entries.len(), l.read().wallpaper.as_str()), (before + 1, "/nowhere/a b.png"));
+    }
+
+    #[test]
+    fn added_files_are_kept_and_can_be_taken_off_the_list() {
+        let mut l = launcher(1);
+        l.show(&Settings::default(), true);
+        let before = l.entries.len();
+        l.dropped_files(&["/nowhere/a b.png".into()]);
+        assert_eq!(l.read().added_files, ["/nowhere/a b.png"]);
+        // Dropped again: still once. A picture from the built-ins is not offered "remove".
+        l.dropped_files(&["/nowhere/a b.png".into()]);
+        assert_eq!((l.entries.len(), l.read().added_files.len()), (before + 1, 1));
+        let builtin = l.entries.iter().position(|e| e.source == "eingebaut").unwrap();
+        assert!(!library::is_removable(&l.entries[builtin]));
+        l.remove_from_list(builtin);
+        assert_eq!(l.entries.len(), before + 1);
+        // It is the wallpaper, in the playlist, a favourite and in a category; the schedule names it.
+        let value = "/nowhere/a b.png".to_string();
+        l.playlist = vec![library::WINDMILL.into(), value.clone()];
+        l.favorites = vec![value.clone()];
+        l.categories = vec![Category { name: "K".into(), entries: vec![value.clone(), "leben".into()] }];
+        let row = l.entries.iter().position(|e| e.value == value).unwrap();
+        l.ui.select(l.c.sched_entry[0], row);
+        l.fill_list();
+        let visible = l.visible.iter().position(|&i| i == row).unwrap();
+        l.handle(Event::Context(grid::Hit::Item(visible), 100, 300));
+        assert!(l.context_items().iter().any(|m| m.id == ID_FILE_REMOVE && m.enabled));
+        l.handle(Event::Menu(ID_FILE_REMOVE));
+        let s = l.read();
+        assert_eq!(l.entries.len(), before);
+        assert!(s.added_files.is_empty() && s.favorites.is_empty());
+        assert_eq!(s.playlist, [library::WINDMILL]);
+        assert_eq!(s.categories[0].entries, ["leben"]);
+        assert_eq!(s.wallpaper, library::WINDMILL);
+        assert!(s.schedule.is_empty() || s.schedule.iter().all(|e| e.1 != value));
+    }
+
+    #[test]
+    fn a_dropped_folder_becomes_a_library_folder() {
+        let dir = std::env::temp_dir().join(format!("windmill-drop-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), b"x").unwrap();
+        // The library scan makes its example shaders in the settings folder: keep that out of the real one.
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
+        let mut l = launcher(1);
+        l.show(&Settings::default(), true);
+        l.dropped_files(std::slice::from_ref(&dir));
+        let s = l.read();
+        let wanted = format!("{}{}", library::FOLDER_PREFIX, dir.display());
+        let _ = std::fs::remove_dir_all(&dir);
+        // The folder is listed with the other folders and its slide show is chosen; the list of
+        // added files is untouched.
+        assert_eq!(s.folders, [dir.display().to_string()]);
+        assert!(s.added_files.is_empty());
+        assert_eq!(s.wallpaper, wanted);
     }
 
     #[test]

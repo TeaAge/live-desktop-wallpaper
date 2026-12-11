@@ -15,6 +15,92 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-11
 
+- **New built-in wallpaper: bouncing logo (DVD screen saver)** (branch
+  `claude/wizardly-darwin-cqatcv`, cut from `v1.2`; no issue). The owner asked for the DVD
+  screen saver of old players, in high quality. Setting value `dvd`, „Springendes Logo
+  (DVD-Bildschirmschoner)“ / "Bouncing logo (DVD screen saver)".
+  - **Look** (`scenes/dvd.rs`): an original logo, not the DVD-Video artwork: WINDMILL in a bold,
+    rounded, slanted stroke font drawn in code, over a small four-sailed windmill rotor between
+    two thin bars. It is vector geometry (antialiased lines, discs and a convex-polygon helper
+    on top of `mesh.rs`), rebuilt every frame at the exact sub-pixel position and size, so it
+    stays crisp at any resolution and DPI. Pure black background, a soft glow of additive
+    sprites along the letters (a little brighter for a moment after each bounce), the rotor
+    turning slowly. The logo is about a quarter of the screen width (less on flat screens).
+  - **Motion:** exact event-based reflection in f64 device pixels, so the path does not depend
+    on the frame rate (test: 24, 60, 144 and 239.7 fps give the same position after two
+    minutes) and runs at the monitor rate (`Pace::Vsync(0)`, capped by the frame-rate setting).
+    Paused it stops (`Pace::Idle`); a resize or monitor change keeps the relative place and
+    direction and scales the speed (14 % of the shorter screen side per second).
+  - **Colours:** eight saturated colours of similar brightness; every bounce picks one that is
+    neither of the last two, with a short crossfade.
+  - **Corners:** two walls hit within one pixel of travel count as a corner, and the logo is
+    set exactly into it. Left alone that happens about once in one or two hours on full HD, so
+    after a random wait (75 to 250 s, the first after 45 to 150 s) a planner looks at the next
+    six wall hits of each axis at a bounce and picks one that a change of at most 3.5 % of one
+    speed component (about a degree, invisible; the angle stays between 30 and 60 degrees)
+    turns into an exact corner. Natural corners count too. Simulated hour at 1920 x 1080:
+    15 to 21 corners in about 670 bounces with four seeds. A corner gives a flash, three
+    coloured ripples and sparks out of it, lifts the logo towards white, spins the rotor up,
+    and counts up a small dim number in the lower right (shown after the first corner, lit in
+    the colour for a few seconds); the count is not kept across restarts.
+  - **Both systems:** registered in `library.rs` (`BUILTINS`), `scenes/mod.rs`, `scene.rs`; on
+    Linux compiled unchanged through the shim (`linux/shared/scenes.rs`) and offered by
+    `linux/scenes/simulation.rs`. No sound.
+  - **Docs:** `README.md` (feature list, `--szene` values, Linux wallpapers),
+    `docs/PLATFORMS.md`.
+  - **Tested:** unit tests for the reflection, corner tolerance and exact landing, frame-rate
+    independence, the planner (200 random screens and speeds: the planned corner comes at the
+    planned moment), colours never repeating, the logo's box and glyphs, the corner rate over a
+    simulated hour, and resizing; the Linux simulation tests (software and OpenGL on Mesa) now
+    include it, and frames rendered offline in software were looked at. `cargo test
+    --workspace` and `cargo check --target x86_64-pc-windows-gnu --workspace --all-targets`
+    pass without new warnings. Not run on Windows (Direct3D path untried on a real desktop).
+
+- **Added images can be taken off the list again, and a dropped folder becomes a library folder**
+  (branch `claude/wizardly-darwin-cqatcv`, cut from `v1.2`; no issue). The owner asked that
+  added images can be removed from the choice again and that folders can be added.
+  - **Files added by hand are kept.** „Andere Datei …“ and dropping a file only put an entry into
+    the open window's list; it was gone at the next start and could not be removed. They now go
+    into a new setting `eigene_dateien` (`Settings.added_files`, `|`-separated like `ordner`; the
+    settings file gets a comment line for it). `library::scan` lists these files in the group
+    „Einzelne Dateien“ (source `Datei`); a file that is missing, no longer a media file, or already
+    listed through a folder or another source is skipped quietly (`added_file_entries`; it comes
+    back when the file does). `scan_cached` keys on the folders and the added files.
+    `Settings::clamp` drops empty entries and doubles (any case) and caps the list at
+    `MAX_ADDED_FILES` (2000). Helpers: `settings::add_file`, `remove_file`, `drop_file`.
+  - **Remove from list.** The right-click menu of such a picture has „Aus der Liste entfernen (die
+    Datei bleibt erhalten)“ / "Remove from list (the file stays on disk)", and the Delete key does
+    the same (new `Event::Remove` in the Linux grid, `LVN_KEYDOWN` on Windows). The file on disk
+    is never touched. The value leaves `added_files`, the playlist, the favourites and the
+    categories (`library::drop_value`, `settings::drop_file`); a wallpaper on any monitor that was
+    this file falls back to the windmill; a schedule entry falls back to the first entry like it
+    does when a folder goes (`rebuild_library`). Only entries with source `Datei` offer it
+    (`library::is_removable`); built-in, Steam, Lively and Wallpaper Engine pictures do not. A
+    picture that comes from an added folder offers „Ordner aus der Liste entfernen (nichts wird
+    gelöscht)“ instead, which removes that folder like „Ordner entfernen“ does.
+  - **Single files that are still named stay listed.** A rescan (folder added or removed, file
+    removed) used to forget session-only entries; a single file that is still the wallpaper, in
+    the playlist or in the schedule is now carried over, which also covers settings written
+    before `eigene_dateien` existed.
+  - **Folders.** Dropping a folder on the settings window used to be treated like a file (a slide
+    show for this session only). It now does exactly what „Ordner hinzufügen …“ does (`add_folder`
+    in both settings windows: into the folder list, selected there, its slide show chosen).
+    Files and folders can be dropped together. „Ordner hinzufügen …“ is also on the gallery page
+    now, next to „Andere Datei …“; before it was only on the page „Wechsel“.
+  - **Both systems.** `wallpaper/src/launcher.rs` (Windows) and
+    `wallpaper/src/linux/settings_window/launcher.rs` (+ `ui.rs`) have the same actions and menu
+    texts (all bilingual). Both also save `eigene_dateien` when the window closes without the
+    wallpaper running, like the categories.
+  - **Docs:** `README.md` (adding and removing images and folders).
+  - **Tested:** round trip, clamp, add/remove helpers (`settings.rs`); scan helper and
+    `is_removable` (`library.rs`); on Linux the settings window: drop adds to the list once,
+    context menu and removal clean playlist, favourites, categories, wallpaper and schedule, a
+    dropped folder becomes a library folder (`cargo test --workspace`). The Windows window was only
+    compiled (`cargo check --target x86_64-pc-windows-gnu --workspace --all-targets`), not run.
+  - **Open:** the entries of a library folder cannot be removed one by one (only the folder);
+    the Windows change needs a manual check (settings window: add a file, restart, remove it
+    with the menu and with Delete; drop a folder on the window).
+
 - **"No wallpaper": the program draws nothing, the cat still works** (branch
   `claude/wizardly-darwin-cqatcv`, cut from `v1.2`; no issue). The owner asked that no wallpaper
   can be chosen, with the system's own wallpaper staying visible and the desktop cat still

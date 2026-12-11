@@ -80,6 +80,9 @@ pub struct Settings {
     pub fade: f32,
     /// Extra folders whose media appear in the library.
     pub folders: Vec<String>,
+    /// Single media files the user added by hand ("Other file ..." or drag and drop). They stay in
+    /// the library until the user takes them off the list; the files themselves are never touched.
+    pub added_files: Vec<String>,
     /// Keys of the library groups that are folded in (`library::group_of`).
     pub collapsed: Vec<String>,
     /// The user's own library categories, in the order they are listed.
@@ -164,6 +167,7 @@ impl Default for Settings {
             schedule: Vec::new(),
             fade: 1.0,
             folders: Vec::new(),
+            added_files: Vec::new(),
             collapsed: Vec::new(),
             categories: Vec::new(),
             sound: false,
@@ -321,6 +325,34 @@ pub fn delete_category(cats: &mut Vec<Category>, index: usize) {
     }
 }
 
+/// Most single files that are kept in `Settings::added_files`.
+pub const MAX_ADDED_FILES: usize = 2000;
+
+/// Add `path` to the list of added files unless it is there (case does not matter). Returns
+/// whether it was new.
+pub fn add_file(files: &mut Vec<String>, path: &str) -> bool {
+    let path = path.trim();
+    if path.is_empty() || files.len() >= MAX_ADDED_FILES || files.iter().any(|f| f.trim().eq_ignore_ascii_case(path)) {
+        return false;
+    }
+    files.push(path.to_string());
+    true
+}
+
+/// Take `path` off the list of added files. Returns whether it was there.
+pub fn remove_file(files: &mut Vec<String>, path: &str) -> bool {
+    let before = files.len();
+    files.retain(|f| !f.trim().eq_ignore_ascii_case(path.trim()));
+    files.len() != before
+}
+
+/// A file taken off the list: its value leaves every category.
+pub fn drop_file(cats: &mut [Category], value: &str) {
+    for c in cats {
+        c.entries.retain(|v| !v.eq_ignore_ascii_case(value));
+    }
+}
+
 /// A removed folder: its values leave every category.
 pub fn drop_folder(cats: &mut [Category], folder: &str) {
     for c in cats {
@@ -472,6 +504,7 @@ impl Settings {
             }
             "ueberblenden" => self.fade = v.replace(',', ".").parse().unwrap_or(self.fade),
             "ordner" => self.folders = list(v),
+            "eigene_dateien" => self.added_files = list(v),
             "zugeklappt" => self.collapsed = list(v),
             "kategorie" => {
                 if let Some(c) = parse_category(v) {
@@ -571,6 +604,10 @@ impl Settings {
         self.longitude = self.longitude.filter(|v| v.is_finite() && v.abs() <= 180.0);
         self.parkour_speed = self.parkour_speed.min(2);
         self.parkour_theme = self.parkour_theme.min(3);
+        // Added files: no empty entries, each file once, and a sane maximum.
+        let mut seen = std::collections::HashSet::new();
+        self.added_files.retain(|f| !f.trim().is_empty() && seen.insert(f.trim().to_lowercase()));
+        self.added_files.truncate(MAX_ADDED_FILES);
     }
 
     /// The wallpaper setting of monitor `index` (0-based) in "each its own" mode.
@@ -646,6 +683,8 @@ impl Settings {
         let _ = writeln!(t, "ueberblenden = {}", self.fade);
         let _ = writeln!(t, "# Weitere Ordner mit Videos und Bildern (mit | getrennt)");
         let _ = writeln!(t, "ordner = {}", self.folders.join(" | "));
+        let _ = writeln!(t, "# Einzeln hinzugefügte Dateien, die in der Bilderliste bleiben (mit | getrennt; die Dateien selbst bleiben unberührt)");
+        let _ = writeln!(t, "eigene_dateien = {}", self.added_files.join(" | "));
         let _ = writeln!(t, "# Zugeklappte Gruppen der Bilderliste (mit | getrennt)");
         let _ = writeln!(t, "zugeklappt = {}", self.collapsed.join(" | "));
         let _ = writeln!(t, "# Eigene Kategorien der Bilderliste, eine Zeile je Kategorie: kategorie = Name | Eintrag | Eintrag");
@@ -754,6 +793,7 @@ mod tests {
             schedule: vec![(7 * 60, "windmuehle".into()), (20 * 60 + 30, r"D:\nacht.mp4".into())],
             fade: 2.5,
             folders: vec![r"D:\Wallpaper".into()],
+            added_files: vec![r"D:\Bilder\a b.png".into(), r"E:\Clips\x.mp4".into()],
             collapsed: vec!["shader".into(), r"ordner:d:\wallpaper".into()],
             categories: vec![
                 Category { name: "Abend ruhig".into(), entries: vec!["windmuehle".into(), r"D:\Bilder\a b.png".into()] },
@@ -941,6 +981,39 @@ mod tests {
         assign(&mut c, 0, "D:\\Fx\\v.mp4");
         drop_folder(&mut c, "D:\\F");
         assert_eq!(c[0].entries, ["x", "D:\\Fx\\v.mp4"]);
+    }
+
+    #[test]
+    fn added_files_are_kept_once_and_taken_off_again() {
+        let mut files = Vec::new();
+        assert!(add_file(&mut files, r" D:\Bilder\a.png "));
+        assert!(!add_file(&mut files, r"d:\bilder\A.PNG"));
+        assert!(!add_file(&mut files, "  "));
+        assert!(add_file(&mut files, r"E:\x.mp4"));
+        assert_eq!(files, [r"D:\Bilder\a.png", r"E:\x.mp4"]);
+        assert!(remove_file(&mut files, r"d:\bilder\a.png"));
+        assert!(!remove_file(&mut files, r"d:\bilder\a.png"));
+        assert_eq!(files, [r"E:\x.mp4"]);
+
+        let mut c = vec![Category { name: "K".into(), entries: vec![r"E:\X.mp4".into(), "windmuehle".into()] }];
+        drop_file(&mut c, r"E:\x.mp4");
+        assert_eq!(c[0].entries, ["windmuehle"]);
+    }
+
+    #[test]
+    fn added_files_round_trip_and_are_cleaned_when_loaded() {
+        let s = Settings { added_files: vec![r"D:\a b.png".into(), r"E:\Clips\x.mp4".into()], ..Settings::default() };
+        let text = s.to_text();
+        assert!(text.contains("eigene_dateien = D:\\a b.png | E:\\Clips\\x.mp4\n"));
+        let mut back = Settings::default();
+        for line in text.lines().filter(|l| l.starts_with("eigene_dateien")) {
+            back.set("eigene_dateien", line.split_once('=').unwrap().1.trim());
+        }
+        assert_eq!(back.added_files, s.added_files);
+        // Hand-edited: doubles (any case) and empty entries go, order stays.
+        back.set("eigene_dateien", r"D:\a.png | | d:\A.PNG | E:\b.png");
+        back.clamp();
+        assert_eq!(back.added_files, [r"D:\a.png", r"E:\b.png"]);
     }
 
     #[test]

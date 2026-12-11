@@ -104,6 +104,9 @@ const ID_CAT_REMOVE: u32 = 6001;
 const ID_CAT_RENAME: u32 = 6002;
 const ID_CAT_DELETE: u32 = 6003;
 const ID_CAT_PLAY: u32 = 6004;
+/// "Remove from list" on a picture: a file added by hand, or the folder a picture comes from.
+const ID_FILE_REMOVE: u32 = 6005;
+const ID_FOLDER_REMOVE: u32 = 6006;
 const ID_CAT_TOGGLE: u32 = 6100; // + category index
 const ID_CAT_RENAME_AT: u32 = 6400; // + category index
 const ID_CAT_DELETE_AT: u32 = 6700; // + category index
@@ -115,6 +118,8 @@ const LVM_GETGROUPRECT: u32 = 0x1062;
 const LVM_GETFOCUSEDGROUP: u32 = 0x105D;
 const LVNI_FOCUSED: u32 = 0x1;
 const NM_RETURN: i32 = -4;
+const LVN_KEYDOWN: i32 = -155;
+const VK_DELETE: u16 = 0x2E;
 const LVGGR_HEADER: i32 = 1;
 
 // Layout in 96-dpi pixels (scaled to the window's DPI).
@@ -344,6 +349,8 @@ enum Msg {
     Timer(usize),
     Theme,
     Search,
+    /// The Delete key in the list.
+    DeleteKey,
     /// Right click or the context-menu key on the list: screen position, -1/-1 from the keyboard.
     ContextMenu { x: i32, y: i32 },
     /// A picture is being dragged out of the list (item index); the mouse is captured.
@@ -466,6 +473,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                         let nm = &*(lp as *const NMLISTVIEW);
                         if nm.iItem >= 0 {
                             push(Msg::Clicked(nm.iItem));
+                        }
+                    }
+                    // Delete takes a file the user added by hand off the list (see `remove_from_list`).
+                    LVN_KEYDOWN => {
+                        // NMLVKEYDOWN: the key code (a WORD) follows the header.
+                        let key = *((lp as *const NMHDR).add(1) as *const u16);
+                        if key == VK_DELETE {
+                            push(Msg::DeleteKey);
                         }
                     }
                     // Enter on the keyboard's choice does what a click does.
@@ -771,6 +786,8 @@ struct Launcher {
     collapsed: Vec<String>,
     /// The user's categories (working copy; saved with the other settings).
     categories: Vec<Category>,
+    /// The single files the user added by hand (working copy; saved with the other settings).
+    added_files: Vec<String>,
     /// A picture dragged from the list: the entry and the category header (group id) lit up.
     drag: Option<(usize, Option<i32>)>,
     /// The groups now in the list: key and id.
@@ -1057,6 +1074,7 @@ impl Launcher {
             list: 0,
             collapsed: Vec::new(),
             categories: Vec::new(),
+            added_files: Vec::new(),
             drag: None,
             groups: Vec::new(),
             group_search: false,
@@ -1300,6 +1318,8 @@ impl Launcher {
         let by = BOTTOM_ROW;
         self.button(p, tr("Andere Datei …", "Other file …"), X, by, 150, 30, ID_ADD_FILE, Widget::Button, win);
         self.button(p, tr("Live-Vorschau …", "Live preview …"), X + 158, by, 150, 30, ID_PREVIEW, Widget::Button, win);
+        // The same button as under "Own folders" on the page "Changing": a folder is a library source too.
+        self.button(p, tr("Ordner hinzufügen …", "Add folder …"), X + 316, by, 180, 30, ID_ADD_FOLDER, Widget::Button, win);
         self.favorite = self.switch(p, X + CW - 200, by, 200, 30, tr("Favorit", "Favorite"), ID_FAVORITE, win);
     }
 
@@ -2152,6 +2172,14 @@ impl Launcher {
                     Some(k) => add(menu, 0, ID_CAT_REMOVE, &format!("{} „{}“", tr("Aus Kategorie entfernen:", "Remove from category:"), names[k])),
                     None => add(menu, MF_GRAYED, ID_CAT_REMOVE, tr("Aus Kategorie entfernen", "Remove from category")),
                 }
+                // Taking it off the list never deletes anything on disk; the text says so.
+                if library::is_removable(&self.entries[*i]) {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                    add(menu, 0, ID_FILE_REMOVE, tr("Aus der Liste entfernen (die Datei bleibt erhalten)", "Remove from list (the file stays on disk)"));
+                } else if self.folder_of(&self.entries[*i]).is_some() {
+                    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+                    add(menu, 0, ID_FOLDER_REMOVE, tr("Ordner aus der Liste entfernen (nichts wird gelöscht)", "Remove folder from list (nothing is deleted)"));
+                }
             }
             CtxTarget::Header(k) => {
                 let any = !library::present_values(&self.categories[*k], &self.entries).is_empty();
@@ -2210,6 +2238,12 @@ impl Launcher {
                 if let Some(k) = settings::category_of(&self.categories, &v) {
                     settings::unassign(&mut self.categories, k, &v);
                     self.categories_changed();
+                }
+            }
+            (ID_FILE_REMOVE, CtxTarget::Entry(i)) => self.remove_from_list(i),
+            (ID_FOLDER_REMOVE, CtxTarget::Entry(i)) => {
+                if let Some(dir) = self.folder_of(&self.entries[i]) {
+                    self.remove_folder_named(&dir);
                 }
             }
             (ID_CAT_PLAY, CtxTarget::Header(k)) => self.play_category(k),
@@ -2412,13 +2446,28 @@ impl Launcher {
     /// over by value; a new store takes the place of the old one, so pictures a helper thread
     /// still makes for the old list cannot land on the wrong entry.
     unsafe fn rebuild_library(&mut self) {
+        self.rebuild_library_without(None);
+    }
+
+    /// [`rebuild_library`](Self::rebuild_library); `gone` is a value that must not stay listed
+    /// even if something still names it (a file just taken off the list).
+    unsafe fn rebuild_library_without(&mut self, gone: Option<&str>) {
         let mut s = self.settings.clone();
         s.folders = list_texts(self.c.folders);
+        s.added_files = self.added_files.clone();
         // The schedule's choices are indexes into the list: they are looked up again by value.
         let scheduled: Vec<Option<String>> = (0..2)
             .map(|k| usize::try_from(SendMessageW(self.c.sched_entry[k], CB_GETCURSEL, 0, 0)).ok().and_then(|i| self.entries.get(i)).map(|e| e.value.clone()))
             .collect();
-        let fresh = library::scan(&s);
+        let mut fresh = library::scan(&s);
+        // A single file that is still chosen, in the playlist or in the schedule stays listed even
+        // when it is not among the added files (settings from before they were kept).
+        let named: Vec<&String> = self.picks.iter().chain(&self.playlist).chain(scheduled.iter().flatten()).collect();
+        for e in &self.entries {
+            if e.source == "Datei" && !gone.is_some_and(|g| g.eq_ignore_ascii_case(&e.value)) && named.iter().any(|v| v.eq_ignore_ascii_case(&e.value)) && !fresh.iter().any(|f| f.value.eq_ignore_ascii_case(&e.value)) {
+                fresh.push(e.clone());
+            }
+        }
         let old = self.thumbs.lock().map(|v| v.clone()).unwrap_or_default();
         let pics: Vec<Option<Vec<u8>>> = fresh
             .iter()
@@ -2433,6 +2482,115 @@ impl Launcher {
             SendMessageW(self.c.sched_entry[k], CB_SETCURSEL, row, 0);
         }
         thumbs::spawn(self.entries.clone(), 0, self.hwnd, self.thumbs.clone(), self.settings.clone());
+    }
+
+    /// The library folder an entry comes from (as written in the folder list), if it comes from one.
+    unsafe fn folder_of(&self, e: &Entry) -> Option<String> {
+        if e.source != "Ordner" {
+            return None;
+        }
+        let folders = list_texts(self.c.folders);
+        Some(library::group_of(e, &folders).subtitle).filter(|d| !d.is_empty())
+    }
+
+    /// Take a library folder off the list (nothing on disk is touched).
+    unsafe fn remove_folder_named(&mut self, dir: &str) {
+        let Some(i) = list_texts(self.c.folders).iter().position(|f| f.trim().eq_ignore_ascii_case(dir)) else { return };
+        SendMessageW(self.c.folders, LB_DELETESTRING, i, 0);
+        self.folders_removed(&[dir.to_string()]);
+        self.changed();
+    }
+
+    /// "Remove from list" on a picture: a file the user added by hand leaves the library, the
+    /// playlist, the favourites and the categories, and the schedule falls back to the first
+    /// entry (see `rebuild_library`). If it was the wallpaper, the windmill takes its place.
+    /// The file on disk is never touched.
+    unsafe fn remove_from_list(&mut self, index: usize) {
+        let Some(e) = self.entries.get(index).filter(|e| library::is_removable(e)) else { return };
+        let value = e.value.clone();
+        settings::remove_file(&mut self.added_files, &value);
+        library::drop_value(&mut self.playlist, &value);
+        library::drop_value(&mut self.favorites, &value);
+        settings::drop_file(&mut self.categories, &value);
+        if self.last_preview.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(&value)) {
+            self.last_preview = None;
+        }
+        for pick in self.picks.iter_mut().filter(|p| p.eq_ignore_ascii_case(&value)) {
+            *pick = library::WINDMILL.to_string();
+        }
+        self.rebuild_library_without(Some(&value));
+        self.update_hint();
+        self.select_current();
+        self.update_favorite();
+        self.show_windmill_rows();
+        self.changed();
+    }
+
+    /// The Delete key: remove the picture the keyboard is on, if it is a file added by hand.
+    unsafe fn delete_key(&mut self) {
+        let mut item = SendMessageW(self.list, LVM_GETNEXTITEM, -1isize as usize, LVNI_FOCUSED as LPARAM) as i32;
+        if item < 0 {
+            item = SendMessageW(self.list, LVM_GETNEXTITEM, -1isize as usize, LVNI_SELECTED as LPARAM) as i32;
+        }
+        if let Some(&i) = self.visible.get(item.max(0) as usize).filter(|_| item >= 0) {
+            self.remove_from_list(i);
+        }
+    }
+
+    /// Files and folders that were dropped or picked. A folder becomes a library folder, exactly
+    /// as "Add folder …" does it; a file is kept in the list of added files, so it is still there
+    /// the next time. The first thing that is new (or already there) is chosen as the wallpaper.
+    unsafe fn add_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut first = None;
+        let mut any = false;
+        let mut files = Vec::new();
+        for p in paths {
+            if p.is_dir() {
+                any = true;
+                let i = self.add_folder(&p);
+                first = first.or(i);
+            } else if let Some(e) = Entry::file(&p) {
+                any = true;
+                files.push(e);
+            }
+        }
+        // A file the library lists already (through a folder, for instance) is not added a second time.
+        for e in &files {
+            if !self.entries.iter().any(|x| x.value.eq_ignore_ascii_case(&e.value) && x.source != "Datei") {
+                settings::add_file(&mut self.added_files, &e.value);
+            }
+        }
+        if !files.is_empty() {
+            let i = self.add_entries(files);
+            first = first.or(i);
+            self.changed();
+        }
+        if !any {
+            message_box(self.hwnd, tr("Das ist kein Video, Bild, GIF, Shader oder Ordner.", "That is no video, image, GIF, shader or folder."), MB_OK | MB_ICONINFORMATION);
+        } else if let Some(i) = first {
+            self.pick(i);
+        }
+    }
+
+    /// Put a folder into the list of library folders (if it is not there), select it there, and
+    /// list what it holds. Returns the entry to choose: the folder's slide show.
+    unsafe fn add_folder(&mut self, dir: &std::path::Path) -> Option<usize> {
+        let shown = dir.display().to_string();
+        let mut folders = list_texts(self.c.folders);
+        if !folders.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
+            SendMessageW(self.c.folders, LB_ADDSTRING, 0, wide(&shown).as_ptr() as LPARAM);
+            folders.push(shown.clone());
+        }
+        if let Some(i) = folders.iter().position(|f| f.eq_ignore_ascii_case(&shown)) {
+            SendMessageW(self.c.folders, LB_SETCURSEL, i, 0);
+        }
+        self.update_folder_buttons();
+        let mut s = self.settings.clone();
+        s.folders = folders;
+        s.added_files = self.added_files.clone();
+        let found: Vec<Entry> = library::scan(&s).into_iter().filter(|e| e.path().is_some_and(|p| p.starts_with(dir))).collect();
+        self.changed();
+        self.add_entries(found)
     }
 
     /// Add entries (dropped or picked) unless they are there; returns the index of the first.
@@ -2526,6 +2684,7 @@ impl Launcher {
         self.favorites = s.favorites.clone();
         self.collapsed = s.collapsed.clone();
         self.categories = s.categories.clone();
+        self.added_files = s.added_files.clone();
         self.groups.clear(); // the old groups must not overwrite what was just loaded
         // A "playlist" of one never changes: that is one wallpaper.
         self.playlist_mode = s.playlist.len() > 1 && s.playlist_minutes > 0;
@@ -2599,6 +2758,7 @@ impl Launcher {
         s.favorites = self.favorites.clone();
         s.collapsed = self.collapsed_now();
         s.categories = self.categories.clone();
+        s.added_files = self.added_files.clone();
         let first = self.picks.first().cloned().unwrap_or_else(|| library::WINDMILL.into());
         if self.playlist_mode && !s.playlist.is_empty() {
             s.playlist_minutes = PLAYLIST_MINUTES[sel(self.c.playlist_minutes).min(PLAYLIST_MINUTES.len() - 1)];
@@ -3223,42 +3383,21 @@ impl Launcher {
                 self.changed();
             }
             Msg::ComboChanged(_) | Msg::Edited => self.changed(),
-            Msg::Dropped(files) => {
-                let new: Vec<Entry> = files.iter().filter_map(|p| Entry::file(p)).collect();
-                if new.is_empty() {
-                    message_box(self.hwnd, tr("Das ist kein Video, Bild, GIF, Shader oder Ordner.", "That is no video, image, GIF, shader or folder."), MB_OK | MB_ICONINFORMATION);
-                } else if let Some(i) = self.add_entries(new) {
-                    self.pick(i);
-                }
-            }
+            // Dropped files are kept in the list of added files, dropped folders become library folders.
+            Msg::Dropped(files) => self.add_paths(files),
             Msg::Command(ID_ADD_FILE) => {
-                if let Some(e) = pick_file(self.hwnd).and_then(|p| Entry::file(&p)) {
-                    if let Some(i) = self.add_entries(vec![e]) {
-                        self.pick(i);
-                    }
+                if let Some(p) = pick_file(self.hwnd) {
+                    self.add_paths(vec![p]);
                 }
             }
             Msg::Command(ID_ADD_FOLDER) => {
                 if let Some(dir) = pick_folder(self.hwnd) {
-                    let shown = dir.display().to_string();
-                    let mut folders = list_texts(self.c.folders);
-                    if !folders.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
-                        SendMessageW(self.c.folders, LB_ADDSTRING, 0, wide(&shown).as_ptr() as LPARAM);
-                        folders.push(shown.clone());
-                    }
-                    if let Some(i) = folders.iter().position(|f| f.eq_ignore_ascii_case(&shown)) {
-                        SendMessageW(self.c.folders, LB_SETCURSEL, i, 0);
-                    }
-                    self.update_folder_buttons();
-                    let mut s = self.settings.clone();
-                    s.folders = folders;
-                    let found: Vec<Entry> = library::scan(&s).into_iter().filter(|e| e.path().is_some_and(|p| p.starts_with(&dir))).collect();
-                    self.changed();
-                    if let Some(i) = self.add_entries(found) {
+                    if let Some(i) = self.add_folder(&dir) {
                         self.pick(i);
                     }
                 }
             }
+            Msg::DeleteKey => self.delete_key(),
             Msg::Command(ID_UPDATE_NOW) => self.update_button_pressed(),
             Msg::Update => self.update_done(),
             Msg::Command(ID_REMOVE_FOLDER) => {
@@ -3291,7 +3430,7 @@ impl Launcher {
                 );
                 if message_box(self.hwnd, ask, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
                     let cur = self.read();
-                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, collapsed: cur.collapsed, categories: cur.categories, ..Settings::default() };
+                    let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, added_files: cur.added_files, collapsed: cur.collapsed, categories: cur.categories, ..Settings::default() };
                     SUPPRESS_COMMANDS.set(true);
                     self.show(&d, true);
                     SUPPRESS_COMMANDS.set(false);
@@ -3312,10 +3451,11 @@ impl Launcher {
                 // Folding groups in or out is no change to apply, but it is remembered.
                 let folded = self.collapsed_now();
                 let path = settings::path();
-                if (folded != self.settings.collapsed || self.categories != self.settings.categories) && !self.outdated && path.exists() {
+                if (folded != self.settings.collapsed || self.categories != self.settings.categories || self.added_files != self.settings.added_files) && !self.outdated && path.exists() {
                     let mut s = Settings::load(&path);
                     s.collapsed = folded;
                     s.categories = self.categories.clone();
+                    s.added_files = self.added_files.clone();
                     let _ = s.save(&path);
                 }
                 DestroyWindow(self.hwnd);
