@@ -59,10 +59,21 @@ pub(super) fn workshop(a: &mut Art, w: World) {
     // change the silhouette outside the same line of sight.
     match f {
         0 => {
-            for (p, q) in [((72., 76.), (247., -21.)), ((545., 64.), (435., -28.))] {
+            for (p, q) in [((72., 76.), (263., -30.)), ((545., 64.), (432., -30.))] {
                 a.line(p, q, 21., 0x11192b);
                 a.line(p, q, 13., 0x372938);
                 a.line(p, q, 2., 0x624244);
+            }
+            // Portrait framing and the parent's wider aperture reveal
+            // the lintel above the usual top of the composition.
+            a.rect(left - 17., -106., right - left + 34., 68., 0x13182a);
+            a.rect(left - 17., -43., right - left + 34., 24., 0x11192b);
+            a.rect(left - 17., -40., right - left + 34., 16., 0x372938);
+            a.rect(left - 17., -25., right - left + 34., 1., 0x704442);
+            for x in [253., 438.] {
+                a.rect(x - 7., -43., 14., 24., 0x192132);
+                a.oval(x, -32., 2.8, 2.8, 0x96603d);
+                a.oval(x - 0.8, -33., 1., 1., 0xf1ba71);
             }
         }
         1 => {
