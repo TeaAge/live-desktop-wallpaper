@@ -50,6 +50,7 @@ code. Releases are listed newest first. Changes made after the last release are 
     The pixel sprites do not show the licking itself (they show sitting cats face to face).
     These behaviours live in the brain; the host's own `encounter.rs` meetings still run beside
     them and may sometimes overlap.
+
 - **The last German texts around the repository are English** (#8, branch `issue-8-english`).
   An audit found `docs/KATZE.md`, `docs/ZUKUNFT-KATZE.md`, `docs/PLATFORMS.md`,
   `docs/github-about.md`, `packaging/SIGNING.md`, `packaging/winget/README.md` and
