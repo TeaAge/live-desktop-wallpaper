@@ -54,6 +54,8 @@ pub const BUILTINS: &[(&str, &str, &str)] = &[
     ("katzenhaus", "Katzenhaus (Pixel-Katzen)", "Cat house (pixel cats)"),
     ("parkour", "Parkour-Läufer", "Parkour runner"),
     ("dvd", "Springendes Logo (DVD-Bildschirmschoner)", "Bouncing logo (DVD screen saver)"),
+    #[cfg(windows)]
+    ("modellfenster", "Das Fenster des Modellbauers", "The Modelmaker’s Window"),
 ];
 
 /// The built-in simulation a setting value names.
