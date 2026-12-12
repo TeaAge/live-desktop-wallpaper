@@ -13,14 +13,30 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
-## 1.4.3 (released 2026-12-12)
+## 1.4.4 (released 2026-12-12)
 
-Tag `v1.4.3` from `v1.2`, after merging `modelmakers-window` in `c3886af` and
-`issue-update-handoff` in `6b19ed7`. User notes are in `packaging/release-notes/v1.4.3.md`.
+Tag `v1.4.4` from `v1.2`, after merging `modelmakers-window` in `c3886af` and
+`issue-update-handoff` in `6b19ed7`. User notes are in `packaging/release-notes/v1.4.4.md`.
+The earlier `v1.4.3` build (`b6b4b7d`) stayed in draft so the wallpaper and the
+Windows startup control could ship in a single update.
 
 ### 2026-12-12
 
-- **Release 1.4.3.** Updated the Windows app version in `wallpaper/Cargo.toml` and
+- **Start with Windows in the Settings sidebar** (`v1.2`, commit `507713f`).
+  - Moved the switch out of System → Controls in `wallpaper/src/launcher.rs` so it is
+    visible on all six pages. First setup keeps the existing default of on. Start saves
+    that choice. After installation, clicks apply immediately for the current user.
+  - Reflect tray changes while Settings is open. Applying unrelated settings or
+    resetting them no longer overwrites the sign-in choice. If Windows rejects the
+    change, the switch returns to the saved state and the user sees a warning.
+  - `wallpaper/src/install.rs` creates the per-user Run key on demand when enabling
+    startup and treats an absent key as already disabled.
+  - The opt-in `capture_settings_window` test clicks the button before installation
+    and checks visibility and state across navigation and refresh on an isolated
+    desktop. It covers English and German, light and dark themes and 96, 144 and
+    192 DPI. This check leaves the real startup entry alone.
+
+- **Release 1.4.4.** Updated the Windows app version in `wallpaper/Cargo.toml` and
   `Cargo.lock`. The tagged release workflow runs the locked workspace tests and builds
   `Windmuehle.exe` on Windows. The checksum appears in both the release notes for the
   in-app updater and the accompanying `.sha256` file.
