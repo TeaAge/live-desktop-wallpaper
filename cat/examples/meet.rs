@@ -3,7 +3,8 @@
 //!
 //! cargo run --release -p windmill-cat --example meet -- out [scenario]
 //!   writes out.gif and out.png (the sheet)
-//! Scenarios: strangers (default), friends, grumpy (the second cat wants her peace), day
+//! Scenarios: strangers (default), friends, nap / groom / chase (friends napping together,
+//! washing each other, a play chase; 45 s), grumpy (the second cat wants her peace), day
 //! (three hours, text timeline only: how bonds grow and what kinds of meetings happen).
 //! Env: SEED (first cat's seed), STEP (keep every n-th frame in the GIF).
 use windmill_cat::brain::Kind;
@@ -79,10 +80,10 @@ fn main() {
     let scenario = args.get(2).cloned().unwrap_or("strangers".into());
     let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(11u64);
     let d = desk();
-    let now0 = 1_750_000_000.0;
+    let now0 = 1_750_000_000.0 + std::env::var("OFFSET").ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
     // What each remembers about the other: (familiarity, affinity).
     let (a_of_b, b_of_a) = match scenario.as_str() {
-        "friends" => ("0.9,0.8,0", "0.9,0.8,0"),
+        "friends" | "nap" | "groom" | "chase" => ("0.9,0.8,0", "0.9,0.8,0"),
         "grumpy" => ("0.1,0.0,0", "0.4,-0.9,0"),
         _ => ("0,0,0", "0,0,0"),
     };
@@ -96,8 +97,14 @@ fn main() {
     if let Some(c) = group.get_mut(2) {
         c.body.pos.x = 590.0;
     }
+    if scenario == "chase" {
+        // Room to run on both sides.
+        group.get_mut(1).unwrap().body.pos.x = 300.0;
+        group.get_mut(2).unwrap().body.pos.x = 420.0;
+    }
     let day = scenario == "day";
-    let total = if day { 3.0 * 3600.0 } else { 120.0 };
+    let together = matches!(scenario.as_str(), "nap" | "groom" | "chase");
+    let total = if day { 3.0 * 3600.0 } else if together { 45.0 } else { 120.0 };
     let fps = 20.0f32;
     let dt = 1.0 / fps;
     let mut input = Input { now: now0, hour: 15.0, day: 1, cursor: v2(600.0, 40.0), keys: 1e4, idle: 2.0, ..Default::default() };
@@ -109,6 +116,18 @@ fn main() {
     let mut t = 0.0f32;
     let mut n = 0usize;
     while t < total {
+        // After two seconds, when they have seen each other: ask for it. A chase is asked for
+        // after half a second, before the friend starts grooming on her own.
+        if together && n == if scenario == "chase" { 10 } else { 40 } {
+            match scenario.as_str() {
+                "nap" => {
+                    group.get_mut(2).unwrap().suggest(Kind::Nap);
+                    group.get_mut(1).unwrap().suggest(Kind::NapTogether);
+                }
+                "groom" => group.get_mut(1).unwrap().suggest(Kind::Allogroom),
+                _ => group.get_mut(1).unwrap().suggest(Kind::PlayChase),
+            }
+        }
         input.now += dt as f64;
         input.hour = 15.0 + t / 3600.0;
         group.update(dt, &input);
@@ -118,7 +137,7 @@ fn main() {
         }
         for i in 0..2 {
             if now_labels[i] != last[i] {
-                let social = ["notice", "approach", "nose", "ignore", "hiss"].iter().any(|k| now_labels[i].starts_with(k));
+                let social = ["notice", "approach", "nose", "ignore", "hiss", "allogroom", "playchase", "naptogether"].iter().any(|k| now_labels[i].starts_with(k));
                 if social {
                     *seen.entry(now_labels[i].split(' ').next().unwrap_or("").to_string()).or_default() += 1;
                     if !day {
@@ -161,6 +180,9 @@ fn main() {
     let picked: Vec<Vec<u8>> = frames.iter().step_by(step).cloned().collect();
     std::fs::write(format!("{out}.gif"), windmill_cat::gif::encode(W, H, &picked, (100.0 / fps * step as f32) as u16)).unwrap();
     // The contact sheet: a close-up of the cats at up to 12 of the moments a meeting changed.
+    if together {
+        moments = (0..12).map(|i| (i + 1) * frames.len() / 13).collect();
+    }
     moments.dedup();
     let want = 12usize;
     let chosen: Vec<usize> = if moments.len() <= want {

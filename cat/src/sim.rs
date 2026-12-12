@@ -722,10 +722,10 @@ impl Cat {
     /// swipes at it and goes back to sleep. A deep sleeper never notices.
     fn watch_circling(&mut self, dt: f32, input: &Input) {
         let kind = self.brain.act.kind();
-        let napping = kind == Kind::Nap && self.asleep;
+        let napping = matches!(kind, Kind::Nap | Kind::NapTogether) && self.asleep;
         let c = &mut self.circling;
         // Once it has begun it counts on, even when it wakes her.
-        if !(napping || c.angle != 0.0 && matches!(kind, Kind::Nap | Kind::Petted)) {
+        if !(napping || c.angle != 0.0 && matches!(kind, Kind::Nap | Kind::NapTogether | Kind::Petted)) {
             *c = Circling::default();
             return;
         }
@@ -765,7 +765,7 @@ impl Cat {
             && !self.dragging
             && !self.playing()
             && !self.asleep
-            && !matches!(kind, Kind::Sleep | Kind::Nap | Kind::Petted | Kind::Held | Kind::Startle | Kind::Eat | Kind::InBox | Kind::Swat);
+            && !matches!(kind, Kind::Sleep | Kind::Nap | Kind::NapTogether | Kind::Petted | Kind::Held | Kind::Startle | Kind::Eat | Kind::InBox | Kind::Swat);
         if moved && free && !matches!(kind, Kind::Ride | Kind::HopOff) {
             if let Some(Surface::Window(id)) = self.body.surface {
                 if self.drag.0 <= interact::TOO_FAST {
@@ -1059,6 +1059,16 @@ impl Cat {
             };
             self.brain.update(&mut c);
             let mut d = c.d;
+            // She does not walk through the others (nobody else around: nothing changes).
+            self.body.others.clear();
+            if !self.peers.is_empty() {
+                let (id, level) = (self.id, 8.0 * self.body.scale.x);
+                let at = self.body.pos.y;
+                self.body.apart = 30.0 * self.body.scale.x;
+                self.body.others.extend(
+                    self.peers.iter().filter(|p| (p.pos.y - at).abs() < level).map(|p| crate::body::Other { pos: p.pos, patience: if id > p.id { 1.5 } else { 5.0 } }),
+                );
+            }
             ov = self.body.update(dt, &self.world, &mut self.rng);
             if let Some(p) = ov.pose {
                 d.pose = p;

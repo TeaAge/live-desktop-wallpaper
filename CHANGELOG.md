@@ -15,6 +15,42 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-12
 
+- **Cats keep apart, nap together, groom each other and play chase** (#11, branch
+  `issue-11-social`). Issue #11 listed what was still open for several cats:
+  not walking through each other, napping together, mutual grooming, play fights. Built on the
+  perception and bond layer (`social.rs`, `group.rs`), not as a new system.
+  - *Not walking through each other:* `Body` gets `others` (the other cats on the same surface,
+    filled by `Cat::update` from the peers), `apart` (30 cm) and `held_back`. A walking cat stops
+    before it would step into another one; after its patience runs out (the cat with the higher
+    id after 1.5 s, the other after 5 s) it stops and turns away (`gave_way`), so two cats
+    meeting on a title bar never freeze. Moving apart from an overlap is always allowed.
+  - *New activities* (`Kind::NapTogether`, `Allogroom`, `PlayChase`, new `Gesture::Groom`,
+    `Bow`, `Chase`) in the new `cat/src/together.rs`. Each is one cat's wish (a score in the
+    brain, gated by a quiet per-minute dice roll that uses no random numbers, a long pause between
+    repeats, and a good bond: affinity of at least 0.35/0.5/0.4) and the friend answers from what
+    it sees. Napping: a tired cat lies down 40 cm beside a sleeping (rarely a resting) friend and
+    sleeps with the ordinary `Nap`. Grooming: sit face to face, lick the friend's head with the
+    existing lick motion for 6-10 s, then be licked in turn. Chase: play bow, run after the friend,
+    whoever is caught chases back, five rounds at most, ends by itself (and when either stops).
+    Good meetings raise the bond. Without peers there are no urges, so a single cat is unchanged
+    (its existing tests are untouched and pass).
+  - Files: `cat/src/together.rs` (new), `body.rs`, `sim.rs`, `brain.rs` (kinds, `lick` made
+    crate-visible), `social.rs` (gestures, helpers), `lib.rs`, `cat/examples/meet.rs` (scenarios
+    `nap`, `groom`, `chase`, env `OFFSET`), `wallpaper/src/katze/host.rs` (tray texts),
+    `docs/KATZE.md`.
+  - Tests (8, in `together.rs`): no walking through a sleeper and no freezing, head-on meeting,
+    napping beside a sleeping friend (touching, 3 of 6 seeds at least; strangers never), grooming
+    in turn that ends, a chase with swapped roles that ends within 50 s, rarity over 6 cat-hours,
+    and a single cat never doing any of it. The "done when" cases already existed
+    (`group.rs` strangers become friends, `encounter.rs` naps and chase, the single-cat
+    comparison). `windmill-cat` 188 tests green; `windmill-wallpaper` checks warning-free.
+  - Looked at on rendered frames (`meet` contact sheets), not yet on a real desktop.
+  - Still open: stepping around each other (cats only wait and turn), play fights with contact,
+    competing for toys, queueing on narrow windows, other species, the AI seeing the others.
+    The pixel sprites do not show the licking itself (they show sitting cats face to face).
+    These behaviours live in the brain; the host's own `encounter.rs` meetings still run beside
+    them and may sometimes overlap.
+
 - **The last German texts around the repository are English** (#8, branch `issue-8-english`).
   An audit found `docs/KATZE.md`, `docs/ZUKUNFT-KATZE.md`, `docs/PLATFORMS.md`,
   `docs/github-about.md`, `packaging/SIGNING.md`, `packaging/winget/README.md` and

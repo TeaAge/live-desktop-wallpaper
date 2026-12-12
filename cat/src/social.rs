@@ -45,13 +45,19 @@ pub enum Gesture {
     Nose(AnimalId),
     /// Hissing at it.
     Hiss(AnimalId),
+    /// Licking it (see `together`).
+    Groom(AnimalId),
+    /// A play bow at it: "chase me".
+    Bow(AnimalId),
+    /// Chasing it in play.
+    Chase(AnimalId),
 }
 
 impl Gesture {
     pub fn target(self) -> Option<AnimalId> {
         match self {
             Gesture::None => None,
-            Gesture::Approach(t) | Gesture::Nose(t) | Gesture::Hiss(t) => Some(t),
+            Gesture::Approach(t) | Gesture::Nose(t) | Gesture::Hiss(t) | Gesture::Groom(t) | Gesture::Bow(t) | Gesture::Chase(t) => Some(t),
         }
     }
 }
@@ -199,7 +205,7 @@ fn meet_gap(b: &Bond) -> f64 {
 /// Shorter: how soon after a meeting she answers someone who comes to her again.
 const REPLY_GAP: f64 = 20.0;
 
-fn dist_cm(c: &Ctx, p: &Peer) -> f32 {
+pub(crate) fn dist_cm(c: &Ctx, p: &Peer) -> f32 {
     (p.pos - c.body.pos).len() / c.scale().max(0.1)
 }
 
@@ -230,7 +236,7 @@ pub fn focus<'a>(c: &'a Ctx) -> Option<&'a Peer> {
         .min_by(|a, b| dist_cm(c, a).partial_cmp(&dist_cm(c, b)).unwrap_or(core::cmp::Ordering::Equal))
 }
 
-fn peer<'a>(c: &'a Ctx, id: AnimalId) -> Option<&'a Peer> {
+pub(crate) fn peer<'a>(c: &'a Ctx, id: AnimalId) -> Option<&'a Peer> {
     c.s.peers.iter().find(|p| p.id == id)
 }
 
@@ -287,7 +293,7 @@ pub fn make(c: &mut Ctx, k: Kind) -> Option<Box<dyn Act>> {
 }
 
 /// Turn towards `p` (once).
-fn face(c: &mut Ctx, p: &Peer) {
+pub(crate) fn face(c: &mut Ctx, p: &Peer) {
     let side = if p.pos.x >= c.body.pos.x { 1.0 } else { -1.0 };
     if side != c.body.dir {
         let via = c.rng.chance(0.7);
@@ -295,11 +301,11 @@ fn face(c: &mut Ctx, p: &Peer) {
     }
 }
 
-fn look_at(c: &mut Ctx, p: &Peer, head: f32) {
+pub(crate) fn look_at(c: &mut Ctx, p: &Peer, head: f32) {
     c.look_screen(p.pos + v2(0.0, -10.0 * p.scale), head);
 }
 
-fn rest_or_groom(c: &mut Ctx) -> Box<dyn Act> {
+pub(crate) fn rest_or_groom(c: &mut Ctx) -> Box<dyn Act> {
     if c.rng.chance(0.45) {
         Box::new(Groom::new(c.rng, 1))
     } else {

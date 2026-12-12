@@ -41,6 +41,7 @@ pub mod group;
 pub mod scene;
 pub mod social;
 pub mod sprites;
+pub mod together;
 pub mod toys;
 pub mod typing;
 pub mod unpng;
