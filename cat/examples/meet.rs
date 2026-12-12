@@ -116,8 +116,9 @@ fn main() {
     let mut t = 0.0f32;
     let mut n = 0usize;
     while t < total {
-        if together && n == 40 {
-            // After two seconds, when they have seen each other: ask for it.
+        // After two seconds, when they have seen each other: ask for it. A chase is asked for
+        // after half a second, before the friend starts grooming on her own.
+        if together && n == if scenario == "chase" { 10 } else { 40 } {
             match scenario.as_str() {
                 "nap" => {
                     group.get_mut(2).unwrap().suggest(Kind::Nap);
