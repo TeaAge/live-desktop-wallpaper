@@ -15,15 +15,17 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-12
 
-- **Issue #8 audit: the documents are already English** (branch `issue-8-english`, cut from `v1.2`).
-  Checked `docs/KATZE.md`, `docs/ZUKUNFT-KATZE.md`, `docs/PLATFORMS.md`, `docs/github-about.md`,
-  `packaging/SIGNING.md`, `packaging/winget/README.md` and `cat/assets/petcats/README.md`. All
-  are already in English; the only German in them is the quoted menu labels of the program, each
-  with its English label in parentheses, and the German setting keys. Nothing needed translating.
-  - Still German on purpose: `wallpaper/Cargo.toml` (`description`), the German winget locale
-    manifest (`TeaAge.Windmuehle.locale.de-DE.yaml`), release notes, older changelog entries,
-    setting keys and file names. `CLAUDE.md` still says some `docs/*.md` may be German; that line
-    is out of date and can be removed.
+- **The last German texts around the repository are English** (#8, branch `issue-8-english`).
+  An audit found `docs/KATZE.md`, `docs/ZUKUNFT-KATZE.md`, `docs/PLATFORMS.md`,
+  `docs/github-about.md`, `packaging/SIGNING.md`, `packaging/winget/README.md` and
+  `cat/assets/petcats/README.md` already in English; their only German is the program's quoted
+  menu labels (each with the English label in parentheses) and the setting keys.
+  - `wallpaper/Cargo.toml`: the crate `description` is now English.
+  - GitHub release titles: „Vorschau 1“ to „Vorschau 6“ of 1.2.0 are now „Preview 1“ to
+    „Preview 6“, and 1.1.0 is „Wallpaper engine“ (edited on GitHub, not in the repository).
+  - Still German on purpose: the German winget locale manifest, the bodies of the old releases
+    1.0.0 to 1.2.0 preview 6 and their release notes, older changelog entries, setting keys and
+    file names.
 
 ## 1.4.6 (released 2026-12-12)
 
