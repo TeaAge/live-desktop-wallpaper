@@ -397,3 +397,21 @@ fn preview_and_device_change() {
         win32::CoUninitialize();
     }
 }
+
+#[test]
+fn clock_hands_show_the_time() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let close = |a: f32, b: f32| {
+        let d = (a - b).rem_euclid(2. * PI);
+        d < 1e-4 || 2. * PI - d < 1e-4
+    };
+    // Twelve o'clock: both up. Three: hour right, minute up. Half past six: hour between six
+    // and seven, minute down. 21:45 is a quarter to ten.
+    let cases = [(0., -FRAC_PI_2, -FRAC_PI_2), (15., 0., -FRAC_PI_2), (6.5, FRAC_PI_2 + PI / 12., FRAC_PI_2), (21.75, -FRAC_PI_2 + 9.75 / 12. * 2. * PI, PI)];
+    for (hours, hour, minute) in cases {
+        let (h, m) = room::hand_angles(hours);
+        assert!(close(h, hour) && close(m, minute), "{hours}: {h} {m}");
+    }
+    let now = room::local_hours();
+    assert!((0.0..24.0).contains(&now));
+}

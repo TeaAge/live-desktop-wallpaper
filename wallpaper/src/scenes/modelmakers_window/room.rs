@@ -119,6 +119,7 @@ pub(super) fn workshop(a: &mut Art, w: World) {
             a.rect(472., 106., 25., 64., 0x161b29);
             a.motion(Moving::Clock);
             dial(a, 484., 83.);
+            a.motion(Moving::Hands);
         }
         1 => {
             for x in [136., 431., 537.] {
@@ -217,8 +218,30 @@ fn dial(a: &mut Art, x: f32, y: f32) {
         a.oval(u, v, 0.76, 0.76, 0x281e28);
         a.oval(u - 0.12, v - 0.14, 0.49, 0.49, GOLD);
     }
-    // Taper the hour and minute hands to fine points.
-    for (t, length, width) in [(-2.51_f32, 11.6, 1.25), (-0.52, 16., 0.78)] {
+    a.glow(x - 11., y - 10., 19., 16., 0xffbd69, 0.12);
+}
+
+/// The local time of day in hours (0 to 24, with the minutes and seconds as fractions).
+pub(super) fn local_hours() -> f64 {
+    let mut st = crate::win32::SYSTEMTIME::default();
+    unsafe { crate::win32::GetLocalTime(&mut st) };
+    st.wHour as f64 + st.wMinute as f64 / 60. + (st.wSecond as f64 + st.wMilliseconds as f64 / 1000.) / 3600.
+}
+
+/// Angles of the hour and minute hand at `hours` (0 = pointing up, clockwise, y down).
+pub(super) fn hand_angles(hours: f64) -> (f32, f32) {
+    let up = -std::f64::consts::FRAC_PI_2;
+    let tau = std::f64::consts::TAU;
+    let hour = up + tau * (hours % 12.) / 12.;
+    let minute = up + tau * (hours * 60. % 60.) / 60.;
+    (hour as f32, minute as f32)
+}
+
+/// The attic clock's hands, tapered to fine points, and the boss over them.
+pub(super) fn hands(a: &mut Art, hours: f64) {
+    let (x, y) = (484., 83.);
+    let (hour, minute) = hand_angles(hours);
+    for (t, length, width) in [(hour, 11.6, 1.25), (minute, 16., 0.78)] {
         let point = |along: f32, across: f32| (x + t.cos() * along - t.sin() * across, y + t.sin() * along + t.cos() * across);
         a.poly([point(-1., 0.), point(3., width), point(length, 0.), point(3., -width)], LIGHT);
         a.line(point(-1., 0.), point(length - 1.2, 0.), width * 0.34, GOLD);
@@ -226,7 +249,6 @@ fn dial(a: &mut Art, x: f32, y: f32) {
     a.oval(x, y, 2.25, 2.25, 0x291e29);
     a.shaded_oval(x, y, 1.75, 1.75, LIGHT, 0xb16d3e);
     a.oval(x, y, 0.69, 0.69, 0x542a2a);
-    a.glow(x - 11., y - 10., 19., 16., 0xffbd69, 0.12);
 }
 
 fn compass(a: &mut Art, x: f32, y: f32, r: f32) {

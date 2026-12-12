@@ -56,7 +56,7 @@ pub(super) fn model(a: &mut Art, w: World) {
     }
     match k {
         0 => {
-            tower(a, 263., 200., false);
+            tower(a, TOWER_DIAL.0, TOWER_DIAL.1 + 61., false);
         }
         1 => {
             greenhouse(a, 247., 199., 40.);
@@ -560,6 +560,18 @@ fn tree(a: &mut Art, x: f32, y: f32, h: f32, n: u64) {
         a.line((x - h * r, y - h * s * 0.7), (x, y - h * (s + 0.37)), 0.47, 0xe3b865);
     }
 }
+/// Where the clock tower's dial is (only the first town has one).
+const TOWER_DIAL: Point = (263., 139.);
+
+/// The clock tower's hands at the local time.
+pub(super) fn tower_hands(a: &mut Art, hours: f64) {
+    let (x, y) = TOWER_DIAL;
+    let (hour, minute) = super::room::hand_angles(hours);
+    a.line((x, y), (x + hour.cos() * 2.6, y + hour.sin() * 2.6), 0.72, INK);
+    a.line((x, y), (x + minute.cos() * 3.4, y + minute.sin() * 3.4), 0.52, INK);
+    a.oval(x, y, 0.55, 0.55, TRIM);
+}
+
 fn tower(a: &mut Art, x: f32, y: f32, lighthouse: bool) {
     a.rect(x - 8., y - 69., 16., 69., 0xd49765);
     a.rect(x + 4., y - 69., 5., 69., 0x894637);
@@ -582,9 +594,7 @@ fn tower(a: &mut Art, x: f32, y: f32, lighthouse: bool) {
             let hand = |r: f32| (x + t.cos() * r, y - 61. + t.sin() * r);
             a.line(hand(if i % 3 == 0 { 3.4 } else { 3.9 }), hand(4.5), 0.36, TRIM);
         }
-        a.line((x - 2.1, y - 62.5), (x, y - 61.), 0.72, INK);
-        a.line((x, y - 61.), (x + 2.9, y - 62.7), 0.52, INK);
-        a.oval(x, y - 61., 0.55, 0.55, TRIM);
+        a.motion(Moving::TowerHands);
         a.tri((x - 10., y - 71.), (x, y - 96.), (x + 10., y - 71.), 0x234951);
         a.tri((x - 10., y - 71.), (x, y - 96.), (x, y - 71.), COPPER);
         a.oval(x, y - 96., 1.8, 1.8, GOLD);

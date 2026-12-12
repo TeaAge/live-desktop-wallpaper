@@ -22,6 +22,11 @@ pub(super) enum Moving {
     Traffic,
     Water,
     Clock,
+    /// The hands of the attic clock, the town's clock tower and the observatory's dome clock,
+    /// at the local time.
+    Hands,
+    TowerHands,
+    DomeHands,
     Glass,
     Local,
     Lamplight,

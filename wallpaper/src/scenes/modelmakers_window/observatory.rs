@@ -479,6 +479,15 @@ fn village(a: &mut Art, w: World) {
 const POLARIS: [[u8; 5]; 7] =
     [[6, 5, 6, 4, 4], [2, 5, 5, 5, 2], [4, 4, 4, 4, 7], [2, 5, 7, 5, 5], [6, 5, 6, 5, 5], [7, 2, 2, 2, 7], [3, 4, 2, 1, 6]];
 
+/// The hands of the clock on the observatory's dome, at the local time.
+pub(super) fn dome_hands(a: &mut Art, w: World, hours: f64) {
+    let (x, y) = (w.x, w.y - 22. - 18.7);
+    let (hour, minute) = super::room::hand_angles(hours);
+    a.line((x, y), (x + hour.cos() * 2.3, y + hour.sin() * 2.3), 0.48, 0x50404f);
+    a.line((x, y), (x + minute.cos() * 2.9, y + minute.sin() * 2.9), 0.36, 0x50404f);
+    a.oval(x, y, 0.43, 0.43, 0x62485a);
+}
+
 fn station(a: &mut Art, w: World) {
     let (x, y) = (w.x, w.y);
     let roof = y - 22.;
@@ -559,9 +568,7 @@ fn station(a: &mut Art, w: World) {
         let t = i as f32 * TAU / 12.;
         a.oval(x + 3.52 * t.cos(), roof - 18.7 + 3.52 * t.sin(), 0.27, 0.27, 0x62485a);
     }
-    a.line((x, roof - 18.7), (x - 1.75, roof - 20.25), 0.48, 0x50404f);
-    a.line((x, roof - 18.7), (x + 2.35, roof - 19.45), 0.36, 0x50404f);
-    a.oval(x, roof - 18.7, 0.43, 0.43, 0x62485a);
+    a.motion(Moving::DomeHands);
     a.rect(x - 12.1, y - 15.1, 24.2, 6., 0x684d58);
     a.rect(x - 11.6, y - 14.65, 23.2, 5.0, 0xb68b71);
     a.rect(x - 10.96, y - 14.28, 21.92, 4.26, 0x443647);

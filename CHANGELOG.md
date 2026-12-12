@@ -13,6 +13,21 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-12
+
+- **The Modelmaker's Window: every clock shows the real time** (committed on `v1.2`, owner's
+  request). The three clocks in the scene had hands drawn at a fixed time: the pendulum clock in
+  the attic, the clock tower of the first model town and the clock on the observatory's dome.
+  Their hands are now drawn each frame at the local time (`GetLocalTime`), the minute hand
+  moving smoothly with the seconds.
+  - `wallpaper/src/scenes/modelmakers_window/`: new motion marks `Moving::Hands`,
+    `TowerHands` and `DomeHands` (`paint.rs`, dispatched in `mod.rs`) take the place of the
+    fixed hands in `room.rs` (`dial`), `town.rs` (`tower`, dial position `TOWER_DIAL`) and
+    `observatory.rs` (`station`). `room::local_hours` and `room::hand_angles` are shared.
+  - Tested: `clock_hands_show_the_time` (12:00, 15:00, 6:30, 21:45); the offline frames
+    (`frames`, `MODEL_FRAMES`) rendered at 22:28 and 22:30 were looked at, and all three clocks
+    showed that time. Compiles without warnings.
+
 ## 1.4.5 (released 2026-12-12)
 
 Tag `v1.4.5` from `v1.2`. User notes are in `packaging/release-notes/v1.4.5.md`.

@@ -148,6 +148,9 @@ fn paint_room(frame: &mut Frame, layers: &[Layer], scratch: &mut Art, view: View
                     Moving::Traffic => town::traffic(scratch, room, time),
                     Moving::Water => town::water(scratch, room, time),
                     Moving::Clock => room::clock(scratch, room, time),
+                    Moving::Hands => room::hands(scratch, room::local_hours()),
+                    Moving::TowerHands => town::tower_hands(scratch, room::local_hours()),
+                    Moving::DomeHands => observatory::dome_hands(scratch, room, room::local_hours()),
                     Moving::Glass => town::glass(scratch, room, view.zoom as f32, time, layer.response.window),
                     Moving::Lamplight => layer.response.lamp(scratch, room, time),
                     Moving::Local => {
