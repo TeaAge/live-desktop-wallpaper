@@ -9,12 +9,32 @@ use crate::library::{self, Kind};
 use crate::settings::Settings;
 use crate::sound::{SoundOut, Spectrum};
 
-/// The mouse in target pixels (only while it is over the desktop).
+/// The mouse in target pixels while over the desktop or an interactive preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mouse {
     pub x: f32,
     pub y: f32,
     pub down: bool,
+}
+
+impl Mouse {
+    /// Client coordinates for an interactive preview or a windowed scene.
+    /// Ignore the title bar and any other window covering the preview.
+    pub fn in_window(hwnd: crate::win32::HWND) -> Option<Self> {
+        use crate::win32::*;
+        let mut p = POINT::default();
+        let mut r = RECT::default();
+        // SAFETY: the two output buffers are local and Windows validates the handle.
+        unsafe {
+            if hwnd == 0 || GetCursorPos(&mut p) == 0 || WindowFromPoint(p) != hwnd || ScreenToClient(hwnd, &mut p) == 0 || GetClientRect(hwnd, &mut r) == 0 {
+                return None;
+            }
+            if !(0..r.right).contains(&p.x) || !(0..r.bottom).contains(&p.y) {
+                return None;
+            }
+            Some(Self { x: p.x as f32, y: p.y as f32, down: GetAsyncKeyState(VK_LBUTTON) < 0 })
+        }
+    }
 }
 
 /// Everything a scene needs to draw one frame.

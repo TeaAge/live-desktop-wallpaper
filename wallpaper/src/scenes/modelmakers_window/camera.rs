@@ -26,19 +26,21 @@ pub(super) struct World {
 impl World {
     pub fn new(id: u64) -> Self {
         let seed = mix(id ^ 0x5ca1e_f01d);
-        // Pick the first member of each trio independently. Its last
-        // member must differ from both this start and the following one.
-        // This permits random access without a history of prior choices.
+        // Alternate the three desk workshops with the three purpose-built
+        // studios. Each group of six visits all of them exactly once. Later
+        // groups shuffle the rooms and the desk towns independently.
         let pick = |salt| {
-            let first = |block: u64| if block <= 1 { 0 } else { (mix(block ^ salt) % 3) as usize };
-            let block = id / 3;
-            let (a, b) = (first(block), first(block + 1));
-            let c = if a == b { (a + 2 - (mix(block ^ salt) & 1) as usize) % 3 } else { 3 - a - b };
-            [a, 3 - a - c, c][(id % 3) as usize]
+            let slot = (id / 2 % 3) as usize;
+            if id < 6 {
+                return slot;
+            }
+            let bits = mix(id / 6 ^ salt);
+            (bits as usize % 3 + slot * (1 + (bits >> 32) as usize % 2)) % 3
         };
-        let town = pick(0xfeed);
-        let (x, y) = [(364., 173.), (334., 164.), (383., 179.)][town];
-        Self { id, seed, family: pick(0), town, x, y, seconds: 108. + (mix(seed) % 2200) as f64 * 0.01 }
+        let family = if id % 2 == 0 { pick(0x651) } else { 3 + pick(0x19a) };
+        let town = if family < 3 { pick(0xfeed) } else { family };
+        let (x, y) = [(364., 173.), (334., 164.), (383., 179.), (340., 159.), (294., 169.), (374., 151.)][town];
+        Self { id, seed, family, town, x, y, seconds: 108. + (mix(seed) % 2200) as f64 * 0.01 }
     }
 
     pub fn next(self) -> Self {

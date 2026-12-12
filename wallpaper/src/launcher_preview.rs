@@ -12,6 +12,7 @@ use crate::win32::*;
 
 const CLASS: &str = "WindmillLivePreview";
 const TIMER: usize = 1;
+const WM_LBUTTONDOWN: u32 = 0x0201;
 
 struct Preview {
     hwnd: HWND,
@@ -20,6 +21,7 @@ struct Preview {
     scene: Box<dyn Scene>,
     playing: bool,
     interval: Option<u32>,
+    interactive: bool,
 }
 
 impl Preview {
@@ -39,10 +41,17 @@ impl Preview {
 thread_local! {
     static CURRENT: RefCell<Option<Preview>> = const { RefCell::new(None) };
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    // Keep brief presses that land between two 30 Hz preview frames.
+    static PRESS: Cell<Option<scene::Mouse>> = const { Cell::new(None) };
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_LBUTTONDOWN => {
+            PRESS.set(Some(scene::Mouse { x: lp as i16 as f32, y: (lp >> 16) as i16 as f32, down: true }));
+            PENDING.set(true);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_TIMER if wp == TIMER => { PENDING.set(true); 0 }
         WM_PAINT => { ValidateRect(hwnd, std::ptr::null()); PENDING.set(true); 0 }
         WM_SIZE => { PENDING.set(true); DefWindowProcW(hwnd, msg, wp, lp) }
@@ -50,7 +59,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_KEYDOWN if wp == 0x1B => { DestroyWindow(hwnd); 0 }
         WM_SETTINGCHANGE => { crate::theme::title_bar(hwnd); 0 }
         WM_CLOSE => { DestroyWindow(hwnd); 0 }
-        WM_DESTROY => { KillTimer(hwnd, TIMER); PENDING.set(true); 0 }
+        WM_DESTROY => { KillTimer(hwnd, TIMER); PRESS.set(None); PENDING.set(true); 0 }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
 }
@@ -98,11 +107,15 @@ pub fn open(owner: HWND, value: &str, settings: &Settings) -> Result<(), String>
             if scene.own_window() { return Err(tr("Diese Szene kann nicht im Vorschaufenster angezeigt werden.", "This scene cannot be shown in the preview window.").into()); }
             scene.set_volume(0.0);
             scene.set_playing(true);
-            Ok(Preview { hwnd, gpu, swap, scene, playing: true, interval: Some(33) })
+            let interactive = settings.mouse && value.eq_ignore_ascii_case("modellfenster");
+            Ok(Preview { hwnd, gpu, swap, scene, playing: true, interval: Some(33), interactive })
         })();
         match result {
             Ok(preview) => {
-                let title = format!("{} – {}", tr("Live-Vorschau", "Live preview"), preview.scene.title());
+                let mut title = format!("{} – {}", tr("Live-Vorschau", "Live preview"), preview.scene.title());
+                if preview.interactive {
+                    title.push_str(tr("  ·  Ins helle Fenster klicken, um schneller einzutauchen", "  ·  Click the lit window to move closer"));
+                }
                 SetWindowTextW(hwnd, wide(&title).as_ptr());
                 CURRENT.with(|p| *p.borrow_mut() = Some(preview));
                 crate::theme::title_bar(hwnd);
@@ -133,6 +146,7 @@ pub fn pump() {
                 p.playing = playing;
             }
             if !playing {
+                PRESS.set(None);
                 p.timer(None);
                 return None;
             }
@@ -141,7 +155,8 @@ pub fn pump() {
                 return None;
             }
             let now = Instant::now();
-            let mut ctx = Ctx { gpu: &p.gpu, target: p.swap.target(), now, scale: 1.0, mouse: None, audio: None, sound: None, force: true };
+            let mouse = if p.interactive { PRESS.take().or_else(|| scene::Mouse::in_window(p.hwnd)) } else { None };
+            let mut ctx = Ctx { gpu: &p.gpu, target: p.swap.target(), now, scale: 1.0, mouse, audio: None, sound: None, force: true };
             match p.scene.render(&mut ctx) {
                 Ok(true) => {
                     if let Err(hr) = p.swap.present() { return Some(format!("Direct3D: {hr:#x}")); }

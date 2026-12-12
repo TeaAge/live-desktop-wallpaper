@@ -2,14 +2,19 @@
 //! with the same projection. A third display list lets us see the next
 //! room's own window before the handoff. Recycle the oldest one on entry.
 mod camera;
+mod interaction;
+mod lantern;
+mod observatory;
 mod paint;
 mod room;
+mod seaside;
 mod town;
 mod vector;
 
 use crate::gpu::Gpu;
-use crate::scene::{Area, Ctx, Pace, Scene};
+use crate::scene::{Area, Ctx, Mouse, Pace, Scene};
 use camera::{Journey, View, World, HALF_H, HALF_W};
+use interaction::{Controls, Response};
 use paint::{Art, Clip, Moving, Shape};
 use std::rc::Rc;
 use std::time::Instant;
@@ -18,6 +23,7 @@ use vector::{Frame, Renderer};
 struct Layer {
     world: World,
     art: Art,
+    response: Response,
 }
 
 impl Layer {
@@ -25,13 +31,19 @@ impl Layer {
         art.marks.clear();
         art.covers.clear();
         art.detail = 0.;
-        room::workshop(&mut art, world);
-        Self { world, art }
+        match world.family {
+            3 => observatory::workshop(&mut art, world),
+            4 => lantern::workshop(&mut art, world),
+            5 => seaside::workshop(&mut art, world),
+            _ => room::workshop(&mut art, world),
+        }
+        Self { world, art, response: Response::default() }
     }
 }
 
 pub struct ModelmakersWindow {
     journey: Journey,
+    controls: Controls,
     layers: [Layer; 3],
     moving: Art,
     frame: Frame,
@@ -46,6 +58,7 @@ impl ModelmakersWindow {
         let w = World::new(0);
         let mut scene = Self {
             journey: Journey::default(),
+            controls: Controls::default(),
             layers: [Layer::new(w, Art::default()), Layer::new(w.next(), Art::default()), Layer::new(w.next().next(), Art::default())],
             moving: Art::default(),
             frame: Frame::default(),
@@ -66,10 +79,21 @@ impl ModelmakersWindow {
         }
     }
 
-    fn tick(&mut self, now: Instant, force: bool) -> bool {
+    fn tick(&mut self, now: Instant, force: bool, mouse: Option<Mouse>) -> bool {
         if self.playing {
             let dt = self.last.replace(now).map_or(0., |last| now.saturating_duration_since(last).as_secs_f64());
-            self.journey.advance(dt.min(0.25));
+            let dt = dt.min(0.25);
+            let world = World::new(self.journey.id);
+            let view = View::at(self.frame.w as f64, self.frame.h as f64, world, self.journey.elapsed);
+            self.controls.update(&mut self.journey, view, mouse, dt);
+            // The child can already be visible through a large pane. Let
+            // its props react in their own coordinates before the handoff.
+            let mut view = view;
+            let mut pointer = mouse;
+            for layer in &mut self.layers[..2] {
+                pointer = layer.response.update(layer.world, view, pointer, dt);
+                view = view.through(layer.world);
+            }
         }
         self.playing || force || self.dirty
     }
@@ -120,11 +144,21 @@ fn paint_room(frame: &mut Frame, layers: &[Layer], scratch: &mut Art, view: View
                 scratch.detail = 0.;
                 match kind {
                     Moving::Weather => room::weather(scratch, room, time),
-                    Moving::Cat => room::cat(scratch, room, time),
+                    Moving::Cat => room::cat(scratch, room, time, layer.response),
                     Moving::Traffic => town::traffic(scratch, room, time),
                     Moving::Water => town::water(scratch, room, time),
                     Moving::Clock => room::clock(scratch, room, time),
-                    Moving::Glass => town::glass(scratch, room, view.zoom as f32, time),
+                    Moving::Glass => town::glass(scratch, room, view.zoom as f32, time, layer.response.window),
+                    Moving::Lamplight => layer.response.lamp(scratch, room, time),
+                    Moving::Local => {
+                        match room.family {
+                            3 => observatory::motion(scratch, room, time),
+                            4 => lantern::motion(scratch, room, time),
+                            5 => seaside::motion(scratch, room, time),
+                            _ => unreachable!(),
+                        }
+                        layer.response.local(scratch, room, time);
+                    }
                 }
                 for p in &scratch.marks {
                     frame.draw(p, view, clip);
@@ -149,6 +183,7 @@ impl Scene for ModelmakersWindow {
     fn set_playing(&mut self, on: bool) {
         if self.playing != on {
             self.playing = on;
+            self.controls.armed = false;
             self.last = None;
         }
     }
@@ -164,7 +199,7 @@ impl Scene for ModelmakersWindow {
     }
     fn render(&mut self, ctx: &mut Ctx) -> Result<bool, String> {
         self.layout(ctx.target.w, ctx.target.h);
-        if !self.tick(ctx.now, ctx.force) {
+        if !self.tick(ctx.now, ctx.force, ctx.mouse) {
             return Ok(false);
         }
         if self.renderer.is_none() {

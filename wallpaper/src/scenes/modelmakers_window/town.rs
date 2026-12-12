@@ -94,16 +94,7 @@ pub(super) fn model(a: &mut Art, w: World) {
         }
     }
     bridge(a);
-    for &(u, v, s) in &[
-        (216., 228., 16.),
-        (244., 239., 20.),
-        (270., 221., 12.),
-        (308., 218., 10.),
-        (453., 223., 18.),
-        (466., 235., 14.),
-        (485., 261., 17.),
-        (188., 262., 16.),
-    ] {
+    for &(u, v, s) in &[(216., 228., 16.), (244., 239., 20.), (270., 221., 12.), (308., 218., 10.), (453., 223., 18.), (466., 235., 14.), (485., 261., 17.), (188., 262., 16.)] {
         tree(a, u, v, s, seed ^ u as u64);
     }
     // Chimneys on the near bank mask the tram as it comes and goes.
@@ -143,11 +134,7 @@ pub(super) fn model(a: &mut Art, w: World) {
 fn house(a: &mut Art, x: f32, y: f32, b: f32, h: f32, n: u64, far: bool) {
     let (u, v) = (x - b / 2., y - h);
     let side = if x < 338. { -6. } else { 6. };
-    let wall = if far {
-        [0x9a7062, 0xa39078, 0x69757a, 0x795458][n as usize % 4]
-    } else {
-        [0xd98b5b, 0xe5b67c, 0x729290, 0x9d5151, 0x64768a, 0xd39872][n as usize % 6]
-    };
+    let wall = if far { [0x9a7062, 0xa39078, 0x69757a, 0x795458][n as usize % 4] } else { [0xd98b5b, 0xe5b67c, 0x729290, 0x9d5151, 0x64768a, 0xd39872][n as usize % 6] };
     let roof = [0xa14132, 0x335463, 0x633947, 0x2a4250, 0xb75c39][(n >> 8) as usize % 5];
     let peak = 9. + (n % 6) as f32;
     let e = if side > 0. { u + b } else { u };
@@ -387,8 +374,9 @@ fn destination(a: &mut Art, w: World) {
     }
 }
 
-pub(super) fn glass(a: &mut Art, w: World, scale: f32, time: f64) {
+pub(super) fn glass(a: &mut Art, w: World, scale: f32, time: f64, hover: f32) {
     let (x, y) = (w.x, w.y);
+    let hover = hover * ((32. - scale) / 6.).clamp(0., 1.);
     // Condensation trails stay on this pane, disappearing as we go
     // through it. The snow or rain beyond belongs to the next room.
     let opacity = ((scale - 3.) / 5.).clamp(0., 1.) * ((28. - scale) / 8.).clamp(0., 1.);
@@ -403,22 +391,30 @@ pub(super) fn glass(a: &mut Art, w: World, scale: f32, time: f64) {
             a.ellipse(u, v, 0.066, 0.099, 0xffefd2, fade * 0.57);
         }
     }
-    let warmth = (1. - scale / 17.).clamp(0., 1.);
+    let warmth = (1. - scale / 17.).clamp(0., 1.) * (1. - 0.86 * hover);
     a.tint(x - 10., y - 5.7, 20., 11.4, 0xffad43, warmth * warmth * 0.86);
     a.glow(x, y, 17., 14., 0xffc64a, warmth * warmth * 0.55);
     a.glow(x, y, 9., 5.5, 0xffec9c, warmth * warmth * 0.54);
     for (u, width) in [(-6., 1.8), (-3.7, 0.5), (7., 1.3)] {
-        a.veil(
-            [(x + u, y - 5.7), (x + u + width, y - 5.7), (x + u + width - 3.7, y + 5.7), (x + u - 3.7, y + 5.7)],
-            0xffedb5,
-            (1. - scale / 32.).max(0.) * 0.16,
-        );
+        a.veil([(x + u, y - 5.7), (x + u + width, y - 5.7), (x + u + width - 3.7, y + 5.7), (x + u - 3.7, y + 5.7)], 0xffedb5, (1. - scale / 32.).max(0.) * 0.16 * (1. - hover));
+    }
+    if hover > 0.01 {
+        // Catch the light in the glass and clear the view beyond it.
+        for sign in [-1., 1.] {
+            a.tint(x - 10.2, y + sign * HALF_H - 0.16, 20.4, 0.32, 0xfff3bd, hover);
+            a.tint(x + sign * HALF_W - 0.16, y - HALF_H, 0.32, 11.4, 0xfff3bd, hover);
+            let u = (time * 1.4).sin() as f32 * sign * 9.5;
+            a.glow(x + u, y + sign * HALF_H, 4., 1.4, LIGHT, hover * 0.8);
+            a.ellipse(x + u, y + sign * HALF_H, 0.9, 0.16, 0xffffe8, hover);
+        }
     }
 }
 
 pub(super) fn keepsake(a: &mut Art, x: f32, y: f32, r: f32, id: u64) {
     let p = |i: f32, j: f32| (x + i * r, y + j * r);
-    match id % 3 {
+    // The emblem above each destination turns up as a little object on
+    // the next desk. Keep its silhouette legible even at thumbnail size.
+    match id % 6 {
         0 => {
             // Vermilion origami crane
             a.tri(p(-1.6, -0.2), p(0.5, -0.3), p(-0.2, 0.4), 0xe93924);
@@ -433,13 +429,43 @@ pub(super) fn keepsake(a: &mut Art, x: f32, y: f32, r: f32, id: u64) {
             a.tri(p(-0.7, 0.55), p(0.7, -0.55), p(0.18, 0.22), 0xb22f33);
             a.tri(p(-0.7, 0.55), p(0.7, -0.55), p(-0.16, -0.23), 0x255269);
         }
-        _ => {
+        2 => {
             a.line(p(0., 0.8), p(0., -1.1), r * 0.16, 0x394135);
             for s in [-1., 1.] {
                 a.tri(p(0., 0.2), p(s, -0.5), p(s * 0.7, 0.43), 0x799350);
             }
             a.oval(x, y - r * 0.8, r * 0.56, r * 0.5, 0xfe5333);
             a.oval(x - r * 0.13, y - r * 0.9, r * 0.21, r * 0.21, LIGHT);
+        }
+        3 => {
+            a.line(p(0., 0.5), p(0., 1.12), 0.16 * r, 0xaa3e33);
+            a.shaded_oval(x, y - 0.1 * r, 0.76 * r, 0.88 * r, 0xffc15c, 0xb83f34);
+            for i in -2..=2 {
+                let v = i as f32 * 0.24 - 0.1;
+                let u = (1. - (i as f32).abs() * 0.09) * 0.77;
+                a.line(p(-u, v), p(u, v), 0.05 * r, 0x993c36);
+            }
+            for h in [-0.95, 0.75] {
+                a.line(p(-0.39, h), p(0.39, h), 0.16 * r, 0x512d35);
+            }
+            a.glow(x, y, r, r, 0xffdf80, 0.67);
+        }
+        4 => {
+            a.poly([p(-1.35, 0.18), p(1.35, 0.18), p(0.68, 0.71), p(-0.69, 0.71)], 0x234d69);
+            a.tri(p(-0.1, -1.24), p(-0.1, 0.1), p(-1.13, 0.1), 0xfff0cc);
+            a.tri(p(0., -0.83), p(0., 0.1), p(1.01, 0.1), 0x2d99ab);
+            a.line(p(-1.18, 0.29), p(1.13, 0.29), 0.13 * r, 0xea6e46);
+        }
+        _ => {
+            for i in 0..5 {
+                let angle = i as f32 * std::f32::consts::TAU / 5.;
+                let (s, c) = angle.sin_cos();
+                let tip = p(1.06 * s, -1.06 * c);
+                a.tri(p(-0.36 * c, -0.36 * s), tip, (x, y), 0xff9a4f);
+                a.tri(p(0.36 * c, 0.36 * s), tip, (x, y), 0xd95342);
+                a.oval(x + 0.49 * r * s, y - 0.49 * r * c, 0.067 * r, 0.067 * r, 0xffefb5);
+            }
+            a.oval(x, y, r * 0.23, r * 0.23, 0xffdf8d);
         }
     }
 }
@@ -575,10 +601,7 @@ fn greenhouse(a: &mut Art, x: f32, y: f32, b: f32) {
     a.ellipse(x, y, b * 0.57, 2., INK, 0.6);
     for j in 0..12 {
         let (p, q) = (edge(j), edge(j + 1));
-        a.poly(
-            [p, q, (q.0, y - 6.), (p.0, y - 6.)],
-            [0x3f7578, 0x538882, 0x71a198, 0x8db297, 0x94b388, 0x99b791, 0x89b18e, 0x629384, 0x44817d, 0x327278, 0x29616b, 0x215467][j],
-        );
+        a.poly([p, q, (q.0, y - 6.), (p.0, y - 6.)], [0x3f7578, 0x538882, 0x71a198, 0x8db297, 0x94b388, 0x99b791, 0x89b18e, 0x629384, 0x44817d, 0x327278, 0x29616b, 0x215467][j]);
     }
     for i in 0..6 {
         let u = x - b * 0.34 + i as f32 * b * 0.133;

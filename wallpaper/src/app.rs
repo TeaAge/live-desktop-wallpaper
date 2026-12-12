@@ -2723,11 +2723,8 @@ impl App {
         if let Some(l) = &self.loopback {
             self.spectrum = l.get();
         }
-        let mouse_pt = (self.settings.mouse && self.wallpaper).then(|| {
-            let mut pt = POINT::default();
-            unsafe { GetCursorPos(&mut pt) };
-            pt
-        });
+        let mut pt = POINT::default();
+        let mouse_pt = (self.settings.mouse && self.wallpaper && unsafe { GetCursorPos(&mut pt) != 0 }).then_some(pt);
         let over_desktop = mouse_pt.is_some_and(desktop::over_desktop);
         let mouse_down = unsafe { GetAsyncKeyState(VK_LBUTTON) } < 0;
         let mut shot = None;
@@ -2765,6 +2762,7 @@ impl App {
                 continue;
             }
             let mouse = match (mouse_pt, over_desktop) {
+                _ if !self.wallpaper && self.args.screenshot.is_none() && self.settings.mouse && s.value.eq_ignore_ascii_case("modellfenster") => Mouse::in_window(s.hwnd),
                 (Some(pt), true) if pt.x >= s.rect.left && pt.x < s.rect.right && pt.y >= s.rect.top && pt.y < s.rect.bottom => {
                     Some(Mouse { x: (pt.x - s.rect.left) as f32, y: (pt.y - s.rect.top) as f32, down: mouse_down })
                 }

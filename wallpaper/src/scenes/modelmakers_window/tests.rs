@@ -6,6 +6,92 @@ fn area(w: u32, h: u32) -> Area {
 }
 
 #[test]
+fn each_tour_visits_all_six_rooms_and_towns() {
+    for tour in 0..1024 {
+        let mut rooms = [false; 6];
+        let mut towns = [false; 6];
+        for id in tour * 6..tour * 6 + 6 {
+            let w = World::new(id);
+            rooms[w.family] = true;
+            towns[w.town] = true;
+            assert_ne!(w.family, w.next().family);
+            assert_ne!(w.town, w.next().town);
+        }
+        assert!(rooms.iter().all(|&x| x) && towns.iter().all(|&x| x));
+    }
+}
+
+#[test]
+fn one_press_visits_one_room_at_any_frame_rate() {
+    let start = Instant::now();
+    for fps in [15, 30, 60, 144] {
+        let mut sc = ModelmakersWindow::new(area(640, 360));
+        let world = World::new(0);
+        let mut m = Mouse { x: world.x, y: world.y, down: false };
+        sc.tick(start, false, Some(m));
+        m.down = true;
+        // Even a held button following the destination cannot skip a second room.
+        for n in 1..=15 * fps {
+            let w = World::new(sc.journey.id);
+            let view = View::at(640., 360., w, sc.journey.elapsed);
+            m.x = (view.left + view.scale * w.x as f64) as f32;
+            m.y = (view.top + view.scale * w.y as f64) as f32;
+            sc.tick(start + Duration::from_secs_f64(n as f64 / fps as f64), false, Some(m));
+            if w.id != sc.journey.id {
+                sc.draw();
+            }
+        }
+        assert_eq!(sc.journey.id, 1);
+        let duration = (world.seconds * 0.125).min(14.);
+        assert!((sc.journey.elapsed - (15. - duration)).abs() < 1e-6);
+        assert!((sc.journey.time - 15.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn inactive_pointer_and_drags_do_not_start_a_visit() {
+    let mut scene = ModelmakersWindow::new(area(640, 360));
+    let w = World::new(0);
+    let down = Mouse { x: w.x, y: w.y, down: true };
+    let up = Mouse { down: false, ..down };
+    let outside = Mouse { x: 100., ..down };
+    let start = Instant::now();
+    let inputs = [Some(down), Some(up), Some(outside), Some(down), Some(up), None, Some(down), Some(up)];
+    for (i, m) in inputs.into_iter().enumerate() {
+        scene.tick(start + Duration::from_millis(i as u64 * 50), false, m);
+    }
+    scene.set_playing(false);
+    scene.tick(start + Duration::from_secs(8), true, Some(down));
+    scene.set_playing(true);
+    scene.tick(start + Duration::from_secs(10), false, Some(down));
+    scene.tick(start + Duration::from_millis(10100), false, Some(down));
+    assert!((scene.journey.elapsed - 0.45).abs() < 1e-6);
+}
+
+#[test]
+fn pointer_reaches_props_inside_the_glass_and_fades_away() {
+    for (id, (x, y)) in [(140., 239.), (118., 131.), (591., 245.), (94., 99.), (142., 236.), (221., 181.)].into_iter().enumerate() {
+        let w = World::new(id as u64);
+        let view = View::at(1920., 1080., w, 0.);
+        let mut response = Response::default();
+        let m = Mouse { x: (view.left + view.scale * x) as f32, y: (view.top + view.scale * y) as f32, down: false };
+        assert!(response.update(w, view, Some(m), 0.25).is_none());
+        assert!(response.prop > 0.8);
+        response.update(w, view, None, 2.);
+        assert!(response.prop < 0.01);
+    }
+    let parent = World::new(0);
+    let view = View::at(1920., 1080., parent, parent.seconds * 0.8);
+    let child = view.through(parent);
+    let m = Mouse { x: (child.left + child.scale * 120.) as f32, y: (child.top + child.scale * 130.) as f32, down: false };
+    let mut response = Response::default();
+    let through = response.update(parent, view, Some(m), 0.25);
+    let mut telescope = Response::default();
+    telescope.update(parent.next(), child, through, 0.25);
+    assert!(telescope.prop > 0.8);
+}
+
+#[test]
 fn same_view_on_both_sides_of_the_glass() {
     let mut path = Journey::default();
     for _ in 0..1024 {
@@ -42,7 +128,7 @@ fn frame_rates_pause_resize_and_stalls() {
     for fps in [15, 30, 60, 144] {
         let mut sc = ModelmakersWindow::new(area(0, 0));
         for n in 0..=fps * 360 {
-            sc.tick(start + Duration::from_secs_f64(n as f64 / fps as f64), false);
+            sc.tick(start + Duration::from_secs_f64(n as f64 / fps as f64), false, None);
         }
         let mut reference = Journey::default();
         reference.advance(360.);
@@ -54,18 +140,18 @@ fn frame_rates_pause_resize_and_stalls() {
         let t = sc.journey.time;
         for (w, h) in [(1, 1), (3440, 1440), (1080, 1920), (3840, 2160), (0, 0)] {
             sc.resize(w, h, 1.);
-            assert!(sc.tick(later, true));
+            assert!(sc.tick(later, true, None));
             sc.draw();
             assert_eq!((sc.frame.w, sc.frame.h), (w.max(1) as usize, h.max(1) as usize));
             assert!(!sc.frame.shapes.is_empty());
             assert!(sc.frame.shapes.len() < 12_000);
-            assert!(!sc.tick(later, false));
+            assert!(!sc.tick(later, false, None));
         }
         assert_eq!(sc.journey.time, t);
         sc.set_playing(true);
-        sc.tick(later, false);
+        sc.tick(later, false, None);
         assert_eq!(sc.journey.time, t);
-        sc.tick(later + Duration::from_secs(9999), false);
+        sc.tick(later + Duration::from_secs(9999), false, None);
         assert_eq!(sc.journey.time, t + 0.25);
     }
 }
@@ -73,7 +159,7 @@ fn frame_rates_pause_resize_and_stalls() {
 #[test]
 fn promotion_reuses_visible_room_and_projected_shapes() {
     let mut sc = ModelmakersWindow::new(area(1920, 1080));
-    for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920), (3840, 2160), (512, 288)] {
+    for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920), (3840, 2160), (512, 288), (2560, 1440)] {
         let world = sc.layers[0].world;
         sc.journey.advance(world.seconds - 1.);
         sc.draw();
@@ -152,7 +238,7 @@ fn export_frames(gpu: &Gpu) {
     let renderer = Renderer::new(gpu).unwrap();
     let mut sc = ModelmakersWindow::new(area(1920, 1080));
     let mut start = 0.;
-    for i in 0..3 {
+    for i in 0..6 {
         let world = World::new(i);
         println!("{world:?}");
         for n in [0, 5, 20, 33, 45, 54, 62, 70, 78, 87, 95, 100] {
@@ -192,7 +278,7 @@ fn profile_scene() {
     let mut max_bytes = 0;
     let mut total = Vec::new();
     for n in 0..1800 {
-        sc.journey.advance(0.2);
+        sc.journey.advance(0.44);
         let t = Instant::now();
         sc.draw();
         std::hint::black_box(&sc.frame.shapes);
@@ -250,7 +336,7 @@ fn native_edges_and_window_handoff() {
         }
 
         let mut sc = ModelmakersWindow::new(area(1920, 1080));
-        for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920), (3840, 2160), (512, 288), (1, 1)] {
+        for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920), (3840, 2160), (512, 288), (2560, 1440), (1, 1)] {
             let world = World::new(sc.journey.id);
             sc.journey.elapsed = world.seconds;
             sc.journey.time += world.seconds;

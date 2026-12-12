@@ -177,6 +177,7 @@ pub(super) fn workshop(a: &mut Art, w: World) {
         a.tint(91. + (n % 427) as f32, 206. + ((n >> 15) % 124) as f32, 8. + (n % 23) as f32, 0.58, 0xffbb60, 0.22);
     }
     lamp(a, w);
+    a.motion(Moving::Lamplight);
     if f == 2 {
         a.ellipse(101., 259., 68., 19., 0x2a2330, 0.86);
         a.ellipse(101., 254., 68., 16., 0x965042, 1.);
@@ -412,7 +413,7 @@ pub(super) fn weather(a: &mut Art, w: World, time: f64) {
     }
 }
 
-pub(super) fn cat(a: &mut Art, w: World, time: f64) {
+pub(super) fn cat(a: &mut Art, w: World, time: f64, response: super::Response) {
     let (x, y) = [(105., 246.), (566., 256.), (109., 244.)][w.family];
     let breath = (time * 1.67).sin() as f32 * 1.2;
     let (fur, rim, shade) = [(0x9d5035, 0xe59958, 0x643237), (0x50516a, 0xa48b7e, 0x342e45), (0xb37759, 0xf3bd7a, 0x694040)][w.family];
@@ -439,8 +440,17 @@ pub(super) fn cat(a: &mut Art, w: World, time: f64) {
     a.oval(u - 2., v - 1., 22., 15., fur);
     for d in [-1., 1.] {
         a.oval(u + d * 6., v + 7., 8., 6., 0xf4c28a);
-        a.line((u + d * 5., v), (u + d * 10., v + 2.), 1.8, INK);
-        a.line((u + d * 10., v + 2.), (u + d * 15., v - 1.), 1.8, INK);
+        let open = response.prop;
+        let eye = u + d * 10.;
+        a.line((u + d * 5., v), (eye, v + 2. - open * 3.), 1.8, INK);
+        a.line((eye, v + 2. - open * 3.), (u + d * 15., v - 1.), 1.8, INK);
+        if open > 0.01 {
+            let iris = eye + response.gaze * 1.9;
+            a.ellipse(eye, v, 4.8, 3.9 * open, INK, open);
+            a.ellipse(eye, v, 4.1, 3.2 * open, 0xb9c578, open);
+            a.ellipse(iris, v, 1.8, 3.1 * open, INK, open);
+            a.ellipse(iris - 0.55, v - 1.35 * open, 0.7, 0.7 * open, 0xfff8d7, open);
+        }
         a.tri((u + d * 2., v - 16.), (u + d * 7., v - 16.), (u + d * 3., v - 6.), shade);
         for j in 0..2 {
             a.stroke((u + d * 10., v + 6. + j as f32 * 2.), (u + d * 28., v + 5. + j as f32 * 5.), 0.65, LIGHT, 0.77);

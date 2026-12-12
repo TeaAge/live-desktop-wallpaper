@@ -23,6 +23,8 @@ pub(super) enum Moving {
     Water,
     Clock,
     Glass,
+    Local,
+    Lamplight,
 }
 
 #[derive(Clone, Copy)]
