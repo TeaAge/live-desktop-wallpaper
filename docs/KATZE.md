@@ -108,6 +108,12 @@ arranges (`encounter.rs`: resting together, grooming, taking turns chasing, keep
 When one cat is being played with and another who knows her is not, the other may watch with a lashing
 tail (activity `Envy`) and then either push in or turn her back, offended; at most once an hour.
 Visiting neighbours, strangers, a hedgehog and a robin are described under "Visitors".
+
+Cats also do not walk through each other: on a shared surface the one in the way is waited for
+(the higher id gives way after 1.5 s, the other after 5 s) and then she turns away. Close friends
+now and then (`together.rs`, rare and never alone) lie down side by side and nap
+(`NapTogether`), wash each other in turn (`Allogroom`), or play a chase with a bow and
+alternating roles that ends by itself (`PlayChase`); `meet -- out nap|groom|chase` renders them.
 `scene.rs` is a map of a cat-themed wallpaper (houses, scratching post, tree levels, beds) that a
 host can give her with `Cat::set_scene`; the wallpaper does not feed one yet. The examples
 `meet` and `home` render these (`cargo run --release -p windmill-cat --example meet -- out`).

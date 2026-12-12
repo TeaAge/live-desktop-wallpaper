@@ -90,6 +90,25 @@ pub struct Body {
     /// The climb down is a slide: much faster.
     sliding: bool,
     pub time: f32,
+    /// Other animals on the same surface (set by the simulation each frame; empty alone): she
+    /// does not walk through them (see [`Other`]).
+    pub others: Vec<Other>,
+    /// How close she may come to another animal while walking, screen pixels.
+    pub apart: f32,
+    /// Seconds she has been held back by another animal, and whether she was this frame.
+    pub held_back: f32,
+    held_now: bool,
+    /// She gave up waiting and turned away (cleared by the reader).
+    pub gave_way: bool,
+}
+
+/// Another animal on her surface that she must not walk through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Other {
+    /// Where its feet are (screen pixels).
+    pub pos: V2,
+    /// How long she waits for it to move before she gives up and turns away.
+    pub patience: f32,
 }
 
 /// Normal speeds per gait, cm/s.
@@ -129,6 +148,11 @@ impl Body {
             fell: false,
             sliding: false,
             time: 0.0,
+            others: Vec::new(),
+            apart: 0.0,
+            held_back: 0.0,
+            held_now: false,
+            gave_way: false,
         }
     }
 
@@ -403,7 +427,9 @@ impl Body {
         match self.motion {
             Motion::Ground => {
                 self.pitch.step(0.0, 0.2, dt);
+                self.held_now = false;
                 self.ground_move(dt, w, rng, &mut ov);
+                self.wait_for_others(dt, rng);
             }
             Motion::Air { mut vel, to, mut t, len, startled } => {
                 t += dt;
@@ -654,9 +680,43 @@ impl Body {
         }
     }
 
+    /// Waiting for another animal that is in the way: after her patience runs out she stops
+    /// and turns away (so that two cats meeting on a narrow title bar never freeze).
+    fn wait_for_others(&mut self, dt: f32, rng: &mut Rng) {
+        if !self.held_now {
+            self.held_back = 0.0;
+            return;
+        }
+        self.held_back += dt;
+        let patience = self.others.iter().filter(|o| (o.pos.x - self.pos.x) * self.dir > 0.0).map(|o| o.patience).fold(f32::MAX, f32::min);
+        if self.held_back >= patience.min(8.0) {
+            self.held_back = 0.0;
+            self.gave_way = true;
+            self.stop();
+            let away = -self.dir;
+            self.turn(away, rng.chance(0.75));
+        }
+    }
+
+    /// Would a step from `from` to the current x walk into another animal?
+    fn walks_into_other(&self, from: f32) -> bool {
+        self.others.iter().any(|o| {
+            let ahead = (o.pos.x - from) * self.dir > 0.0;
+            let (before, after) = ((o.pos.x - from).abs(), (o.pos.x - self.pos.x).abs());
+            ahead && after < self.apart && after < before
+        })
+    }
+
     fn advance(&mut self, dt: f32, w: &World) {
         let s = self.scale.x;
+        let from = self.pos.x;
         self.pos.x += self.dir * self.speed * s * dt;
+        if !self.others.is_empty() && self.walks_into_other(from) {
+            self.pos.x = from;
+            self.speed = 0.0;
+            self.held_now = true;
+            return;
+        }
         // Keep on the surface (walking off an end into nothing is not allowed).
         if let Some(i) = w.platform_below(v2(self.pos.x, self.pos.y - 2.0), 6.0) {
             let p = &w.platforms[i];
