@@ -13,6 +13,43 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+## 1.4.5 (released 2026-12-12)
+
+Tag `v1.4.5` from `v1.2`. User notes are in `packaging/release-notes/v1.4.5.md`.
+
+### 2026-12-12
+
+- **Sharper curves and finer detail in The Modelmaker’s Window** (`v1.2`, commit `f659c99`).
+  - The fixed 640×360 canvas made circles and diagonal edges look stepped on a large
+    display. The Windows scene now projects the artwork into actual target pixels.
+    `wallpaper/src/scenes/modelmakers_window/vector.rs` batches the visible shapes for
+    Direct3D 11. `shapes.hlsl` evaluates edge coverage per pixel. The scene keeps three
+    layers of local artwork and recycles the oldest layer as a new room comes into view.
+  - Redrew the clock faces, task lamp, greenhouse and arched bridge. Added a GPU check
+    for a dial moving by eighths of a pixel and a byte-for-byte comparison across
+    a window crossing at the same instant.
+
+- **Six rooms and interactive windows** (`v1.2`, commit `3889186`).
+  - A mountain observatory, paper lantern workshop and seaside studio alternate with
+    the original desks. Each group of six visits all the rooms and towns once.
+    The ornament on a building reappears on the next desk. The mountain railway,
+    falling petals, tea steam and boats keep moving as the camera travels.
+  - `interaction.rs` uses the existing mouse preference. Hovering clears the glass
+    or animates a nearby prop. A fresh click on the visible pane brings the camera
+    closer without speeding up the room animations. The launcher preview also
+    remembers short clicks between frames. The desktop keeps handling its own input.
+  - Tests cover 1,024 crossings, 1,024 six-room tours, pointer projection, held
+    clicks and drags, pauses and frame rates from 15 to 144 Hz. GPU comparisons
+    include all six rooms, portrait, ultrawide, 4K, preview size and a one-pixel target.
+  - Windows checks passed locally with 400 workspace tests and four additional scene
+    and thumbnail checks on a GeForce GTX 1080 Ti. The isolated CPU test projected
+    1,800 frames at test profile opt-level 1. Median time was 0.263 ms and the 95th
+    percentile was 0.526 ms. Reusable scene buffers peaked at 2,378,784 bytes.
+    These figures exclude GPU rendering, presentation and other application work.
+
+- **Release 1.4.5.** Updated the Windows app version in `wallpaper/Cargo.toml` and
+  `Cargo.lock`. The update uses the existing gallery entry and keeps saved settings.
+
 ## 1.4.4 (released 2026-12-12)
 
 Tag `v1.4.4` from `v1.2`, after merging `modelmakers-window` in `c3886af` and

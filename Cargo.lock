@@ -401,7 +401,7 @@ version = "0.1.0"
 
 [[package]]
 name = "windmill-wallpaper"
-version = "1.4.4"
+version = "1.4.5"
 dependencies = [
  "cros-codecs",
  "gif",
