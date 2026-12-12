@@ -1,6 +1,6 @@
 [package]
 name = "windmill-wallpaper"
-description = "Windmühle als Live-Hintergrundbild für Windows (hinter den Desktop-Symbolen, ohne Ton)"
+description = "The windmill as a live desktop wallpaper for Windows (behind the desktop icons, no sound)"
 version = "1.4.6"
 edition.workspace = true
 
