@@ -13,6 +13,18 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-12
+
+- **Issue #8 audit: the documents are already English** (branch `issue-8-english`, cut from `v1.2`).
+  Checked `docs/KATZE.md`, `docs/ZUKUNFT-KATZE.md`, `docs/PLATFORMS.md`, `docs/github-about.md`,
+  `packaging/SIGNING.md`, `packaging/winget/README.md` and `cat/assets/petcats/README.md`. All
+  are already in English; the only German in them is the quoted menu labels of the program, each
+  with its English label in parentheses, and the German setting keys. Nothing needed translating.
+  - Still German on purpose: `wallpaper/Cargo.toml` (`description`), the German winget locale
+    manifest (`TeaAge.Windmuehle.locale.de-DE.yaml`), release notes, older changelog entries,
+    setting keys and file names. `CLAUDE.md` still says some `docs/*.md` may be German; that line
+    is out of date and can be removed.
+
 ## 1.4.6 (released 2026-12-12)
 
 Tag `v1.4.6` from `v1.2`. User notes are in `packaging/release-notes/v1.4.6.md`.
