@@ -16,7 +16,7 @@ code. Releases are listed newest first. Changes made after the last release are 
 ### 2026-12-12
 
 - **Cats keep apart, nap together, groom each other and play chase** (#11, branch
-  `issue-11-social`, not merged yet). Issue #11 listed what was still open for several cats:
+  `issue-11-social`). Issue #11 listed what was still open for several cats:
   not walking through each other, napping together, mutual grooming, play fights. Built on the
   perception and bond layer (`social.rs`, `group.rs`), not as a new system.
   - *Not walking through each other:* `Body` gets `others` (the other cats on the same surface,
@@ -50,6 +50,17 @@ code. Releases are listed newest first. Changes made after the last release are 
     The pixel sprites do not show the licking itself (they show sitting cats face to face).
     These behaviours live in the brain; the host's own `encounter.rs` meetings still run beside
     them and may sometimes overlap.
+- **The last German texts around the repository are English** (#8, branch `issue-8-english`).
+  An audit found `docs/KATZE.md`, `docs/ZUKUNFT-KATZE.md`, `docs/PLATFORMS.md`,
+  `docs/github-about.md`, `packaging/SIGNING.md`, `packaging/winget/README.md` and
+  `cat/assets/petcats/README.md` already in English; their only German is the program's quoted
+  menu labels (each with the English label in parentheses) and the setting keys.
+  - `wallpaper/Cargo.toml`: the crate `description` is now English.
+  - GitHub release titles: „Vorschau 1“ to „Vorschau 6“ of 1.2.0 are now „Preview 1“ to
+    „Preview 6“, and 1.1.0 is „Wallpaper engine“ (edited on GitHub, not in the repository).
+  - Still German on purpose: the German winget locale manifest, the bodies of the old releases
+    1.0.0 to 1.2.0 preview 6 and their release notes, older changelog entries, setting keys and
+    file names.
 
 ## 1.4.6 (released 2026-12-12)
 
