@@ -13,7 +13,17 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+## 1.4.3 (released 2026-12-12)
+
+Tag `v1.4.3` from `v1.2`, after merging `modelmakers-window` in `c3886af` and
+`issue-update-handoff` in `6b19ed7`. User notes are in `packaging/release-notes/v1.4.3.md`.
+
 ### 2026-12-12
+
+- **Release 1.4.3.** Updated the Windows app version in `wallpaper/Cargo.toml` and
+  `Cargo.lock`. The tagged release workflow runs the locked workspace tests and builds
+  `Windmuehle.exe` on Windows. The checksum appears in both the release notes for the
+  in-app updater and the accompanying `.sha256` file.
 
 - **The Modelmaker’s Window** (branch `modelmakers-window`, commits `27175af` and
   `ae0b592`). The Windows gallery now includes `modellfenster` in German and English.
