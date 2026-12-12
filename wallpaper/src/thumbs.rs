@@ -258,6 +258,27 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a Direct3D device"]
+    fn modelmakers_window_thumbnail() {
+        // Exercise the real simulated clock and downsampling path, without
+        // starting a launcher or writing to the user's thumbnail cache.
+        let mut pixels = unsafe {
+            assert!(CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) >= 0);
+            let image = render("modellfenster", &mut None, &Settings::default());
+            CoUninitialize();
+            image.unwrap()
+        };
+        assert_eq!(pixels.len(), (W * H * 4) as usize);
+        assert!(pixels.chunks_exact(4).any(|p| p[2] > 220 && p[1] > 150));
+        if let Some(dir) = std::env::var_os("MODEL_FRAMES") {
+            for p in pixels.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+            std::fs::write(PathBuf::from(dir).join(format!("gallery-{W}x{H}.rgba")), pixels).unwrap();
+        }
+    }
+
+    #[test]
     fn scaling_crops_to_fill() {
         // A 4:1 picture, left half white, right half black: the middle crop is half and half.
         let (w, h) = (400u32, 100u32);

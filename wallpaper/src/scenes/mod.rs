@@ -3,6 +3,7 @@
 pub mod cathouse;
 pub mod dvd;
 pub mod glsl;
+pub mod modelmakers_window;
 pub mod parkour;
 pub mod picture;
 pub mod reaction;

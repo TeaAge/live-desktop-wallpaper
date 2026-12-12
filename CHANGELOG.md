@@ -13,6 +13,34 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-12
+
+- **The Modelmaker’s Window** (branch `modelmakers-window`, commits `27175af` and
+  `ae0b592`). The Windows gallery now includes `modellfenster` in German and English.
+  Follow a tram through a miniature town and look through its upstairs window into the
+  next workshop. A small keepsake from each roof returns on the next desk.
+  - `wallpaper/src/library.rs`, `scene.rs` and `scenes/mod.rs` use the existing gallery,
+    preview and playlist paths. No new dependencies, settings or services.
+  - `wallpaper/src/scenes/modelmakers_window/` projects the town and the room behind the
+    glass together. Three reusable drawing lists keep even the next window visible.
+    The camera hands over once the frame is outside the view. The attic lintel extends
+    above the normal landscape crop for portrait screens and views from the preceding room.
+    A single RGBA texture feeds the existing D3D11 quad. Pause stops the clock and device
+    replacement preserves the view.
+  - Windows GNU Rust, locked workspace tests and release build passed. Tests cover 1,024
+    handoffs, frame rates, pause, resize and pixel continuity. Opt-in checks in the scene
+    and `thumbs.rs` exercised preview switching, device replacement, the 256×144 gallery
+    tile and output up to 3840×2160, including ultrawide and portrait. For frame exports,
+    set `MODEL_FRAMES` to an existing directory and run
+    `cargo test -p windmill-wallpaper --locked modelmakers_window::tests::frames -- --ignored`.
+  - On an i7-7700, 1,800 release draws sampled every 0.2 simulated seconds at 640×360
+    took 2.23 ms median and 3.18 ms p95 on the CPU, just over the 3 ms target. The canvas
+    and drawing lists peaked at 2.40 MiB, excluding GPU resources. In a separate 1920×1080
+    window on a GTX 1080 Ti at 200 Hz, the app logged 2.66 ms average draw time and 32.3
+    presents per second over the opening ten seconds with a requested pace of 30 fps.
+  - Tested in a window and offscreen. Live desktop attachment, battery behaviour and
+    covered-monitor policy were not exercised. No Linux changes or checks.
+
 ### 2026-12-11
 
 - **An update found by the settings window is installed by itself again** (branch
