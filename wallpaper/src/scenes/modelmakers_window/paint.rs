@@ -22,6 +22,7 @@ pub(super) enum Moving {
     Traffic,
     Water,
     Clock,
+    Hands,
     Glass,
 }
 

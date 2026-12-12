@@ -15,6 +15,18 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-12
 
+- **The Modelmaker’s Window: the clock shows the time** (branch `claude/gracious-archimedes-vateb3`,
+  on top of `modelmakers-window`). The pendulum clock's hour and minute hands were fixed at
+  about ten past ten. They now follow the local time of the PC, read with `GetLocalTime` on
+  Windows and `localtime_r` on Linux (UTC elsewhere). The hands are a separate moving layer
+  (`Moving::Hands`), so the face and the pendulum stay as they were.
+  - `wallpaper/src/scenes/modelmakers_window/room.rs` gets `hand_ends` (pure geometry, 12 at the
+    top) and `hands`; `mod.rs` gets `clock_time`; `paint.rs` a new `Moving::Hands` variant.
+  - `tests.rs` checks 12:00, 3:00 and 18:30. The math was also checked with a standalone
+    program. `cargo check --target x86_64-pc-windows-gnu -p windmill-wallpaper --all-targets`
+    passes without warnings. Open: the Windows tests were not run here (no Windows host), and
+    while the wallpaper is paused the hands stay at the time of the last frame.
+
 - **The Modelmaker’s Window** (branch `modelmakers-window`, commits `27175af` and
   `ae0b592`). The Windows gallery now includes `modellfenster` in German and English.
   Follow a tram through a miniature town and look through its upstairs window into the

@@ -6,6 +6,21 @@ fn area(w: u32, h: u32) -> Area {
 }
 
 #[test]
+fn clock_hands_follow_the_local_time() {
+    let near = |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 0.01 && (p.1 - q.1).abs() < 0.01;
+    // 12:00: both hands point up.
+    let (h, m) = room::hand_ends(12, 0);
+    assert!(near(h, (484., 72.)) && near(m, (484., 68.)));
+    // 3:00: the hour hand points right, the minute hand up.
+    let (h, m) = room::hand_ends(3, 0);
+    assert!(near(h, (495., 83.)) && near(m, (484., 68.)));
+    // 6:30: the hour hand is halfway between 6 and 7, pointing down-left.
+    let (h, m) = room::hand_ends(18, 30);
+    assert!(h.0 < 484. && h.1 > 83.);
+    assert!(near(m, (484., 98.)));
+}
+
+#[test]
 fn same_view_on_both_sides_of_the_glass() {
     let mut path = Journey::default();
     for _ in 0..1024 {

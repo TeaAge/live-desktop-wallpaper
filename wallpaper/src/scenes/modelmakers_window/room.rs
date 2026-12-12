@@ -6,6 +6,10 @@ use super::{
 };
 use std::f32::consts::TAU;
 
+/// Centre of the pendulum clock's dial in the room's coordinates.
+const CLOCK_X: f32 = 484.;
+const CLOCK_Y: f32 = 83.;
+
 pub(super) fn workshop(a: &mut Art, w: World) {
     // Bleed extends all the way to the edges of the parent sash.
     a.grad(-181., -106., 1002., 572., 0x161b2c, 0x38212a);
@@ -123,15 +127,14 @@ pub(super) fn workshop(a: &mut Art, w: World) {
             a.rect(472., 106., 25., 64., 0x161b29);
             a.motion(Moving::Clock);
             for (r, c) in [(31., 0x211c28), (27., 0x915535), (25., 0x4c3030), (22., 0xd49b63), (20., 0x302432)] {
-                a.oval(484., 83., r, r, c);
+                a.oval(CLOCK_X, CLOCK_Y, r, r, c);
             }
             for i in 0..12 {
                 let t = i as f32 * TAU / 12.;
-                a.line((484. + 16. * t.cos(), 83. + 16. * t.sin()), (484. + 19. * t.cos(), 83. + 19. * t.sin()), 1.4, GOLD);
+                a.line((CLOCK_X + 16. * t.cos(), CLOCK_Y + 16. * t.sin()), (CLOCK_X + 19. * t.cos(), CLOCK_Y + 19. * t.sin()), 1.4, GOLD);
             }
-            a.line((484., 83.), (478., 74.), 2., LIGHT);
-            a.line((484., 83.), (497., 75.), 1.3, LIGHT);
-            a.oval(484., 83., 2., 2., GOLD);
+            // The hands show the local time; they are drawn on every frame.
+            a.motion(Moving::Hands);
         }
         1 => {
             for x in [136., 431., 537.] {
@@ -350,9 +353,27 @@ fn tools(a: &mut Art, w: World) {
 
 pub(super) fn clock(a: &mut Art, _: World, t: f64) {
     let dx = (t * 2.7).sin() as f32 * 8.;
-    a.line((484., 99.), (484. + dx, 149.), 2., 0xc78848);
-    a.oval(484. + dx, 149., 7., 9., 0xc68846);
-    a.oval(482. + dx, 146., 3., 4., LIGHT);
+    a.line((CLOCK_X, 99.), (CLOCK_X + dx, 149.), 2., 0xc78848);
+    a.oval(CLOCK_X + dx, 149., 7., 9., 0xc68846);
+    a.oval(CLOCK_X - 2. + dx, 146., 3., 4., LIGHT);
+}
+
+/// Hour and minute hand ends for a local time, with 12 at the top of the dial.
+pub(super) fn hand_ends(hour: u32, minute: u32) -> ((f32, f32), (f32, f32)) {
+    let end = |turn: f32, len: f32| {
+        let t = turn * TAU;
+        (CLOCK_X + len * t.sin(), CLOCK_Y - len * t.cos())
+    };
+    let minute_turn = minute as f32 / 60.;
+    let hour_turn = ((hour % 12) as f32 + minute_turn) / 12.;
+    (end(hour_turn, 11.), end(minute_turn, 15.))
+}
+
+pub(super) fn hands(a: &mut Art, _: World, hour: u32, minute: u32) {
+    let (hour_end, minute_end) = hand_ends(hour, minute);
+    a.line((CLOCK_X, CLOCK_Y), hour_end, 2., LIGHT);
+    a.line((CLOCK_X, CLOCK_Y), minute_end, 1.3, LIGHT);
+    a.oval(CLOCK_X, CLOCK_Y, 2., 2., GOLD);
 }
 
 pub(super) fn weather(a: &mut Art, w: World, time: f64) {

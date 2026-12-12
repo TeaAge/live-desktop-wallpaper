@@ -99,6 +99,28 @@ impl ModelmakersWindow {
     }
 }
 
+/// The local hour and minute now, for the clock's hands. Windows and Linux ask the system for
+/// local time; other systems use UTC.
+fn clock_time() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        let mut st = crate::win32::SYSTEMTIME::default();
+        // SAFETY: `GetLocalTime` only writes into the struct we pass.
+        unsafe { crate::win32::GetLocalTime(&mut st) };
+        (st.wHour as u32, st.wMinute as u32)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let [_, _, _, _, hour, minute, _] = crate::linux::local_now();
+        (hour as u32, minute as u32)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        (((secs / 3600) % 24) as u32, ((secs / 60) % 60) as u32)
+    }
+}
+
 fn paint_room(canvas: &mut Canvas, layers: &[Layer], scratch: &mut Art, view: View, clip: Clip, time: f64) {
     let layer = &layers[0];
     let room = layer.world;
@@ -134,6 +156,10 @@ fn paint_room(canvas: &mut Canvas, layers: &[Layer], scratch: &mut Art, view: Vi
                     Moving::Traffic => town::traffic(scratch, room, time),
                     Moving::Water => town::water(scratch, room, time),
                     Moving::Clock => room::clock(scratch, room, time),
+                    Moving::Hands => {
+                        let (hour, minute) = clock_time();
+                        room::hands(scratch, room, hour, minute);
+                    }
                     Moving::Glass => town::glass(scratch, room, view.scale as f32, time),
                 }
                 for p in &scratch.marks {
