@@ -1122,7 +1122,8 @@ impl Launcher {
         l.build(font(15, FW_SEMIBOLD));
         let autostart = !install::is_installed() || install::autostart_for(&install::installed_exe());
         let s = l.settings.clone();
-        l.show(&s, autostart);
+        l.show(&s);
+        SendMessageW(l.c.autostart, BM_SETCHECK, autostart as usize, 0);
         l.refresh_status();
         // For screenshots of the other pages: WINDMILL_TAB=1..5.
         let page = std::env::var("WINDMILL_TAB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(PAGES - 1);
@@ -1246,7 +1247,9 @@ impl Launcher {
             self.nav.push(b);
         }
         self.hint = self.text_on(GLOBAL, "", 18, HEIGHT - 112, SIDEBAR - 32, 98, side, Role::Dim);
-        // The one choice that belongs to the first setup: is the cat wanted? (The cat page has it too.)
+        self.c.autostart = self.switch(GLOBAL, 12, HEIGHT - 266, SIDEBAR - 24, 46, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART, side);
+        self.text_on(GLOBAL, tr("Zeigt den Hintergrund bei der Anmeldung.", "Show your wallpaper at sign-in."), 12, HEIGHT - 218, SIDEBAR - 24, 46, side, Role::Dim);
+        // First setup also offers the desktop cat (available later on the cat page).
         self.c.cat_setup = self.switch(GLOBAL, 12, HEIGHT - 166, SIDEBAR - 24, 46, tr("Katze auf dem Desktop", "Cat on the desktop"), ID_CAT_SETUP, side);
         self.title = self.text_on(GLOBAL, "", X, 16, CW - 200, 32, win, Role::Text);
         SendMessageW(self.title, WM_SETFONT, title_font as WPARAM, 1);
@@ -1580,10 +1583,9 @@ impl Launcher {
         self.c.programs = self.edit(p, lx + 150, TOP + 146, iw - 150, ID_OTHER, card);
         self.c.static_native = self.switch(p, lx, TOP + 184, iw, 28, tr("Standbilder an Windows übergeben (0 % CPU)", "Hand still images to Windows (0 % CPU)"), ID_OTHER, card);
 
-        self.card(p, left, TOP + 238, cw, 150, tr("Bedienung", "Controls"));
+        self.card(p, left, TOP + 238, cw, 118, tr("Bedienung", "Controls"));
         self.c.mouse = self.switch(p, lx, TOP + 238 + 40, iw, 28, tr("Simulationen reagieren auf die Maus", "Simulations react to the mouse"), ID_OTHER, card);
         self.c.hotkeys = self.switch(p, lx, TOP + 238 + 72, iw, 28, tr("Tastenkürzel Strg+Alt+P / N / M", "Hotkeys Ctrl+Alt+P / N / M"), ID_OTHER, card);
-        self.c.autostart = self.switch(p, lx, TOP + 238 + 104, iw, 28, tr("Mit Windows starten", "Start with Windows"), ID_AUTOSTART, card);
 
         self.card(p, right, TOP, cw, 124, tr("Sprache und Aussehen", "Language and appearance"));
         let langs: Vec<String> = [tr("Wie Windows", "Like Windows"), "Deutsch", "English"].iter().map(|s| s.to_string()).collect();
@@ -2647,7 +2649,7 @@ impl Launcher {
     // ---- settings <-> controls -----------------------------------------------------------------
 
     /// Put `s` into the controls. Values the lists do not offer (edited by hand) are added.
-    unsafe fn show(&mut self, s: &Settings, autostart: bool) {
+    unsafe fn show(&mut self, s: &Settings) {
         let refresh = self.refresh;
         for (f, c, values) in &mut self.c.combos {
             let current = f.get(s);
@@ -2731,7 +2733,6 @@ impl Launcher {
         check(self.c.updates, s.update_check);
         check(self.c.update_auto, s.update_auto);
         check(self.c.update_previews, s.update_previews);
-        check(self.c.autostart, autostart);
         self.update_mode();
     }
 
@@ -3189,6 +3190,14 @@ impl Launcher {
         }
     }
 
+    unsafe fn save_autostart(&self, exe: &std::path::Path) {
+        let on = self.checked(self.c.autostart);
+        if !install::set_autostart(on.then_some(exe)) {
+            SendMessageW(self.c.autostart, BM_SETCHECK, install::autostart_for(exe) as usize, 0);
+            message_box(self.hwnd, tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), MB_OK | MB_ICONWARNING);
+        }
+    }
+
     unsafe fn handle(&mut self, m: Msg) {
         match m {
             Msg::Command(id) if (ID_NAV..ID_NAV + PAGES as u32).contains(&id) => self.select_page((id - ID_NAV) as usize),
@@ -3214,6 +3223,15 @@ impl Launcher {
                         SendMessageW(self.c.design, CB_SETCURSEL, saved as usize, 0);
                         crate::theme::refresh(saved);
                         self.apply_theme();
+                    }
+                }
+                // The tray menu can change startup while Settings is open. Until the first
+                // Start, the sidebar holds the user's choice and there is no entry to read.
+                let exe = install::installed_exe();
+                if exe.exists() {
+                    let on = install::autostart_for(&exe);
+                    if self.checked(self.c.autostart) != on {
+                        SendMessageW(self.c.autostart, BM_SETCHECK, on as usize, 0);
                     }
                 }
                 // She is changed from her own menu too.
@@ -3361,11 +3379,7 @@ impl Launcher {
             }
             Msg::Command(ID_AUTOSTART) => {
                 if install::is_installed() {
-                    let exe = install::installed_exe();
-                    let on = self.checked(self.c.autostart);
-                    if !install::set_autostart(if on { Some(&exe) } else { None }) {
-                        message_box(self.hwnd, tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), MB_OK | MB_ICONWARNING);
-                    }
+                    self.save_autostart(&install::installed_exe());
                 }
             }
             Msg::Search | Msg::ComboChanged(ID_FILTER) => self.fill_list(),
@@ -3431,7 +3445,7 @@ impl Launcher {
                     let cur = self.read();
                     let d = Settings { seed: self.settings.seed, wallpaper: cur.wallpaper, folders: cur.folders, added_files: cur.added_files, collapsed: cur.collapsed, categories: cur.categories, ..Settings::default() };
                     SUPPRESS_COMMANDS.set(true);
-                    self.show(&d, true);
+                    self.show(&d);
                     SUPPRESS_COMMANDS.set(false);
                     self.changed();
                 }
@@ -3468,6 +3482,7 @@ impl Launcher {
     unsafe fn apply(&mut self) {
         KillTimer(self.hwnd, TIMER_APPLY);
         let s = self.read();
+        let first_setup = !install::is_installed();
         let exe = match install::install() {
             Ok(exe) => exe,
             Err(e) => {
@@ -3490,9 +3505,10 @@ impl Launcher {
             install::refresh_entries(s.language);
         }
         self.settings = s;
-        let autostart = self.checked(self.c.autostart);
-        if !install::set_autostart(if autostart { Some(&exe) } else { None }) {
-            message_box(self.hwnd, tr("Der Autostart-Eintrag konnte nicht geändert werden.", "The autostart entry could not be changed."), MB_OK | MB_ICONWARNING);
+        // Existing installations save on click. Applying other changes must not undo
+        // a more recent choice made from the tray.
+        if first_setup {
+            self.save_autostart(&exe);
         }
         if install::running() != 0 {
             install::reload_settings();

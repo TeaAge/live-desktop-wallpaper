@@ -167,6 +167,22 @@ fn capture_settings_window() {
             SUPPRESS_COMMANDS.set(true);
             let mut l = Launcher::create(Some(Offscreen { dpi, monitors })).expect("window");
             SUPPRESS_COMMANDS.set(false);
+            // Exercise the real button before setup, without installing or touching the
+            // user's Run key. The pending choice must survive the refresh timer and navigation.
+            const BM_CLICK: u32 = 0x00F5;
+            assert!(l.checked(l.c.autostart));
+            assert_ne!(IsWindowVisible(l.c.autostart), 0);
+            SendMessageW(l.c.autostart, BM_CLICK, 0, 0);
+            pump(&mut l);
+            l.handle(Msg::Timer(TIMER_REFRESH));
+            for page in 0..PAGES {
+                l.select_page(page);
+                assert_ne!(IsWindowVisible(l.c.autostart), 0);
+                assert!(!l.checked(l.c.autostart));
+            }
+            SendMessageW(l.c.autostart, BM_CLICK, 0, 0);
+            pump(&mut l);
+            assert!(l.checked(l.c.autostart));
             thumbnails(&mut l);
             for (page, page_name) in pages.iter().enumerate() {
                 l.select_page(page);

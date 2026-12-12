@@ -389,8 +389,15 @@ pub fn autostart_for(exe: &Path) -> bool {
 pub fn set_autostart(exe: Option<&Path>) -> bool {
     unsafe {
         let mut key: HKEY = 0;
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_WRITE, &mut key) != 0 {
-            return false;
+        // A new Windows profile may not have a per-user Run key yet.
+        let path = wide(RUN_KEY);
+        let result = if exe.is_some() {
+            RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, std::ptr::null(), 0, KEY_WRITE, std::ptr::null(), &mut key, std::ptr::null_mut())
+        } else {
+            RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_WRITE, &mut key)
+        };
+        if result != 0 {
+            return exe.is_none() && result == 2; // ERROR_FILE_NOT_FOUND
         }
         let ok = match exe {
             Some(exe) => {
