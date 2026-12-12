@@ -55,10 +55,10 @@ fn frame_rates_pause_resize_and_stalls() {
         for (w, h) in [(1, 1), (3440, 1440), (1080, 1920), (3840, 2160), (0, 0)] {
             sc.resize(w, h, 1.);
             assert!(sc.tick(later, true));
-            sc.canvas.px.fill([0; 4]);
             sc.draw();
-            assert!(sc.canvas.px.iter().all(|p| p[3] == 255));
-            assert!(sc.canvas.px.len() <= 960 * 720);
+            assert_eq!((sc.frame.w, sc.frame.h), (w.max(1) as usize, h.max(1) as usize));
+            assert!(!sc.frame.shapes.is_empty());
+            assert!(sc.frame.shapes.len() < 12_000);
             assert!(!sc.tick(later, false));
         }
         assert_eq!(sc.journey.time, t);
@@ -71,7 +71,7 @@ fn frame_rates_pause_resize_and_stalls() {
 }
 
 #[test]
-fn promotion_reuses_visible_room_and_pixels() {
+fn promotion_reuses_visible_room_and_projected_shapes() {
     let mut sc = ModelmakersWindow::new(area(1920, 1080));
     for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920), (3840, 2160), (512, 288)] {
         let world = sc.layers[0].world;
@@ -82,19 +82,56 @@ fn promotion_reuses_visible_room_and_pixels() {
         sc.journey.elapsed = world.seconds;
         sc.journey.time += 1.;
         sc.draw();
-        let before = sc.canvas.px.clone();
+        let before = sc.frame.shapes.clone();
         sc.journey.advance(0.);
         sc.draw();
         assert_eq!(sc.layers[0].art.marks.as_ptr(), child);
         assert_eq!(sc.layers[0].world, world.next());
-        let diff = before.iter().zip(&sc.canvas.px).filter(|(p, q)| p != q).count();
-        assert!(diff < 4, "{w}x{h}: {diff} pixels differ");
+        // The parent can still contribute its solid backing behind the pane.
+        assert!(!sc.frame.shapes.is_empty());
+        assert!(before.ends_with(&sc.frame.shapes), "{w}x{h}: changed geometry at the glass");
     }
 }
 
-fn export(name: &str, w: usize, h: usize, bytes: &[u8]) {
+#[test]
+fn resolution_changes_sampling_only() {
+    let world = World::new(0);
+    for f in [0., 0.14, 0.51, 0.87, 1.] {
+        let t = world.seconds * f;
+        let reference = View::at(640., 360., world, t);
+        for factor in [0.8, 2., 3., 4., 6.] {
+            let v = View::at(640. * factor, 360. * factor, world, t);
+            assert!((reference.scale * factor - v.scale).abs() < 1e-8);
+            assert!((reference.left * factor - v.left).abs() < 1e-8);
+            assert!((reference.top * factor - v.top).abs() < 1e-8);
+            assert_eq!(v.zoom, reference.zoom);
+            assert_eq!(v.through(world).zoom, reference.through(world).zoom);
+        }
+    }
+}
+
+// Readback is confined to the opt-in D3D11 checks below.
+fn pixels(gpu: &Gpu, renderer: &Renderer, frame: &Frame) -> Vec<u8> {
+    let rt = gpu.texture(frame.w as u32, frame.h as u32, crate::gpu::FMT_BGRA8, None, true).unwrap();
+    let target = rt.target();
+    gpu.clear(&target, [0.; 4]);
+    renderer.render(gpu, &target, frame);
+    let bytes = gpu.read_bgra(&target).unwrap();
+    assert!(bytes.chunks_exact(4).all(|p| p[3] == 255));
+    bytes
+}
+
+fn export(name: &str, gpu: &Gpu, renderer: &Renderer, frame: &Frame) {
     let dir = std::path::PathBuf::from(std::env::var_os("MODEL_FRAMES").unwrap());
-    std::fs::write(dir.join(format!("{name}-{w}x{h}.rgba")), bytes).unwrap();
+    let (w, h) = (frame.w, frame.h);
+    let bytes = pixels(gpu, renderer, frame);
+    let mut rgba = Vec::with_capacity(bytes.len());
+    for row in bytes.chunks_exact(w * 4).rev() {
+        for p in row.chunks_exact(4) {
+            rgba.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+    }
+    std::fs::write(dir.join(format!("{name}-{w}x{h}.rgba")), rgba).unwrap();
 }
 
 // Set MODEL_FRAMES to an existing scratch directory and run with --ignored
@@ -102,6 +139,17 @@ fn export(name: &str, w: usize, h: usize, bytes: &[u8]) {
 #[test]
 #[ignore]
 fn frames() {
+    // SAFETY: the GPU and all its resources are dropped on this thread before COM.
+    unsafe { assert!(crate::win32::CoInitializeEx(std::ptr::null_mut(), crate::win32::COINIT_APARTMENTTHREADED) >= 0) };
+    {
+        let gpu = unsafe { Gpu::new().unwrap() };
+        export_frames(&gpu);
+    }
+    unsafe { crate::win32::CoUninitialize() };
+}
+
+fn export_frames(gpu: &Gpu) {
+    let renderer = Renderer::new(gpu).unwrap();
     let mut sc = ModelmakersWindow::new(area(1920, 1080));
     let mut start = 0.;
     for i in 0..3 {
@@ -110,7 +158,7 @@ fn frames() {
         for n in [0, 5, 20, 33, 45, 54, 62, 70, 78, 87, 95, 100] {
             sc.journey = Journey { id: i, time: start + world.seconds * n as f64 / 100., elapsed: world.seconds * n as f64 / 100. };
             sc.draw();
-            export(&format!("room{i}-{n:03}"), sc.canvas.w, sc.canvas.h, sc.canvas.px.as_flattened());
+            export(&format!("room{i}-{n:03}"), gpu, &renderer, &sc.frame);
         }
         start += world.seconds;
     }
@@ -120,10 +168,8 @@ fn frames() {
             sc.layout(w, h);
             sc.journey = Journey::default();
             sc.journey.advance(duration * n as f64 / 100.);
-            sc.canvas.px.fill([0; 4]);
             sc.draw();
-            assert!(sc.canvas.px.iter().all(|p| p[3] == 255));
-            export(&format!("size{w}-{n:03}"), sc.canvas.w, sc.canvas.h, sc.canvas.px.as_flattened());
+            export(&format!("size{w}-{n:03}"), gpu, &renderer, &sc.frame);
         }
     }
     sc.layout(1920, 1080);
@@ -132,7 +178,7 @@ fn frames() {
             sc.journey = Journey::default();
             sc.journey.advance(t + n as f64 / 30.);
             sc.draw();
-            export(&format!("{part}-{n:03}"), sc.canvas.w, sc.canvas.h, sc.canvas.px.as_flattened());
+            export(&format!("{part}-{n:03}"), gpu, &renderer, &sc.frame);
         }
     }
 }
@@ -140,6 +186,7 @@ fn frames() {
 #[test]
 #[ignore]
 fn profile_scene() {
+    // CPU projection and batching only. Full device timings come from the app.
     let mut sc = ModelmakersWindow::new(area(1920, 1080));
     let mut us = Vec::new();
     let mut max_bytes = 0;
@@ -148,11 +195,11 @@ fn profile_scene() {
         sc.journey.advance(0.2);
         let t = Instant::now();
         sc.draw();
-        std::hint::black_box(&sc.canvas.px);
+        std::hint::black_box(&sc.frame.shapes);
         us.push(t.elapsed().as_micros());
         let marks = sc.layers.iter().map(|l| l.art.marks.capacity()).sum::<usize>() + sc.moving.marks.capacity();
         let covers = sc.layers.iter().map(|l| l.art.covers.capacity()).sum::<usize>() + sc.moving.covers.capacity();
-        max_bytes = max_bytes.max(marks * std::mem::size_of::<paint::Mark>() + covers * std::mem::size_of::<usize>() + sc.canvas.px.capacity() * 4);
+        max_bytes = max_bytes.max(marks * std::mem::size_of::<paint::Mark>() + covers * std::mem::size_of::<usize>() + sc.frame.shapes.capacity() * std::mem::size_of::<vector::Instance>());
         total.push(*us.last().unwrap());
         if n % 600 == 599 {
             us.sort_unstable();
@@ -162,6 +209,61 @@ fn profile_scene() {
     }
     total.sort_unstable();
     println!("1800 samples: p50 {} p95 {} max {} us", total[900], total[1710], total[1799]);
+}
+
+#[test]
+#[ignore = "offscreen D3D11 readback"]
+fn native_edges_and_window_handoff() {
+    // SAFETY: create and drop both the device and its resources inside COM.
+    unsafe { assert!(crate::win32::CoInitializeEx(std::ptr::null_mut(), crate::win32::COINIT_APARTMENTTHREADED) >= 0) };
+    {
+        let gpu = unsafe { Gpu::new().unwrap() };
+        let renderer = Renderer::new(&gpu).unwrap();
+        // Sweep a circle across a pixel in eight steps. Its center of light
+        // must track each fractional move, with a thin fringe in every direction.
+        let mut art = Art::default();
+        art.rect(-10., -10., 280., 280., 0);
+        art.oval(128., 128., 93., 93., 0xffffff);
+        let mut frame = Frame { w: 256, h: 256, ..Default::default() };
+        for step in 0..=8 {
+            let dx = step as f64 / 8.;
+            let view = View { left: dx, top: 0., scale: 1., zoom: 1. };
+            frame.shapes.clear();
+            for m in &art.marks {
+                frame.draw(m, view, Clip { x: 0, y: 0, r: 256, b: 256 });
+            }
+            let bytes = pixels(&gpu, &renderer, &frame);
+            let (mut moment, mut mass, mut fringe) = (0., 0., 0);
+            for (i, p) in bytes.chunks_exact(4).enumerate() {
+                let x = (i % 256) as f64 + 0.5;
+                let y = (i / 256) as f64 + 0.5;
+                let dist = (x - 128. - dx).hypot(y - 128.) - 93.;
+                if dist.abs() > 0.6 {
+                    assert_eq!(p[0], if dist < 0. { 255 } else { 0 });
+                }
+                fringe += usize::from(p[0] != 0 && p[0] != 255);
+                mass += p[0] as f64;
+                moment += p[0] as f64 * x;
+            }
+            assert!(fringe > 480 && fringe < 850, "unexpected fringe width: {fringe}");
+            assert!((moment / mass - 128. - dx).abs() < 0.01);
+        }
+
+        let mut sc = ModelmakersWindow::new(area(1920, 1080));
+        for (w, h) in [(1920, 1080), (3440, 1440), (1080, 1920), (3840, 2160), (512, 288), (1, 1)] {
+            let world = World::new(sc.journey.id);
+            sc.journey.elapsed = world.seconds;
+            sc.journey.time += world.seconds;
+            sc.resize(w, h, 1.);
+            sc.draw();
+            let before = pixels(&gpu, &renderer, &sc.frame);
+            sc.journey.advance(0.);
+            sc.draw();
+            let after = pixels(&gpu, &renderer, &sc.frame);
+            assert!(before == after, "{w}x{h}: changed pixels on handoff");
+        }
+    }
+    unsafe { crate::win32::CoUninitialize() };
 }
 
 #[test]

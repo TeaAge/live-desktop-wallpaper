@@ -26,7 +26,7 @@ pub(super) fn model(a: &mut Art, w: World) {
         let n = mix(seed ^ j ^ 0x7e1);
         let x = 243. + j as f32 * 18.;
         let y = 151. - (n % 10) as f32;
-        a.rect(x, y, 18., 152. - y, 0x414458);
+        a.rect(x, y - 0.15, 18.1, 152.15 - y, 0x414458);
         a.tri((x, y), (x + 8., y - 6.), (x + 18., y), 0x414458);
         a.rect(x + 11., y - 9., 2., 11., 0x414458);
         for i in 0..4 {
@@ -336,8 +336,9 @@ fn destination(a: &mut Art, w: World) {
     for i in 0..15 {
         let u = x - 18. + i as f32 * 2.4;
         let c = if i % 2 == 0 { [0xc64c31, 0x528265, 0x355161][k] } else { 0xffcb81 };
-        a.rect(u, shop - 2., 2.4, 4., c);
-        a.oval(u + 1.2, shop + 2., 1.2, 1., blend(c, TRIM, 70));
+        let hem = blend(c, TRIM, 54);
+        a.oval(u + 1.2, shop + 2., 1.2, 1., hem);
+        a.grad(u - 0.02, shop - 2., 2.44, 4.05, c, hem);
     }
     // Deep reveal, swung shutters, brass catches and window box.
     a.glow(x, y, 23., 15., 0xffac37, 0.52);
@@ -448,14 +449,21 @@ fn bridge(a: &mut Art) {
     for j in 0..5 {
         let x = 219. + j as f32 * 49.;
         a.rect(x - 1., 223., 51., 17., 0x4c3a40);
-        a.oval(x + 24., 240., 19., 12., 0x142c3c);
-        a.rect(x - 2., 228., 9., 14., 0x8e5a48);
-        a.rect(x - 1., 228., 2., 14., 0xd49261);
-        a.rect(x - 3., 241., 11., 2., TRIM);
-        for i in 0..14 {
+        // Continuous curved soffit with recessed masonry joints.
+        a.dome(x + 24., 240., 22., 14., 0xe4ac74, 0x976048);
+        a.dome(x + 24., 240., 19.5, 12.2, 0x512d33, 0x885341);
+        a.dome(x + 24., 240., 18.7, 11.4, 0x101f31, 0x203849);
+        for i in 1..13 {
             let t = i as f32 * std::f32::consts::PI / 13.;
-            a.line((x + 24. + 19. * t.cos(), 240. - 12. * t.sin()), (x + 24. + 22. * t.cos(), 240. - 14. * t.sin()), 3.5, 0xc69267);
+            a.line((x + 24. + 19.5 * t.cos(), 240. - 12.2 * t.sin()), (x + 24. + 22. * t.cos(), 240. - 14. * t.sin()), 0.34, 0x6a4140);
         }
+    }
+    for j in 0..=5 {
+        let x = 218.5 + j as f32 * 49.;
+        a.grad(x - 3., 228., 6., 14., 0x8e5a48, 0x653a38);
+        a.rect(x - 2.7, 228., 1.2, 14., 0xd49261);
+        a.rect(x - 3.8, 227., 7.6, 1.4, 0xc98d5e);
+        a.rect(x - 4.5, 241., 9., 2., TRIM);
     }
     a.rect(214., 221., 253., 4., 0x332732);
     a.motion(Moving::Traffic);
@@ -541,9 +549,16 @@ fn tower(a: &mut Art, x: f32, y: f32, lighthouse: bool) {
         a.glow(x, y - 76., 24., 16., 0xffc257, 0.54);
     } else {
         a.oval(x, y - 61., 6., 6., ROOF);
-        a.oval(x, y - 61., 5., 5., LIGHT);
-        a.line((x - 2., y - 64.), (x, y - 61.), 1., INK);
-        a.line((x, y - 61.), (x + 3., y - 62.), 1., INK);
+        a.oval(x, y - 61., 5.3, 5.3, GOLD);
+        a.shaded_oval(x, y - 61., 4.8, 4.8, LIGHT, 0xffca74);
+        for i in 0..12 {
+            let t = i as f32 * std::f32::consts::TAU / 12.;
+            let hand = |r: f32| (x + t.cos() * r, y - 61. + t.sin() * r);
+            a.line(hand(if i % 3 == 0 { 3.4 } else { 3.9 }), hand(4.5), 0.36, TRIM);
+        }
+        a.line((x - 2.1, y - 62.5), (x, y - 61.), 0.72, INK);
+        a.line((x, y - 61.), (x + 2.9, y - 62.7), 0.52, INK);
+        a.oval(x, y - 61., 0.55, 0.55, TRIM);
         a.tri((x - 10., y - 71.), (x, y - 96.), (x + 10., y - 71.), 0x234951);
         a.tri((x - 10., y - 71.), (x, y - 96.), (x, y - 71.), COPPER);
         a.oval(x, y - 96., 1.8, 1.8, GOLD);
@@ -569,12 +584,13 @@ fn greenhouse(a: &mut Art, x: f32, y: f32, b: f32) {
         let u = x - b * 0.34 + i as f32 * b * 0.133;
         tree(a, u, y - 5., b * (0.14 + 0.12 * (i % 2) as f32), mix(i));
     }
-    for j in 0..12 {
-        let (p, q) = (edge(j), edge(j + 1));
-        a.line(p, q, 1.35, 0x203a46);
+    for j in 0..=12 {
+        let p = edge(j);
         a.line(p, (p.0, y - 6.), 0.86, 0x29414a);
-        a.line((p.0, p.1 + 1.), (q.0, q.1 + 1.), 0.7, 0xf5c777);
     }
+    let r = b * 0.49;
+    a.arch(x, y - 8., r, r, 1.55, 0x203a46);
+    a.arch(x, y - 8., r - 1., r - 1., 0.7, 0xf5c777);
     a.rect(x - b * 0.5, y - 7., b, 7., 0x78443a);
     a.rect(x - b * 0.5, y - 8., b, 1.2, 0xe6b768);
     a.rect(x - b * 0.5, y - 4., b, 2.4, 0xa36a44);

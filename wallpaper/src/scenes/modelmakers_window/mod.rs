@@ -5,13 +5,15 @@ mod camera;
 mod paint;
 mod room;
 mod town;
+mod vector;
 
-use crate::gpu::{Gpu, Texture, BLEND_OPAQUE, FMT_RGBA8};
+use crate::gpu::Gpu;
 use crate::scene::{Area, Ctx, Pace, Scene};
 use camera::{Journey, View, World, HALF_H, HALF_W};
-use paint::{Art, Canvas, Clip, Moving, Shape};
+use paint::{Art, Clip, Moving, Shape};
 use std::rc::Rc;
 use std::time::Instant;
+use vector::{Frame, Renderer};
 
 struct Layer {
     world: World,
@@ -32,9 +34,8 @@ pub struct ModelmakersWindow {
     journey: Journey,
     layers: [Layer; 3],
     moving: Art,
-    canvas: Canvas,
-    zoom: u32,
-    texture: Option<Texture>,
+    frame: Frame,
+    renderer: Option<Renderer>,
     last: Option<Instant>,
     playing: bool,
     dirty: bool,
@@ -47,9 +48,8 @@ impl ModelmakersWindow {
             journey: Journey::default(),
             layers: [Layer::new(w, Art::default()), Layer::new(w.next(), Art::default()), Layer::new(w.next().next(), Art::default())],
             moving: Art::default(),
-            canvas: Canvas::default(),
-            zoom: 1,
-            texture: None,
+            frame: Frame::default(),
+            renderer: None,
             last: None,
             playing: true,
             dirty: true,
@@ -59,15 +59,9 @@ impl ModelmakersWindow {
     }
 
     fn layout(&mut self, w: u32, h: u32) {
-        let (w, h) = (w.max(1), h.max(1));
-        // Integer texel multiples. Crop the last partial texel at the target
-        // instead of alternating between thinner and thicker pixel columns.
-        let z = ((h as f64 / 360.).min(w as f64 / 480.).round() as u32).max(w.div_ceil(960)).max(h.div_ceil(720));
-        let size = (w.div_ceil(z) as usize, h.div_ceil(z) as usize);
-        self.zoom = z;
-        if size != (self.canvas.w, self.canvas.h) {
-            self.canvas.resize(size.0, size.1);
-            self.texture = None;
+        let size = (w.max(1) as usize, h.max(1) as usize);
+        if size != (self.frame.w, self.frame.h) {
+            (self.frame.w, self.frame.h) = size;
             self.dirty = true;
         }
     }
@@ -92,14 +86,15 @@ impl ModelmakersWindow {
                 expected = expected.next();
             }
         }
-        let (r, b) = (self.canvas.w, self.canvas.h);
+        self.frame.shapes.clear();
+        let (r, b) = (self.frame.w, self.frame.h);
         let view = View::at(r as f64, b as f64, world, self.journey.elapsed);
-        paint_room(&mut self.canvas, &self.layers, &mut self.moving, view, Clip { x: 0, y: 0, r, b }, self.journey.time);
+        paint_room(&mut self.frame, &self.layers, &mut self.moving, view, Clip { x: 0, y: 0, r, b }, self.journey.time);
         self.dirty = false;
     }
 }
 
-fn paint_room(canvas: &mut Canvas, layers: &[Layer], scratch: &mut Art, view: View, clip: Clip, time: f64) {
+fn paint_room(frame: &mut Frame, layers: &[Layer], scratch: &mut Art, view: View, clip: Clip, time: f64) {
     let layer = &layers[0];
     let room = layer.world;
     // At street scale the opaque shop front covers the whole attic.
@@ -108,19 +103,14 @@ fn paint_room(canvas: &mut Canvas, layers: &[Layer], scratch: &mut Art, view: Vi
     let start = layer.art.covers.iter().rev().copied().find(|&i| marks[i].covers(view, clip)).unwrap_or(0);
     for m in &marks[start..] {
         match m.shape {
-            Shape::Interior if layers.len() > 1 && view.scale > 0.075 => {
+            Shape::Interior if layers.len() > 1 && view.zoom > 0.075 => {
                 let edge = |v: f64, lo: usize, hi: usize| (v.round() as usize).clamp(lo, hi);
                 let x = view.left + view.scale * room.x as f64;
                 let y = view.top + view.scale * room.y as f64;
                 let (w, h) = (view.scale * HALF_W as f64, view.scale * HALF_H as f64);
-                let pane = Clip {
-                    x: edge(x - w, clip.x, clip.r),
-                    r: edge(x + w, clip.x, clip.r),
-                    y: edge(y - h, clip.y, clip.b),
-                    b: edge(y + h, clip.y, clip.b),
-                };
+                let pane = Clip { x: edge(x - w, clip.x, clip.r), r: edge(x + w, clip.x, clip.r), y: edge(y - h, clip.y, clip.b), b: edge(y + h, clip.y, clip.b) };
                 if pane.r > pane.x && pane.b > pane.y {
-                    paint_room(canvas, &layers[1..], scratch, view.through(room), pane, time);
+                    paint_room(frame, &layers[1..], scratch, view.through(room), pane, time);
                 }
             }
             Shape::Interior => {}
@@ -134,13 +124,13 @@ fn paint_room(canvas: &mut Canvas, layers: &[Layer], scratch: &mut Art, view: Vi
                     Moving::Traffic => town::traffic(scratch, room, time),
                     Moving::Water => town::water(scratch, room, time),
                     Moving::Clock => room::clock(scratch, room, time),
-                    Moving::Glass => town::glass(scratch, room, view.scale as f32, time),
+                    Moving::Glass => town::glass(scratch, room, view.zoom as f32, time),
                 }
                 for p in &scratch.marks {
-                    canvas.draw(p, view, clip);
+                    frame.draw(p, view, clip);
                 }
             }
-            _ => canvas.draw(m, view, clip),
+            _ => frame.draw(m, view, clip),
         }
     }
 }
@@ -167,7 +157,7 @@ impl Scene for ModelmakersWindow {
         self.dirty = true;
     }
     fn gpu_changed(&mut self, _gpu: &Rc<Gpu>) -> Result<(), String> {
-        self.texture = None;
+        self.renderer = None;
         self.dirty = true;
         self.last = None;
         Ok(())
@@ -177,16 +167,11 @@ impl Scene for ModelmakersWindow {
         if !self.tick(ctx.now, ctx.force) {
             return Ok(false);
         }
-        self.draw();
-        let gpu = ctx.gpu;
-        let (w, h) = (self.canvas.w as u32, self.canvas.h as u32);
-        if self.texture.is_none() {
-            self.texture = Some(gpu.texture(w, h, FMT_RGBA8, None, false)?);
+        if self.renderer.is_none() {
+            self.renderer = Some(Renderer::new(ctx.gpu)?);
         }
-        let tex = self.texture.as_ref().unwrap();
-        gpu.update(tex, self.canvas.px.as_flattened(), w * 4);
-        gpu.begin(&ctx.target);
-        gpu.quad(&ctx.target, &tex.srv, [0., 0., 1., 1.], [0., 0., (w * self.zoom) as f32, (h * self.zoom) as f32], 1., BLEND_OPAQUE, true);
+        self.draw();
+        self.renderer.as_ref().unwrap().render(ctx.gpu, &ctx.target, &self.frame);
         Ok(true)
     }
 }

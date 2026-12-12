@@ -23,7 +23,7 @@ pub(super) fn workshop(a: &mut Art, w: World) {
             let hash = mix(seed ^ (i + 37 * j) as u64);
             let x = left + i as f32 * 22.;
             let y = 107. + j as f32 * 31. - (hash % 36) as f32;
-            a.rect(x, y, 22., 186. - y, col);
+            a.rect(x, y - 0.2, 22.25, 186.2 - y, col);
             a.tri((x - 2., y), (x + 12., y - 7.), (x + 24., y), col);
             a.rect(x + 3., y - 12., 3., 15., col);
             if i % 7 == 0 {
@@ -85,16 +85,12 @@ pub(super) fn workshop(a: &mut Art, w: World) {
             }
         }
         _ => {
-            for j in 0..48 {
-                let t = std::f32::consts::PI * j as f32 / 48.;
-                let u = std::f32::consts::PI * (j + 1) as f32 / 48.;
-                let at = |s: f32| (393. + 146. * s.cos(), 158. - 176. * s.sin());
-                a.line(at(t), at(u), 16., 0x3c2734);
-                a.line(at(t), at(u), 8., 0xb56b43);
-                a.line(at(t), at(u), 1.3, 0xfbd284);
-                if j % 4 == 0 {
-                    a.oval(at(t).0, at(t).1, 2.1, 2.1, 0x633f3a);
-                }
+            for (width, color) in [(16., 0x3c2734), (8., 0xb56b43), (1.3, 0xfbd284)] {
+                a.arch(393., 158., 146., 176., width, color);
+            }
+            for j in 0..=12 {
+                let t = std::f32::consts::PI * j as f32 / 12.;
+                a.oval(393. + 146. * t.cos(), 158. - 176. * t.sin(), 2.1, 2.1, 0x633f3a);
             }
         }
     }
@@ -122,16 +118,7 @@ pub(super) fn workshop(a: &mut Art, w: World) {
             a.grad(465., 93., 39., 82., 0x543031, 0x332332);
             a.rect(472., 106., 25., 64., 0x161b29);
             a.motion(Moving::Clock);
-            for (r, c) in [(31., 0x211c28), (27., 0x915535), (25., 0x4c3030), (22., 0xd49b63), (20., 0x302432)] {
-                a.oval(484., 83., r, r, c);
-            }
-            for i in 0..12 {
-                let t = i as f32 * TAU / 12.;
-                a.line((484. + 16. * t.cos(), 83. + 16. * t.sin()), (484. + 19. * t.cos(), 83. + 19. * t.sin()), 1.4, GOLD);
-            }
-            a.line((484., 83.), (478., 74.), 2., LIGHT);
-            a.line((484., 83.), (497., 75.), 1.3, LIGHT);
-            a.oval(484., 83., 2., 2., GOLD);
+            dial(a, 484., 83.);
         }
         1 => {
             for x in [136., 431., 537.] {
@@ -205,6 +192,42 @@ pub(super) fn workshop(a: &mut Art, w: World) {
     town::keepsake(a, x, 296., 9., old);
     a.glow(x, 288., 33., 18., 0xef8839, 0.16);
 }
+fn dial(a: &mut Art, x: f32, y: f32) {
+    // Concentric turned brass and rosewood. Polished edges catch the
+    // lamplight from the left, while the dial itself is inset in shadow.
+    a.oval(x, y, 31., 31., 0x1b1927);
+    for (r, top, bottom) in [(29.6, 0x764239, 0x2a1e2b), (27.8, 0xe59a57, 0x84442f), (26.8, 0x744132, 0x492733), (24.3, 0x39212c, 0xc07743), (22.8, 0xffca7c, 0xb06a40), (21.5, 0x151928, 0x382735)] {
+        a.shaded_oval(x, y, r, r, top, bottom);
+    }
+    let at = |angle: f32, r: f32| (x + angle.cos() * r, y + angle.sin() * r);
+    for i in 0..60 {
+        let t = i as f32 * TAU / 60.;
+        let (r, width, c) = if i % 15 == 0 {
+            (16., 1.34, LIGHT)
+        } else if i % 5 == 0 {
+            (17., 0.91, GOLD)
+        } else {
+            (19.1, 0.32, 0xc28753)
+        };
+        a.line(at(t, r), at(t, 20.2), width, c);
+    }
+    for i in 0..4 {
+        let (u, v) = at((i as f32 + 0.5) * TAU / 4., 25.6);
+        a.oval(u, v, 0.76, 0.76, 0x281e28);
+        a.oval(u - 0.12, v - 0.14, 0.49, 0.49, GOLD);
+    }
+    // Taper the hour and minute hands to fine points.
+    for (t, length, width) in [(-2.51_f32, 11.6, 1.25), (-0.52, 16., 0.78)] {
+        let point = |along: f32, across: f32| (x + t.cos() * along - t.sin() * across, y + t.sin() * along + t.cos() * across);
+        a.poly([point(-1., 0.), point(3., width), point(length, 0.), point(3., -width)], LIGHT);
+        a.line(point(-1., 0.), point(length - 1.2, 0.), width * 0.34, GOLD);
+    }
+    a.oval(x, y, 2.25, 2.25, 0x291e29);
+    a.shaded_oval(x, y, 1.75, 1.75, LIGHT, 0xb16d3e);
+    a.oval(x, y, 0.69, 0.69, 0x542a2a);
+    a.glow(x - 11., y - 10., 19., 16., 0xffbd69, 0.12);
+}
+
 fn compass(a: &mut Art, x: f32, y: f32, r: f32) {
     for (s, c) in [(1., 0x4a3032), (0.96, 0xc79462), (0.85, 0x663739), (0.81, 0xd4a469)] {
         a.oval(x, y, r * s, r * s, c);
@@ -260,15 +283,14 @@ fn lamp(a: &mut Art, w: World) {
     let cap = [0x3e4945, 0x76513b, 0x245358][w.family];
     a.oval(x, y - 13., 15., 12., 0x352531);
     a.oval(x, y - 12., 13., 9., 0xb27540);
-    a.oval(x, y + 7., 35., 25., 0x261e28);
-    a.oval(x, y + 7., 33., 23., cap);
-    a.poly([(x - 31., y - 1.), (x + 31., y - 1.), (x + 42., y + 16.), (x - 42., y + 16.)], cap);
+    a.dome(x, y + 16., 42., 34., 0x261e28, 0x261e28);
+    a.dome(x, y + 16., 40., 32., blend(cap, 0x9abaaa, 60), cap);
     a.ellipse(x - 14., y - 3., 8., 6., 0x95b5a3, 0.36);
     a.line((x - 23., y + 2.), (x - 30., y + 11.), 4., 0x8c9f84);
     a.oval(x, y + 16., 43., 10., 0x35212a);
-    a.oval(x, y + 16., 42., 8., 0xffbd54);
+    a.shaded_oval(x, y + 16., 42., 8., 0xb76737, 0xffcf6e);
     a.oval(x, y + 16., 37., 6., 0xffe6a1);
-    a.oval(x, y + 19., 10., 8., 0xfff3c8);
+    a.shaded_oval(x, y + 19., 10., 8., 0xffea9e, 0xfff9d8);
     a.glow(x, y + 22., 49., 26., 0xffe271, 0.44);
 }
 
@@ -351,8 +373,10 @@ fn tools(a: &mut Art, w: World) {
 pub(super) fn clock(a: &mut Art, _: World, t: f64) {
     let dx = (t * 2.7).sin() as f32 * 8.;
     a.line((484., 99.), (484. + dx, 149.), 2., 0xc78848);
-    a.oval(484. + dx, 149., 7., 9., 0xc68846);
-    a.oval(482. + dx, 146., 3., 4., LIGHT);
+    a.oval(484. + dx, 149., 8.6, 8.6, 0x6a372f);
+    a.shaded_oval(484. + dx, 149., 8., 8., 0xffd778, 0xb26437);
+    a.shaded_oval(484. + dx, 149., 6.7, 6.7, 0xc47b3f, 0xf3b65b);
+    a.glow(481. + dx, 145.7, 4., 3.6, LIGHT, 0.8);
 }
 
 pub(super) fn weather(a: &mut Art, w: World, time: f64) {

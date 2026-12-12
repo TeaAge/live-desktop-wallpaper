@@ -50,12 +50,13 @@ impl World {
 pub(super) struct View {
     pub left: f64,
     pub top: f64,
+    /// Device pixels per world unit.
     pub scale: f64,
+    /// Magnification relative to the opening composition, independent of DPI.
+    pub zoom: f64,
 }
 
 impl View {
-    // All coordinates refer to the full visible canvas, including the
-    // partial pixel at the edges of non-integer device sizes.
     pub fn at(w: f64, h: f64, room: World, seconds: f64) -> Self {
         let base = (h / 360.).min(w / 570.).max(h / 504.).max(w / 900.);
         let cx = 320. + 33. * ((1.55 - w / h) / 0.9).clamp(0., 1.);
@@ -64,17 +65,20 @@ impl View {
         // Rates agree even for neighbours with different durations.
         let slow = 0.014 * room.seconds;
         let l = slow * u + (SCALE.ln() - slow) * (u - (TAU * u).sin() / TAU);
-        let scale = base * l.exp();
+        // exp(ln(SCALE)) can land one ULP short and change the rounding
+        // of a projected edge on the last frame of the parent.
+        let zoom = if u == 1. { SCALE } else { l.exp() };
+        let scale = base * zoom;
         let k = (l / 2.45).min(1.);
         let aim = (1. - k).powi(4) * (1. + 4. * k);
         let x = room.x as f64 + (cx - 320.) / SCALE;
         let y = room.y as f64;
-        Self { left: w * 0.5 - scale * (x + (cx - x) * aim), top: h * 0.5 - scale * (y + (180. - y) * aim), scale }
+        Self { left: w * 0.5 - scale * (x + (cx - x) * aim), top: h * 0.5 - scale * (y + (180. - y) * aim), scale, zoom }
     }
 
     pub fn through(self, room: World) -> Self {
         let scale = self.scale / SCALE;
-        Self { left: self.left + self.scale * room.x as f64 - 320. * scale, top: self.top + self.scale * room.y as f64 - 180. * scale, scale }
+        Self { left: self.left + self.scale * room.x as f64 - 320. * scale, top: self.top + self.scale * room.y as f64 - 180. * scale, scale, zoom: self.zoom / SCALE }
     }
 }
 
