@@ -13,7 +13,14 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+## 1.4.6 (released 2026-12-12)
+
+Tag `v1.4.6` from `v1.2`. User notes are in `packaging/release-notes/v1.4.6.md`.
+
 ### 2026-12-12
+
+- **Release 1.4.6.** Version 1.4.6 in `wallpaper/Cargo.toml` and `Cargo.lock`, and the release
+  notes. Built and published by the release workflow from the tag.
 
 - **The Modelmaker's Window: every clock shows the real time** (committed on `v1.2`, owner's
   request). The three clocks in the scene had hands drawn at a fixed time: the pendulum clock in
