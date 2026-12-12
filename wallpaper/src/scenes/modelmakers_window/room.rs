@@ -222,6 +222,13 @@ fn dial(a: &mut Art, x: f32, y: f32) {
 }
 
 /// The local time of day in hours (0 to 24, with the minutes and seconds as fractions).
+/// Tests see a fixed ten past ten, so two draws of the same moment give the same shapes.
+#[cfg(test)]
+pub(super) fn local_hours() -> f64 {
+    10. + 10. / 60.
+}
+
+#[cfg(not(test))]
 pub(super) fn local_hours() -> f64 {
     let mut st = crate::win32::SYSTEMTIME::default();
     unsafe { crate::win32::GetLocalTime(&mut st) };

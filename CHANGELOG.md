@@ -26,7 +26,8 @@ code. Releases are listed newest first. Changes made after the last release are 
     `observatory.rs` (`station`). `room::local_hours` and `room::hand_angles` are shared.
   - Tested: `clock_hands_show_the_time` (12:00, 15:00, 6:30, 21:45); the offline frames
     (`frames`, `MODEL_FRAMES`) rendered at 22:28 and 22:30 were looked at, and all three clocks
-    showed that time. Compiles without warnings.
+    showed that time. Compiles without warnings. Tests see a fixed time (10:10): a test that
+    draws the same moment twice failed on CI because the minute hand had moved in between.
 
 ## 1.4.5 (released 2026-12-12)
 

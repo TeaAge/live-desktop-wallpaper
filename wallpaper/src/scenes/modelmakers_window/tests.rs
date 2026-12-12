@@ -412,6 +412,6 @@ fn clock_hands_show_the_time() {
         let (h, m) = room::hand_angles(hours);
         assert!(close(h, hour) && close(m, minute), "{hours}: {h} {m}");
     }
-    let now = room::local_hours();
-    assert!((0.0..24.0).contains(&now));
+    // Fixed in tests, so frames drawn twice compare equal.
+    assert_eq!(room::local_hours(), room::local_hours());
 }
