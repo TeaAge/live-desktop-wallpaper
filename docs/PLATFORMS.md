@@ -32,6 +32,14 @@ dispatch: the host is compiled against whichever layer is there.
 - **Something one system cannot do:** a constant in its layer that the shared code asks
   (`CAN_HIDE_FROM_CAPTURE`, `chat::AVAILABLE`, `house::AVAILABLE`), so the menu leaves the entry
   out. No `cfg` in the shared files.
+- **Elements inside other programs (issue #36):** `sys::ui::{AVAILABLE, battery_saver, Reader}`.
+  Windows reads the layout of Chromium-based browsers and File Explorer through UI Automation
+  (hand-declared COM in `katze/windows/ui.rs`: `CoCreateInstance` of `CUIAutomation`,
+  `ElementFromHandleBuildCache`, a tree walker with a cache request of bounding rectangle, control
+  type, enabled, offscreen and password flag; no names or values), on a worker thread that owns
+  COM. On Linux it is the constant `AVAILABLE = false` in `katze/linux/ui.rs`
+  (AT-SPI is open), so the menu leaves the entry out. The cat only gets rectangles and roles
+  (`windmill_cat::ui`).
 
 ### The cat on Linux
 

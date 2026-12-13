@@ -52,7 +52,7 @@ impl Graph {
             let s = w.desk.monitors.get(pa.monitor).map(|m| m.scale).unwrap_or(2.4);
             let margin = 9.0 * s;
             for (b, pb) in ps.iter().enumerate() {
-                if a == b {
+                if a == b || !crate::ui::linkable(pa, pb) {
                     continue;
                 }
                 let dy = pb.y - pa.y; // > 0: b is lower

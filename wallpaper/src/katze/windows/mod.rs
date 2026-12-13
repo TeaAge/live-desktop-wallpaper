@@ -10,6 +10,7 @@ pub mod desk;
 mod ffi;
 pub mod hand;
 pub mod icons;
+pub mod ui;
 mod sprite;
 
 use std::cell::{Cell, RefCell};

@@ -20,6 +20,7 @@ use crate::rng::Rng;
 use crate::scene::{Habits, SceneMap, Shelter};
 use crate::social::{AnimalId, Bonds, Gesture, Peer, NOTICE_RANGE};
 use crate::toys::{Toy, ToyKind};
+use crate::ui::{ids_near, UiWindow};
 use crate::voice::{synth, Call, Purr};
 use crate::world::{Desk, Icon, Rect, Surface, World};
 
@@ -184,6 +185,13 @@ pub struct Cat {
     icons: Vec<Icon>,
     /// The icons that have a ledge to stand on just now.
     perches: Vec<u32>,
+    /// Elements inside program windows as the host last read them, which of them were seen in two
+    /// reads in a row, where the user clicked or types, and the ids she keeps away from.
+    ui: Vec<UiWindow>,
+    ui_stable: Vec<u64>,
+    ui_touch: Option<(V2, f64)>,
+    ui_touched: Vec<u64>,
+    ui_block: Vec<u64>,
     /// When the desktop was last looked at.
     desk_at: f64,
     /// How fast the window under her was just moved (cm/s), and for how long that counts.
@@ -253,6 +261,11 @@ impl Cat {
             social_command: None,
             icons: Vec::new(),
             perches: Vec::new(),
+            ui: Vec::new(),
+            ui_stable: Vec::new(),
+            ui_touch: None,
+            ui_touched: Vec::new(),
+            ui_block: Vec::new(),
             desk_at: now,
             drag: (0.0, 0.0),
             moved: false,
@@ -534,7 +547,7 @@ impl Cat {
     fn notice_windows(&mut self, desk: &Desk, since_look: f32) {
         let old = &self.world.desk;
         let s = self.body.scale.x;
-        if let Some(Surface::Window(id)) = self.body.surface {
+        if let Some((id, _)) = self.window_under() {
             let before = old.windows.iter().find(|w| w.id == id);
             let after = desk.windows.iter().find(|w| w.id == id);
             if let (Some(a), Some(b)) = (before, after) {
@@ -566,6 +579,7 @@ impl Cat {
     fn build_world(&self, desk: &Desk, scene: Option<&SceneMap>) -> World {
         let mut w = World::build_with(desk, headroom(&self.settings), scene);
         w.set_icons(&self.icons);
+        w.set_ui(&self.ui, &self.ui_stable, &self.ui_block);
         for &p in &self.perches {
             w.add_perch(p);
         }
@@ -583,6 +597,62 @@ impl Cat {
     pub fn set_icons(&mut self, icons: &[Icon]) {
         if self.icons != icons {
             self.icons = icons.to_vec();
+            self.rebuild_world();
+        }
+    }
+
+    /// The elements inside program windows, as the host read them (geometry and role only). The
+    /// ones that were in the read before too become ledges; an empty list takes them all away.
+    pub fn set_ui(&mut self, ui: &[UiWindow]) {
+        let ids = |l: &[UiWindow]| l.iter().flat_map(|u| u.elements.iter().map(|e| u.id_of(e))).collect::<Vec<u64>>();
+        let before = ids(&self.ui);
+        let stable: Vec<u64> = ids(ui).into_iter().filter(|i| before.contains(i)).collect();
+        if self.ui != ui || self.ui_stable != stable {
+            self.ui = ui.to_vec();
+            self.ui_stable = stable;
+            self.ui_touch = self.ui_touch.filter(|_| !self.ui.is_empty());
+            self.rebuild_world();
+        }
+    }
+
+    /// The window under her feet, and whether she stands on an element of it.
+    fn window_under(&self) -> Option<(u64, bool)> {
+        match self.body.surface? {
+            Surface::Window(id) => Some((id, false)),
+            Surface::Ui(_) => {
+                let p = &self.world.platforms[self.body.platform(&self.world)?];
+                self.world.desk.windows.get(p.z).map(|w| (w.id, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// Keep away from the element the user clicked or types in: the ones near the last click (or,
+    /// without one, the pointer) while typing are no ledges, and if she is on one she moves off.
+    fn touch_ui(&mut self, input: &Input, typing: bool, clicked: bool) {
+        if self.ui.is_empty() {
+            return;
+        }
+        if clicked {
+            self.ui_touch = Some((input.cursor, input.now + 10.0));
+        } else if typing {
+            let at = self.ui_touch.map_or(input.cursor, |t| t.0);
+            self.ui_touch = Some((at, input.now + 20.0));
+        }
+        if self.ui_touch.is_some_and(|t| t.1 < input.now) {
+            self.ui_touch = None;
+        }
+        let pad = 14.0 * self.body.scale.x;
+        let touched = self.ui_touch.map_or_else(Vec::new, |(p, _)| ids_near(&self.world.desk, &self.ui, p, pad));
+        let here = match self.body.surface {
+            Some(Surface::Ui(id)) => Some(id),
+            _ => None,
+        };
+        // The one she stands on stays until she has left it.
+        let block: Vec<u64> = touched.iter().copied().filter(|i| Some(*i) != here).collect();
+        self.ui_touched = touched;
+        if block != self.ui_block {
+            self.ui_block = block;
             self.rebuild_world();
         }
     }
@@ -767,8 +837,8 @@ impl Cat {
             && !self.asleep
             && !matches!(kind, Kind::Sleep | Kind::Nap | Kind::NapTogether | Kind::Petted | Kind::Held | Kind::Startle | Kind::Eat | Kind::InBox | Kind::Swat);
         if moved && free && !matches!(kind, Kind::Ride | Kind::HopOff) {
-            if let Some(Surface::Window(id)) = self.body.surface {
-                if self.drag.0 <= interact::TOO_FAST {
+            if let Some((id, on_ui)) = self.window_under() {
+                if self.drag.0 <= interact::TOO_FAST && !on_ui {
                     let a = Box::new(Ride::new(id));
                     self.set_act(a, input.now);
                 } else if self.brain.since(Kind::HopOff, input.now) > 30.0 {
@@ -914,6 +984,8 @@ impl Cat {
         }
         self.button_was = input.button;
         let typing = input.keys < 2.0;
+        let clicked = self.last_click == input.now;
+        self.touch_ui(input, typing, clicked);
         if typing && self.playing() && !self.just_started(input.now) {
             self.end_play();
         }
@@ -1010,7 +1082,8 @@ impl Cat {
         if typing && self.avoid_cd <= 0.0 && self.brain.act.calm() && self.body.on_ground() && !self.body.busy_moving() && !self.asleep {
             let near = (input.cursor - self.body.pos).len() / s < 35.0;
             let on_busy = self.body.platform(&self.world).is_some_and(|i| self.world.platforms[i].busy);
-            if near || on_busy {
+            let on_touched = matches!(self.body.surface, Some(Surface::Ui(id)) if self.ui_touched.contains(&id));
+            if near || on_busy || on_touched {
                 self.avoid_cd = 20.0;
                 self.set_act(Box::new(crate::brain::Avoid::new()), input.now);
             }

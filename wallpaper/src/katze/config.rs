@@ -54,6 +54,11 @@ pub struct Config {
     pub push_pointer: bool,
     /// The person has been told what that was, the first time it happened ("zeiger_erklaert").
     pub push_explained: bool,
+    /// She may walk on elements inside other programs (a browser's tab strip and toolbar), read
+    /// as rectangles and roles only (stored as "programm_elemente"). Off unless switched on.
+    pub ui_elements: bool,
+    /// Programs she never reads, by name without ".exe" ("programm_ausnahmen", comma separated).
+    pub ui_excluded: Vec<String>,
     // ---- AI, everything off by default -------------------------------------------------------
     /// Stage 1: a local language model (Ollama) sees only metadata.
     pub ai_local: bool,
@@ -101,6 +106,8 @@ impl Default for Config {
             hotkey: true,
             push_pointer: true,
             push_explained: false,
+            ui_elements: false,
+            ui_excluded: Vec::new(),
             ai_local: false,
             ai_local_model: "auto".into(),
             ai_local_url: "http://127.0.0.1:11434".into(),
@@ -183,6 +190,8 @@ impl Config {
                 // Anything that is not clearly "yes" leaves the pointer alone.
                 "zeiger_schubsen" => c.push_pointer = on(v),
                 "zeiger_erklaert" => c.push_explained = on(v),
+                "programm_elemente" => c.ui_elements = on(v),
+                "programm_ausnahmen" => c.ui_excluded = v.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect(),
                 "ki_lokal" => c.ai_local = on(v),
                 "ki_lokal_modell" => c.ai_local_model = v.to_string(),
                 "ki_lokal_adresse" => c.ai_local_url = v.trim_end_matches('/').to_string(),
@@ -236,6 +245,8 @@ impl Config {
         kv("tastenkuerzel", word(self.hotkey));
         kv("zeiger_schubsen", word(self.push_pointer));
         kv("zeiger_erklaert", word(self.push_explained));
+        kv("programm_elemente", word(self.ui_elements));
+        kv("programm_ausnahmen", &self.ui_excluded.join(","));
         kv("ki_lokal", word(self.ai_local));
         kv("ki_lokal_modell", &self.ai_local_model);
         kv("ki_lokal_adresse", &self.ai_local_url);
@@ -358,6 +369,18 @@ zeiger_erklaert=an");
         assert!(!back.push_pointer && back.push_explained);
         assert!(!Config::parse("zeiger_schubsen=nein").push_pointer);
         assert!(!Config::parse("zeiger_schubsen=vielleicht").push_pointer, "in doubt: off");
+    }
+
+    #[test]
+    fn reading_other_programs_is_off_until_switched_on() {
+        let d = Config::parse("name=Minka");
+        assert!(!d.ui_elements && d.ui_excluded.is_empty());
+        assert!(!Config::parse("programm_elemente=vielleicht").ui_elements, "in doubt: off");
+        let c = Config::parse("programm_elemente=an\nprogramm_ausnahmen= chrome, keepass ,,");
+        assert!(c.ui_elements);
+        assert_eq!(c.ui_excluded, ["chrome", "keepass"]);
+        let back = Config::parse(&c.to_text());
+        assert!(back.ui_elements && back.ui_excluded == c.ui_excluded);
     }
 
     #[test]
