@@ -424,7 +424,13 @@ impl Body {
             }
             _ => return,
         }
-        if let Some(Surface::Window(id)) = self.surface {
+        // The window she is on (or the one an element she is on belongs to) moved: ride along.
+        let ridden = match self.surface {
+            Some(Surface::Window(id)) => Some(id),
+            Some(Surface::Ui(_)) => old.platform_at(self.pos).and_then(|i| old.desk.windows.get(old.platforms[i].z)).map(|w| w.id),
+            _ => None,
+        };
+        if let Some(id) = ridden {
             let before = old.desk.windows.iter().find(|w| w.id == id).map(|w| v2(w.rect.l, w.rect.t));
             let after = new.desk.windows.iter().find(|w| w.id == id).map(|w| v2(w.rect.l, w.rect.t));
             if let (Some(a), Some(b)) = (before, after) {

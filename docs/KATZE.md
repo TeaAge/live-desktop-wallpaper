@@ -292,6 +292,38 @@ Every half minute she asks Windows where the icons are, nothing else: no names, 
 nothing is selected or moved. If Windows does not say, or desktop icons are hidden, she ignores
 them.
 
+**Elements inside programs** (off by default, see below)
+
+When you switch on „The cat may walk on elements inside programs“ in her menu, she can also walk
+on the tab strip, the address bar, the toolbar and the buttons of a Chromium-based browser (Chrome,
+Edge, Brave, Opera, Vivaldi) and of File Explorer. She walks along a strip, makes small hops
+between neighbouring buttons, jumps from the toolbar up to the tab strip and drops down to the
+page. If an element moves, vanishes or the window is resized she is startled and drops to where
+she can stand; if you move the window she rides along. She keeps away from the element you just
+clicked or are typing in: it is no place to stand for ten seconds after a click and twenty after
+the last key, and if she is on it she walks off.
+
+What is read, and what is not:
+
+- Through Windows' UI Automation, read only, she asks for **four things per element**: its
+  rectangle, its kind (tab, tab strip, toolbar, button, text box, header, status bar) and whether
+  it is off screen, enabled or a password box. At most 200 elements, nine levels deep, 400 ms.
+- She never asks for names, texts, values, addresses or tab titles, never clicks, focuses,
+  scrolls or types into anything, and her window stays click-through. Nothing is written to disk,
+  sent anywhere or given to the AI; it stays in memory for the moment.
+- The page itself is not walked, password boxes and everything inside them are skipped, as are
+  disabled and off-screen elements. Private windows (Incognito, InPrivate) are skipped: the
+  window title is only checked for those words and never kept. Programs in the exclusion list
+  (`programm_ausnahmen`) and all programs other than the browsers and Explorer above are not read.
+- Only the one window she is on or next to is looked at, about once a second (every three seconds
+  while it does not change), never while she rests or sleeps, with the battery saver on, over
+  fullscreen programs, while the screen is locked or she is in her basket. There is no detection
+  of screen sharing; nothing read is ever shown, only where she stands.
+- If a program shows nothing useful, or anything fails, she walks on its window edge as before.
+- A side effect of the system: Chromium browsers switch on their accessibility support as soon as
+  any program asks through UI Automation, which can cost the browser a little speed.
+- On Linux this is not built yet (it needs AT-SPI); she sees only window edges there.
+
 **The mouse pointer** (while you pause, with the pointer nearby; she already watches it)
 
 - stalks it while it rests, and pounces,
@@ -447,6 +479,8 @@ Her icon's menu contains the main settings. They are stored in
 | `tastenkuerzel` | `an`, `aus` | Ctrl+Alt+K (Strg+Alt+K) |
 | `zeiger_schubsen` | `an`, `aus` | Whether she may push the mouse pointer a little now and then ([the swat](#the-swat)); `an` if missing |
 | `zeiger_erklaert` | `an`, `aus` | Set once the first push has been explained |
+| `programm_elemente` | `an`, `aus` | Whether she may walk on elements inside other programs (rectangles and kinds only, see [Elements inside programs](#with-the-things-on-your-screen)); `aus` if missing |
+| `programm_ausnahmen` | names, comma separated | Programs she never reads, without `.exe` (for example `chrome,explorer`) |
 | `ki_…` | | See below |
 
 Other files in the same folder: `katze-gedaechtnis.txt` (mood, needs, preferences),

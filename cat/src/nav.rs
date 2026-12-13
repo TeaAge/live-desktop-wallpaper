@@ -71,7 +71,7 @@ impl Graph {
             let s = w.desk.monitors.get(pa.monitor).map(|m| m.scale).unwrap_or(2.4);
             let margin = 9.0 * s;
             for (b, pb) in ps.iter().enumerate() {
-                if a == b {
+                if a == b || !crate::ui::linkable(pa, pb) {
                     continue;
                 }
                 let dy = pb.y - pa.y; // > 0: b is lower
@@ -243,7 +243,7 @@ fn big_jump_links(w: &World, reach: Reach, links: &mut Vec<Link>) {
         let margin = 9.0 * s;
         for (b, pb) in w.platforms.iter().enumerate() {
             let rise = pa.y - pb.y;
-            if a == b || rise <= reach.up * s || rise > reach.big * s || matches!(pb.surface, Surface::Icon(_)) {
+            if a == b || rise <= reach.up * s || rise > reach.big * s || matches!(pb.surface, Surface::Icon(_)) || !crate::ui::linkable(pa, pb) {
                 continue;
             }
             let height = rise / s;

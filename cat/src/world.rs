@@ -91,6 +91,8 @@ pub enum Surface {
     Icon(u32),
     /// The branch of a fully grown tree beside a high window (see `tree`), by the tree's id.
     Tree(u32),
+    /// The top edge of an element inside a program window (see `ui`), by a stable id.
+    Ui(u64),
 }
 
 /// A horizontal stretch the cat can stand on.
@@ -122,7 +124,7 @@ impl Platform {
 }
 
 /// Remove `[a, b)` from a set of disjoint intervals.
-fn cut(spans: &mut Vec<(f32, f32)>, a: f32, b: f32) {
+pub(crate) fn cut(spans: &mut Vec<(f32, f32)>, a: f32, b: f32) {
     let mut out = Vec::with_capacity(spans.len() + 1);
     for &(x0, x1) in spans.iter() {
         if b <= x0 || a >= x1 {

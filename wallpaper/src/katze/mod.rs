@@ -19,6 +19,8 @@ mod bubble;
 #[cfg(any(windows, target_os = "linux"))]
 mod dragon;
 #[cfg(any(windows, target_os = "linux"))]
+mod elements;
+#[cfg(any(windows, target_os = "linux"))]
 mod host;
 #[cfg(any(windows, target_os = "linux"))]
 mod ki;

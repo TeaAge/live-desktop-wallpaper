@@ -1825,7 +1825,7 @@ pub fn pick_spot(c: &mut Ctx, why: Purpose) -> Option<Goal> {
             continue;
         }
         let s = c.w.desk.monitors.get(p.monitor).map(|m| m.scale).unwrap_or(2.4);
-        let inset = 22.0 * s;
+        let inset = if matches!(p.surface, Surface::Ui(_)) { 5.0 * s } else { 22.0 * s };
         if p.width() < inset * 2.0 + 10.0 {
             continue;
         }
@@ -1856,6 +1856,9 @@ pub fn pick_spot(c: &mut Ctx, why: Purpose) -> Option<Goal> {
                 }
                 Purpose::Explore => {
                     score += if is_floor { 0.0 } else { 0.35 };
+                    if matches!(p.surface, Surface::Ui(_)) {
+                        score += 0.2;
+                    }
                     score += clamp01(dist / 300.0) * 0.5;
                     if p.monitor != c.w.monitor_at(c.body.pos).unwrap_or(0) {
                         score += 0.4;
