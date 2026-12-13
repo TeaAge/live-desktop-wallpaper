@@ -15,6 +15,17 @@ Exceptions, because changing them would break things that already exist:
 - Older documents and commit history that are in German can stay until they are translated;
   edits to them should not mix languages within a section.
 
+## Replies: use ASD-STE100 only
+
+Write all replies to the owner in ASD-STE100 (Simplified Technical English). Do this even when
+the owner writes in German.
+
+- Use short sentences. Write one instruction in each sentence.
+- Use the approved words of ASD-STE100 and use each word in its approved meaning.
+- Use the active voice and the simple tenses.
+- Do not use idioms or slang.
+- Keep code, file names, commands and setting keys as they are.
+
 ## Future plans: GitHub issues labelled `future`
 
 Ideas and plans for later live as GitHub issues with the label `future`. Before larger work, look
