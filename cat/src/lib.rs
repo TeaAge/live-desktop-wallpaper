@@ -44,6 +44,7 @@ pub mod sprites;
 pub mod together;
 pub mod toys;
 pub mod typing;
+pub mod ui;
 pub mod unpng;
 pub mod voice;
 pub mod world;

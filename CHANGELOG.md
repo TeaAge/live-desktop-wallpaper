@@ -13,6 +13,80 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-13
+
+- **The cat walks on elements inside browsers and File Explorer** (#36, branch
+  `issue-36-ui-elements`, first supported case; Linux and other programs are open). Until now a
+  window was one flat surface. With the new setting she can also stand on the tab strip, the
+  toolbar, the address bar and the buttons of Chromium-based browsers (Chrome, Edge, Brave, Opera,
+  Vivaldi) and of File Explorer.
+  - *Pure part (`cat/`):* new `cat/src/ui.rs`. The host passes plain data per window
+    (`UiWindow`: window id, its frame at the time of the read, and `UiElement`s of rectangle and
+    `UiRole` only: TabStrip, Tab, Toolbar, Button, Edit, ControlBar, Header). `World::set_ui`
+    turns the good ones into platforms with the new `Surface::Ui(u64)`: wide enough, thin, not a
+    hair, inside the window and below its edge, room above within the monitor, not under a window
+    in front, not over the caption buttons; the same level over the same stretch counts once; at
+    most 14 per window and 20 in all (the way-finding looks at every pair). An element becomes a
+    ledge only after it was in two reads in a row (flickering ones never count). Ids come from the
+    role and the place inside the window, so they survive moving the window; elements move along
+    with a moved window and are not used after a resize until read again. `nav.rs`: one call to
+    `ui::linkable` in the pair loop: elements link only to their own window (its top and other
+    elements), and from an element only downwards to anything else (drop to the page); walking,
+    small hops between buttons and the jump from toolbar to tab strip come from the existing link
+    rules. `Cat::set_ui` (like `set_icons`), `Body::rehome` lets her ride along with the window
+    when she stands on an element, a fast drag makes her hop off (as for a window top), an element
+    that vanishes under her makes her drop startled to what is below. While the user clicks (10 s)
+    or types (20 s after the last key) the elements near the click, or near the pointer if there
+    was no click, are no ledges, and if she stands on one she walks off (`Avoid`). Small ledges
+    may be picked as spots (a button), and `Explore` likes them a little.
+  - *Windows reading:* new `wallpaper/src/katze/windows/ui.rs`, hand-declared COM (no new
+    dependency): `CoCreateInstance` of `CUIAutomation`, `ElementFromHandleBuildCache`, the control
+    view tree walker with a cache request of bounding rectangle, control type, enabled, off-screen
+    and password flag. Nothing else is asked: no name, value, text, address or title. The walk does
+    not enter documents, lists or trees, stops at 9 levels, 400 elements visited, 200 kept and
+    400 ms, and skips password boxes, disabled and off-screen elements. Only the programs on a
+    short list are read (the browsers above and `explorer`), never the ones in the user's
+    exclusion list, never windows whose title says Incognito, InPrivate and the like (the title is
+    only looked at and not kept). It runs on a worker thread that owns COM and the automation
+    object (every interface is released on drop), asks one question at a time and ends after a
+    quiet minute. Failure of any step means no elements. `battery_saver()` uses
+    `GetSystemPowerStatus` (already declared).
+  - *Host (shared):* new `wallpaper/src/katze/elements.rs`: only the window she is on or next to
+    (and that has a top she can stand on), at most every second (every three seconds once two
+    reads were equal), not while she rests or sleeps, not in battery saver, fullscreen, away,
+    hidden or while she is in the cat house; elements are kept per window id and dropped when the
+    window is closed, resized or the data is 30 s old; companion cats get the same data. The cost
+    is logged every 30 reads in `katze.log`. There is no screen-sharing detector in the code base,
+    so none is used; nothing read is displayed or stored, only where she stands.
+  - *Setting:* `katze.ini` keys `programm_elemente` (off by default) and `programm_ausnahmen`
+    (program names, comma separated); menu entry „Katze darf auf Elementen in Programmen laufen“
+    / "The cat may walk on elements inside programs" with a one-line explanation (only rectangles
+    and roles, never content), left out where `sys::ui::AVAILABLE` is false (Linux).
+  - *Linux:* `katze/linux/ui.rs` with `AVAILABLE = false` and a `Reader` that never answers
+    (AT-SPI is open); `docs/PLATFORMS.md` and `docs/KATZE.md` describe it.
+  - *Files:* `cat/src/ui.rs` (new), `cat/src/{world,nav,sim,body,brain,lib}.rs` (small additions),
+    `cat/examples/browser.rs` (new), `wallpaper/src/katze/{elements,config,host,mod}.rs`,
+    `wallpaper/src/katze/{windows,linux}/{ui,mod}.rs`, `docs/KATZE.md`, `docs/PLATFORMS.md`.
+  - *Measured:* a read of a real Chromium-based (Electron) window with 59 elements (11 tabs, a tab
+    strip, 4 toolbars, 41 buttons, an edit field) took 146 ms for the first read and 56 to 72 ms
+    for the next ones, on the worker thread (never on the cat's frame), so at most about 6 % of
+    one core at the busiest rate of one read a second and nothing while she rests or the setting
+    is off. The planner with the browser layout (14 ledges) builds the graph and plans a path in
+    well under a millisecond (`the_planner_stays_cheap_with_many_ledges`).
+  - *Tests:* `cat/src/ui.rs` (ledges of at least three kinds, tiny/tall/covered/blocked/new
+    elements left out, elements follow a moved window and vanish on resize, a way onto the tab
+    strip, along the toolbar, between three kinds and down, no links across windows, cost; with a
+    `Cat`: she uses elements, and when they all vanish she is never left standing in the air, and
+    she keeps away from the element that was clicked), `wallpaper` role/password/private
+    title/exclusion tests, config round trip, target choice, and an ignored test that reads the
+    foreground window and prints only counts and roles (`cargo test reads_the_foreground_window --
+    --ignored --nocapture`). The `cat` example `browser` renders a browser-like window with tabs,
+    toolbar and buttons and the tour; the frames were looked at.
+  - *Open:* other browsers (Firefox) and programs (editors, Electron apps), elements inside the
+    page (video control bars; the page is not walked), Linux (AT-SPI), screen-sharing detection,
+    reacting to a click when she is not typing beyond leaving the clicked element, and tuning how
+    often she chooses elements.
+
 ### 2026-12-12
 
 - **Cats keep apart, nap together, groom each other and play chase** (#11, branch

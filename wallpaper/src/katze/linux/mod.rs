@@ -13,6 +13,7 @@ pub mod chat;
 mod desk;
 pub mod hand;
 pub mod icons;
+pub mod ui;
 mod popup;
 mod sound;
 mod sprite;

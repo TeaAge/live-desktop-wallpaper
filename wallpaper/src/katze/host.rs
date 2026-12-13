@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::config::{self, Config, COMPANION_SLOTS, SIZE_CHOICES};
 use super::dragon::DragonHost;
+use super::elements::Elements;
 use super::ki::{self, Ki};
 use super::slide::SlideHost;
 use super::sys::{self, hand, house, icons, DeskWatch, Shell, Sprite};
@@ -53,6 +54,7 @@ pub const ID_TREAT: u32 = 20;
 pub const ID_CALL: u32 = 21;
 pub const ID_HIDE: u32 = 22;
 const ID_PUSH: u32 = 23;
+const ID_UI: u32 = 24;
 const ID_SIZE: u32 = 100;
 const ID_COAT: u32 = 120;
 const ID_SENS: u32 = 140;
@@ -574,6 +576,8 @@ struct App {
     last_icons: Instant,
     /// An answer about the desktop icons that is still on its way.
     icons_coming: Option<Receiver<Vec<Icon>>>,
+    /// Elements inside other programs (rectangles and roles), when the person allows it.
+    elements: Elements,
 }
 
 /// `--katze`: her own process. `--katze --beenden` (or `--quit`) sends her away for good.
@@ -725,6 +729,7 @@ impl App {
             // The first look comes a few seconds after the start.
             last_icons: Instant::now() - (ICONS_EVERY - Duration::from_secs(5)),
             icons_coming: None,
+            elements: Elements::new(),
         };
         app.refresh_icon();
         app.refresh_companions();
@@ -908,6 +913,20 @@ impl App {
         }
     }
 
+    /// The layout of the program she is on or next to, if the person allowed it (see `elements`).
+    fn look_at_elements(&mut self) {
+        let may = !(self.input.fullscreen || self.input.away || self.cat.hidden || self.handoff.is_some());
+        if let Some(sets) = self.elements.tick(&self.cfg, &self.cat, may) {
+            self.cat.set_ui(&sets);
+            for c in &mut self.companions {
+                c.cat.set_ui(&sets);
+            }
+        }
+        if let Some(note) = self.elements.note.take() {
+            log(&note);
+        }
+    }
+
     /// Where the desktop icons are: asked now and then, and only while she is out to see them.
     fn look_for_icons(&mut self) {
         match self.icons_coming.as_ref().map(Receiver::try_recv) {
@@ -950,6 +969,7 @@ impl App {
                 self.refresh_theme();
             }
             self.look_for_icons();
+            self.look_at_elements();
         }
         let visible = self.cat.opacity() > 0.0 || !(self.input.fullscreen || self.input.away || self.cat.hidden);
         let since = self.last_sense.elapsed();
@@ -1753,6 +1773,10 @@ impl App {
         root.separator();
         root.item(ID_PUSH, tr("Katze darf den Mauszeiger schubsen", "The cat may push the mouse pointer"), c.push_pointer, false);
         root.label(tr("Selten und nur ein Stück, nie beim Klicken, Tippen oder Spielen", "Rarely and only a little, never while you click, type or play"));
+        if sys::ui::AVAILABLE {
+            root.item(ID_UI, tr("Katze darf auf Elementen in Programmen laufen", "The cat may walk on elements inside programs"), c.ui_elements, false);
+            root.label(tr("Liest nur Rechtecke und Rollen (Tabs, Leisten, Knöpfe), nie Inhalte", "Reads only rectangles and roles (tabs, bars, buttons), never content"));
+        }
         root.separator();
 
         let mut set = Menu::new();
@@ -1913,6 +1937,10 @@ impl App {
             }
             ID_STOP_PLAY => {
                 self.cat.event(Event::StopPlay, &input);
+            }
+            ID_UI => {
+                c.ui_elements = !c.ui_elements;
+                self.apply(c, true);
             }
             ID_PUSH => {
                 c.push_pointer = !c.push_pointer;
