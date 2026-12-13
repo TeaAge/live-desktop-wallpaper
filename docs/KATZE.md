@@ -292,7 +292,7 @@ Every half minute she asks Windows where the icons are, nothing else: no names, 
 nothing is selected or moved. If Windows does not say, or desktop icons are hidden, she ignores
 them.
 
-**Elements inside programs** (off by default, see below)
+**Elements inside programs** (on by default; can be switched off in the menu, see below)
 
 When you switch on „The cat may walk on elements inside programs“ in her menu, she can also walk
 on the tab strip, the address bar, the toolbar and the buttons of a Chromium-based browser (Chrome,
@@ -479,7 +479,7 @@ Her icon's menu contains the main settings. They are stored in
 | `tastenkuerzel` | `an`, `aus` | Ctrl+Alt+K (Strg+Alt+K) |
 | `zeiger_schubsen` | `an`, `aus` | Whether she may push the mouse pointer a little now and then ([the swat](#the-swat)); `an` if missing |
 | `zeiger_erklaert` | `an`, `aus` | Set once the first push has been explained |
-| `programm_elemente` | `an`, `aus` | Whether she may walk on elements inside other programs (rectangles and kinds only, see [Elements inside programs](#with-the-things-on-your-screen)); `aus` if missing |
+| `programm_elemente` | `an`, `aus` | Whether she may walk on elements inside other programs (rectangles and kinds only, see [Elements inside programs](#with-the-things-on-your-screen)); `an` if missing |
 | `programm_ausnahmen` | names, comma separated | Programs she never reads, without `.exe` (for example `chrome,explorer`) |
 | `ki_…` | | See below |
 

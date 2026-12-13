@@ -13,7 +13,20 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+## 1.4.7 (released 2026-12-13)
+
+Tag `v1.4.7` from `v1.2`. User notes are in `packaging/release-notes/v1.4.7.md`.
+
 ### 2026-12-13
+
+- **Release 1.4.7.** Version 1.4.7 in `wallpaper/Cargo.toml` and `Cargo.lock`, and the release
+  notes. Built and published by the release workflow from the tag.
+
+- **Walking on elements inside programs is on by default** (#36, committed on `v1.2`, owner's
+  decision). `programm_elemente` in `katze.ini` now defaults to `an`: a missing key means on, so
+  existing installations get it too; `programm_elemente=aus` or the tray item switches it off.
+  An unreadable value still means off. `wallpaper/src/katze/config.rs` (default and the config
+  test, now `reading_other_programs_is_on_until_switched_off`), `docs/KATZE.md`.
 
 - **The cat reaches any window on her own: a big athletic jump and a growing tree** (#34, branch
   `issue-34-high-windows`). A window floating high with nothing beneath it was unreachable. Two new
@@ -104,7 +117,7 @@ code. Releases are listed newest first. Changes made after the last release are 
     window is closed, resized or the data is 30 s old; companion cats get the same data. The cost
     is logged every 30 reads in `katze.log`. There is no screen-sharing detector in the code base,
     so none is used; nothing read is displayed or stored, only where she stands.
-  - *Setting:* `katze.ini` keys `programm_elemente` (off by default) and `programm_ausnahmen`
+  - *Setting:* `katze.ini` keys `programm_elemente` (off by default at first; on by default since the entry above) and `programm_ausnahmen`
     (program names, comma separated); menu entry „Katze darf auf Elementen in Programmen laufen“
     / "The cat may walk on elements inside programs" with a one-line explanation (only rectangles
     and roles, never content), left out where `sys::ui::AVAILABLE` is false (Linux).

@@ -58,7 +58,7 @@ pub struct Config {
     /// The person has been told what that was, the first time it happened ("zeiger_erklaert").
     pub push_explained: bool,
     /// She may walk on elements inside other programs (a browser's tab strip and toolbar), read
-    /// as rectangles and roles only (stored as "programm_elemente"). Off unless switched on.
+    /// as rectangles and roles only (stored as "programm_elemente"). On unless switched off.
     pub ui_elements: bool,
     /// Programs she never reads, by name without ".exe" ("programm_ausnahmen", comma separated).
     pub ui_excluded: Vec<String>,
@@ -110,7 +110,7 @@ impl Default for Config {
             hotkey: true,
             push_pointer: true,
             push_explained: false,
-            ui_elements: false,
+            ui_elements: true,
             ui_excluded: Vec::new(),
             ai_local: false,
             ai_local_model: "auto".into(),
@@ -387,9 +387,10 @@ zeiger_erklaert=an");
     }
 
     #[test]
-    fn reading_other_programs_is_off_until_switched_on() {
+    fn reading_other_programs_is_on_until_switched_off() {
         let d = Config::parse("name=Minka");
-        assert!(!d.ui_elements && d.ui_excluded.is_empty());
+        assert!(d.ui_elements && d.ui_excluded.is_empty());
+        assert!(!Config::parse("programm_elemente=aus").ui_elements);
         assert!(!Config::parse("programm_elemente=vielleicht").ui_elements, "in doubt: off");
         let c = Config::parse("programm_elemente=an\nprogramm_ausnahmen= chrome, keepass ,,");
         assert!(c.ui_elements);
