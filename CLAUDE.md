@@ -15,16 +15,27 @@ Exceptions, because changing them would break things that already exist:
 - Older documents and commit history that are in German can stay until they are translated;
   edits to them should not mix languages within a section.
 
-## Replies: use ASD-STE100 only
+## Writing style: use ASD-STE100 everywhere
 
-Write all replies to the owner in ASD-STE100 (Simplified Technical English). Do this even when
-the owner writes in German.
+Write all text in ASD-STE100 (Simplified Technical English). This rule applies to:
+
+- replies to the owner (also when the owner writes in German)
+- GitHub issues, pull requests and review comments
+- commit messages
+- documents, notes and explanations in the repository (`README.md`, `docs/`, and so on)
+- code comments
+
+Rules:
 
 - Use short sentences. Write one instruction in each sentence.
 - Use the approved words of ASD-STE100 and use each word in its approved meaning.
 - Use the active voice and the simple tenses.
 - Do not use idioms or slang.
 - Keep code, file names, commands and setting keys as they are.
+
+The exceptions of the "Language" section stay valid: user-facing program texts stay bilingual,
+and older German documents stay until someone translates them. When you translate or change
+them, use ASD-STE100.
 
 ## Future plans: GitHub issues labelled `future`
 
