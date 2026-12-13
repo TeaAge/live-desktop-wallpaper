@@ -6,8 +6,8 @@
 use crate::anim::Gait;
 use crate::math::*;
 use crate::model::{project, view_rot, Placement};
-use crate::nav::{Graph, Link, LinkKind};
-use crate::rig::{Ear, Pose};
+use crate::nav::{Graph, Link, LinkKind, Reach};
+use crate::rig::{Ear, Pose, HL, HR};
 use crate::rng::Rng;
 use crate::world::{Surface, World};
 
@@ -38,6 +38,9 @@ pub enum Motion {
     /// On the side of a window: x of the edge, feet height, the window's left side or not,
     /// going down or not, and where it ends.
     Climb { x: f32, y: f32, left: bool, down: bool, end: f32, then: V2, pull: f32 },
+    /// After a big jump: hanging by the front paws at `at` (the body's ground point), then either
+    /// scrambling up to `then` or, if she misses, slipping off and dropping.
+    Scramble { at: V2, then: V2, t: f32, miss: bool },
     /// Held by the scruff at the cursor.
     Held { swing: f32, swing_v: f32, last: V2, vel: V2, t: f32 },
 }
@@ -100,6 +103,15 @@ pub struct Body {
     held_now: bool,
     /// She gave up waiting and turned away (cleared by the reader).
     pub gave_way: bool,
+    /// Her limits and boldness for planning (the cat sets them).
+    pub reach: Reach,
+    /// Seconds before she tries a big jump again after missing one, and how often she missed.
+    pub big_cool: f32,
+    big_miss: u8,
+    /// The big jump in progress will miss the edge.
+    will_miss: bool,
+    /// The tree whose trunk she is climbing.
+    tree: Option<u32>,
 }
 
 /// Another animal on her surface that she must not walk through.
@@ -153,6 +165,11 @@ impl Body {
             held_back: 0.0,
             held_now: false,
             gave_way: false,
+            reach: Reach::default(),
+            big_cool: 0.0,
+            big_miss: 0,
+            will_miss: false,
+            tree: None,
         }
     }
 
@@ -202,6 +219,7 @@ impl Body {
                 let (o, _) = project(&pl, &r, v3(0.0, 0.0, 0.0));
                 pl.pos = v2(x, y) - o;
             }
+            Motion::Scramble { .. } => {}
             Motion::Held { .. } => {
                 pl.pos = v2(0.0, 0.0);
                 let r = view_rot(&pl);
@@ -365,8 +383,46 @@ impl Body {
 
     /// The desktop changed: ride along with a moved window, or fall if the ground is gone.
     pub fn rehome(&mut self, old: &World, new: &World) {
-        if !matches!(self.motion, Motion::Ground) {
-            return;
+        match self.motion {
+            Motion::Ground => {
+                // Crouching for a big jump at a window that has gone: she gives it up.
+                if let Some((l, JumpPhase::Prep { .. })) = self.jump {
+                    let target = old.platforms.get(l.to).map(|p| v2(l.x1, p.y));
+                    if l.kind == LinkKind::BigJump && target.is_none_or(|at| new.platform_at(at).is_none()) {
+                        self.stop();
+                        self.jump = None;
+                        self.stuck = true;
+                    }
+                }
+            }
+            // Up a tree whose window moved or closed: she lets go.
+            Motion::Climb { x, y, .. } if self.tree.is_some() => {
+                if !new.platforms.iter().any(|p| Some(p.surface) == self.tree.map(Surface::Tree)) {
+                    self.drop_from(v2(x, y));
+                }
+                return;
+            }
+            // Hanging at an edge that is no longer there.
+            Motion::Scramble { then, .. } => {
+                if new.platform_at(then).is_none() {
+                    self.drop_from(self.pos);
+                }
+                return;
+            }
+            // In flight towards a window that has gone: no landing in mid-air, she falls.
+            Motion::Air { vel, to: Some(_), t, len, .. } if self.jump.is_some_and(|(l, _)| l.kind == LinkKind::BigJump) => {
+                if let Some((l, _)) = self.jump {
+                    let target = old.platforms.get(l.to).map(|p| v2(l.x1, p.y));
+                    if target.is_none_or(|at| new.platform_at(at).is_none()) {
+                        self.stop();
+                        self.jump = None;
+                        self.motion = Motion::Air { vel, to: None, t, len, startled: true };
+                        self.fell = true;
+                    }
+                }
+                return;
+            }
+            _ => return,
         }
         if let Some(Surface::Window(id)) = self.surface {
             let before = old.desk.windows.iter().find(|w| w.id == id).map(|w| v2(w.rect.l, w.rect.t));
@@ -389,7 +445,7 @@ impl Body {
                 if let Some(goal) = self.goal {
                     if self.jump.is_none() {
                         self.path.clear();
-                        let g = Graph::build(new, Default::default());
+                        let g = Graph::build(new, self.reach);
                         if let Some(to) = find_platform(new, goal) {
                             if let Some(path) = g.path(new, i, self.pos.x, to, goal.at.x) {
                                 self.path = path;
@@ -415,6 +471,17 @@ impl Body {
         }
     }
 
+    /// Let go at `at` and fall (the window or tree she was on has gone).
+    fn drop_from(&mut self, at: V2) {
+        self.stop();
+        self.jump = None;
+        self.tree = None;
+        self.surface = None;
+        self.pos = at;
+        self.motion = Motion::Air { vel: v2(0.0, -20.0 * self.scale.x), to: None, t: 0.0, len: 0.0, startled: true };
+        self.fell = true;
+    }
+
     /// Advance; returns the posture overlay for jumps, climbing and dangling.
     pub fn update(&mut self, dt: f32, w: &World, rng: &mut Rng) -> Overlay {
         self.time += dt;
@@ -423,6 +490,7 @@ impl Body {
         let s = self.scale.x;
         self.bias = 0.22 + 0.12 * wander(self.time * 0.02, 0xB1A5);
         self.landed += dt;
+        self.big_cool = (self.big_cool - dt).max(0.0);
         let mut ov = Overlay::default();
         match self.motion {
             Motion::Ground => {
@@ -436,8 +504,10 @@ impl Body {
                 vel.y += G * s * dt;
                 let next = self.pos + vel * dt;
                 // Body follows the flight path a little (nose up rising, down falling).
-                let tilt = (-vel.y / (vel.x.abs() + 200.0 * s)).atan() * 0.45 * if to.is_some() { 1.0 } else { 0.4 };
-                self.pitch.step(tilt.clamp(-0.6, 0.6), 0.12, dt);
+                let big = self.jump.is_some_and(|(l, _)| l.kind == LinkKind::BigJump);
+                let tilt = (-vel.y / (vel.x.abs() + 200.0 * s)).atan() * if big { 0.8 } else { 0.45 } * if to.is_some() { 1.0 } else { 0.4 };
+                let lim = if big { 1.1 } else { 0.6 };
+                self.pitch.step(tilt.clamp(-lim, lim), 0.12, dt);
                 let progress = if len > 0.0 { t / len } else { 0.5 };
                 ov.pose = Some(if to.is_some() { flight_pose(progress, vel.y) } else { fall_pose(t) });
                 ov.settle = Some(0.25);
@@ -465,14 +535,29 @@ impl Body {
                     let floor = w.platform_below(v2(x, w.bounds.t), 1e6).map(|i| w.platforms[i].y).unwrap_or(w.bounds.b);
                     landed = Some(v2(x, floor));
                 }
-                if let Some(at) = landed {
+                // A big jump ends hanging from the edge, not standing.
+                let grab = match (landed, self.jump) {
+                    (Some(at), Some((l, _))) if l.kind == LinkKind::BigJump && to == Some(at) => Some((at, l)),
+                    _ => None,
+                };
+                if let Some((at, l)) = grab {
+                    let then = v2(l.x1, w.platforms.get(l.to).map(|p| p.y).unwrap_or(at.y));
+                    self.pos = at;
+                    self.speed = 0.0;
+                    self.surface = None;
+                    self.motion = Motion::Scramble { at, then, t: 0.0, miss: self.will_miss };
+                } else if let Some(at) = landed {
                     self.pos = at;
                     self.motion = Motion::Ground;
                     self.land_force = (vel.y / (s * 600.0)).clamp(0.2, 1.0);
                     self.landed = 0.0;
                     self.surface = w.platform_at(at).map(|i| w.platforms[i].surface);
                     if let Some((link, _)) = self.jump.take() {
-                        if !self.path.is_empty() && self.path[0] == link {
+                        if link.kind == LinkKind::BigJump {
+                            // Landed somewhere else than the edge: the plan is off.
+                            self.stop();
+                            self.stuck = true;
+                        } else if !self.path.is_empty() && self.path[0] == link {
                             self.path.remove(0);
                         }
                     }
@@ -516,13 +601,19 @@ impl Body {
                         self.landed = 0.0;
                         self.land_force = 0.3;
                         self.sliding = false;
+                        self.tree = None;
                     } else {
                         self.motion = Motion::Climb { x, y, left, down, end, then, pull };
                     }
                 } else {
-                    let speed = if down && self.sliding { 130.0 } else { 55.0 };
+                    let speed = if down && self.sliding { 130.0 } else if self.tree.is_some() { 75.0 } else { 55.0 };
                     let v = speed * s * dt;
+                    let before = y;
                     y = if down { (y + v).min(end) } else { (y - v).max(end) };
+                    // Her position climbs with her paws: the pixel look is drawn at `pos`, and
+                    // without this she stayed at the foot of a trunk or window side and popped
+                    // up at the end.
+                    self.pos.y += y - before;
                     if (y - end).abs() < 0.5 {
                         pull = 1e-4;
                     }
@@ -535,6 +626,60 @@ impl Body {
                     p.ears = [Ear { turn: 0.0, flat: 0.0, tilt: 0.1 }; 2];
                     ov.pose = Some(p);
                     self.motion = Motion::Climb { x, y, left, down, end, then, pull };
+                }
+            }
+            Motion::Scramble { at, then, mut t, miss } => {
+                t += dt;
+                self.pitch.step(0.0, 0.15, dt);
+                self.yaw_target = self.yaw.x + wrap(self.facing(self.dir) - self.yaw.x);
+                ov.settle = Some(0.25);
+                let hold = if miss { 1.9 } else { 0.5 };
+                let kick = (t * TAU * 3.0).sin();
+                let mut p = Pose::rear_up();
+                if t < hold {
+                    // Hanging by the front paws; a miss slips a little before she lets go.
+                    let slip = if miss { smooth01((t - (hold - 0.8)) / 0.8) * 9.0 * s } else { 0.0 };
+                    self.pos = at + v2(0.0, smooth01(t / 0.2) * 3.0 * s + slip);
+                    p.feet[HL].x += kick * if miss { 5.0 } else { 2.0 };
+                    p.feet[HR].x -= kick * if miss { 5.0 } else { 2.0 };
+                    p.feet[HL].y += 2.0 + kick.max(0.0) * 2.0;
+                    p.feet[HR].y += 2.0 + (-kick).max(0.0) * 2.0;
+                    ov.pose = Some(p);
+                    self.motion = Motion::Scramble { at, then, t, miss };
+                } else if miss {
+                    // Let go: fall back down.
+                    self.jump = None;
+                    self.stop();
+                    self.stuck = true;
+                    self.big_miss = self.big_miss.saturating_add(1);
+                    self.big_cool = 90.0;
+                    self.motion = Motion::Air { vel: v2(-self.dir * 20.0 * s, 0.0), to: None, t: 0.0, len: 0.0, startled: true };
+                } else {
+                    // Pull up: first the body over the edge, then onto the surface.
+                    let k = clamp01((t - hold) / 0.9);
+                    let up = smooth01(k / 0.7);
+                    let over = smooth01((k - 0.45) / 0.55);
+                    self.pos = v2(lerp(at.x, then.x, over), lerp(at.y + 3.0 * s, then.y, up) - (PI * k).sin() * 5.0 * s);
+                    let mut pose = p.lerp(&Pose::stand(), smooth01((k - 0.3) / 0.7));
+                    let work = (1.0 - k) * kick;
+                    pose.feet[HL].x += work * 4.0;
+                    pose.feet[HR].x -= work * 4.0;
+                    ov.pose = Some(pose);
+                    if k >= 1.0 {
+                        self.motion = Motion::Ground;
+                        self.pos = then;
+                        self.surface = w.platform_at(then).map(|i| w.platforms[i].surface);
+                        if let Some((link, _)) = self.jump.take() {
+                            if !self.path.is_empty() && self.path[0] == link {
+                                self.path.remove(0);
+                            }
+                        }
+                        self.big_miss = 0;
+                        self.landed = 0.0;
+                        self.land_force = 0.4;
+                    } else {
+                        self.motion = Motion::Scramble { at, then, t, miss };
+                    }
                 }
             }
             Motion::Held { mut swing, mut swing_v, last, mut vel, mut t } => {
@@ -612,6 +757,36 @@ impl Body {
                         let dy = (w.platforms.get(l.from).map(|p| p.y).unwrap_or(0.0) - w.platforms.get(l.to).map(|p| p.y).unwrap_or(0.0)) / s;
                         let len = 0.2 + (dy.max(0.0) / 120.0) * 0.6 + rng.range(0.0, 0.35);
                         self.jump = Some((l, JumpPhase::Prep { t: 0.0, len }));
+                    }
+                    LinkKind::BigJump => {
+                        // Tired of trying: she lets it be for a while.
+                        if self.big_cool > 0.0 {
+                            self.stop();
+                            self.stuck = true;
+                            return;
+                        }
+                        let dir = if (l.x1 - l.x0).abs() > 4.0 { (l.x1 - l.x0).signum() } else { self.dir };
+                        if dir != self.dir {
+                            self.turn(dir, rng.chance(0.75));
+                        }
+                        self.will_miss = rng.chance(if self.big_miss == 0 { 0.14 } else { 0.05 });
+                        self.jump = Some((l, JumpPhase::Prep { t: 0.0, len: rng.range(1.2, 1.8) }));
+                    }
+                    LinkKind::TreeUp { left } | LinkKind::TreeDown { left } => {
+                        let down = matches!(l.kind, LinkKind::TreeDown { .. });
+                        let edge_x = l.x0 + if left { 6.0 * s } else { -6.0 * s };
+                        let to_y = w.platforms.get(l.to).map(|p| p.y).unwrap_or(self.pos.y);
+                        let branch = w.platforms.get(if down { l.from } else { l.to }).map(|p| p.surface);
+                        if let Some(Surface::Tree(id)) = branch {
+                            self.tree = Some(id);
+                        }
+                        if down {
+                            let start = self.pos.y + 14.0 * s;
+                            self.motion = Motion::Climb { x: edge_x, y: start, left, down, end: (to_y - 12.0 * s).max(start), then: v2(l.x1, to_y), pull: 0.0 };
+                        } else {
+                            self.motion = Motion::Climb { x: edge_x, y: self.pos.y - 14.0 * s, left, down, end: to_y + 16.0 * s, then: v2(l.x1, to_y), pull: 0.0 };
+                        }
+                        self.speed = 0.0;
                     }
                     LinkKind::Climb { left } | LinkKind::ClimbDown { left } => {
                         let down = matches!(l.kind, LinkKind::ClimbDown { .. });
@@ -735,7 +910,13 @@ impl Body {
         let s = self.scale.x;
         let from = self.pos;
         let to = v2(link.x1, w.platforms.get(link.to).map(|p| p.y).unwrap_or(from.y));
-        let (vel, len) = ballistic(from, to, s);
+        // A big jump aims for the edge: paws up there at the top of the arc.
+        let (to, (vel, len)) = if link.kind == LinkKind::BigJump {
+            let hang = v2(to.x, to.y + 38.0 * s);
+            (hang, big_arc(from, hang, s))
+        } else {
+            (to, ballistic(from, to, s))
+        };
         self.motion = Motion::Air { vel, to: Some(to), t: 0.0, len, startled: false };
         self.jump = Some((link, JumpPhase::Flight { t: 0.0, len }));
         self.speed = 0.0;
@@ -785,6 +966,17 @@ pub fn ballistic(a: V2, b: V2, s: f32) -> (V2, f32) {
     let vy = -(2.0 * g * up).sqrt();
     let t = (2.0 * up / g).sqrt() + (2.0 * down / g).sqrt();
     (v2((b.x - a.x) / t, vy), t)
+}
+
+/// Launch velocity and flight time for a big jump: the top of the arc is just above `b`, so she
+/// arrives with almost no speed, paws on the edge.
+pub fn big_arc(a: V2, b: V2, s: f32) -> (V2, f32) {
+    let g = G * s;
+    let apex = b.y - 3.0 * s;
+    let up = (a.y - apex).max(1.0);
+    let down = (b.y - apex).max(1.0);
+    let t = (2.0 * up / g).sqrt() + (2.0 * down / g).sqrt();
+    (v2((b.x - a.x) / t, -(2.0 * g * up).sqrt()), t)
 }
 
 fn find_platform(w: &World, g: Goal) -> Option<usize> {
@@ -927,5 +1119,161 @@ mod tests {
         run(&mut b, &w, 4.0);
         assert!(b.on_ground(), "{:?}", b.motion);
         assert!(w.platform_at(b.pos).is_some());
+    }
+
+    /// Run a body with a given seed; `each` sees it every frame.
+    fn run_seed(b: &mut Body, w: &World, secs: f32, seed: u64, mut each: impl FnMut(&mut Body)) {
+        let mut rng = Rng::new(seed);
+        for _ in 0..(secs * 60.0) as usize {
+            b.update(1.0 / 60.0, w, &mut rng);
+            each(b);
+        }
+    }
+
+    fn floating() -> World {
+        let desk = Desk {
+            monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, 1040.0), scale: 2.4 }],
+            windows: vec![Window { id: 3, rect: Rect::new(700.0, 512.0, 1300.0, 700.0), foreground: false, caption: 31.0, still: 600.0 }],
+        };
+        World::build(&desk, 32.0)
+    }
+
+    #[test]
+    fn the_big_jump_pulls_her_up_or_she_misses_and_drops_back() {
+        let w = floating();
+        let g = Graph::build(&w, Reach::default());
+        let (mut made, mut missed) = (0, 0);
+        for seed in 1..60u64 {
+            let mut b = Body::new(v2(900.0, 1040.0), 2.4);
+            b.surface = Some(Surface::Floor);
+            assert!(b.go(&w, &g, Goal { surface: Surface::Window(3), at: v2(1000.0, 512.0) }, Gait::Walk));
+            let mut hung = false;
+            run_seed(&mut b, &w, 40.0, seed, |b| hung |= matches!(b.motion, Motion::Scramble { .. }));
+            assert!(hung, "she always reaches for the edge");
+            if b.arrived {
+                made += 1;
+                assert_eq!(b.surface, Some(Surface::Window(3)));
+                assert!((b.pos - v2(1000.0, 512.0)).len() < 3.0, "{:?}", b.pos);
+            } else {
+                missed += 1;
+                assert!(b.stuck && b.on_ground() && b.big_cool > 0.0, "{:?} {:?}", b.motion, b.pos);
+                assert_eq!(b.pos.y, 1040.0, "back on the floor");
+                assert!(b.pos.y.is_finite());
+            }
+        }
+        assert!(made > 30 && missed > 0, "{made} made it, {missed} missed");
+    }
+
+    #[test]
+    fn she_tires_after_a_miss_and_tries_again_later() {
+        let w = floating();
+        let g = Graph::build(&w, Reach::default());
+        let mut b = Body::new(v2(900.0, 1040.0), 2.4);
+        b.surface = Some(Surface::Floor);
+        b.big_cool = 90.0;
+        assert!(b.go(&w, &g, Goal { surface: Surface::Window(3), at: v2(1000.0, 512.0) }, Gait::Walk));
+        run_seed(&mut b, &w, 20.0, 1, |_| {});
+        assert!(b.stuck && !b.arrived, "no jump while tired");
+        assert_eq!(b.pos.y, 1040.0);
+        b.big_cool = 0.0;
+        assert!(b.go(&w, &g, Goal { surface: Surface::Window(3), at: v2(1000.0, 512.0) }, Gait::Walk));
+        b.will_miss = false;
+        run_seed(&mut b, &w, 40.0, 5, |_| {});
+        assert!(b.arrived || b.big_cool > 0.0);
+    }
+
+    #[test]
+    fn the_window_closing_during_the_big_jump_drops_her_gracefully() {
+        let w = floating();
+        let g = Graph::build(&w, Reach::default());
+        for (when, label) in [(1.0f32, "crouching"), (1.9, "in flight or hanging")] {
+            let mut b = Body::new(v2(900.0, 1040.0), 2.4);
+            b.surface = Some(Surface::Floor);
+            assert!(b.go(&w, &g, Goal { surface: Surface::Window(3), at: v2(1000.0, 512.0) }, Gait::Walk));
+            // Walk to the jump, then wait for `when` seconds after the crouch begins.
+            let mut rng = Rng::new(3);
+            let mut since = None;
+            for _ in 0..(30.0 * 60.0) as usize {
+                b.update(1.0 / 60.0, &w, &mut rng);
+                if since.is_none() && b.jump.is_some() {
+                    since = Some(0.0f32);
+                }
+                if let Some(t) = since.as_mut() {
+                    *t += 1.0 / 60.0;
+                    if *t >= when {
+                        break;
+                    }
+                }
+            }
+            let mut d = w.desk.clone();
+            d.windows.clear();
+            let gone = World::build(&d, 32.0);
+            b.rehome(&w, &gone);
+            run_seed(&mut b, &gone, 6.0, 4, |b| assert!(b.pos.x.is_finite() && b.pos.y.is_finite() && b.pos.y <= 1041.0, "{label}: {:?} {:?}", b.pos, b.motion));
+            assert!(b.on_ground(), "{label}: {:?}", b.motion);
+            assert_eq!(b.pos.y, 1040.0, "{label}: landed on the floor");
+            assert!(!b.busy_moving(), "{label}");
+        }
+    }
+
+    fn with_tree() -> (World, crate::tree::Tree) {
+        let mut w = World::build(&crate::tree::tests::high_desk(), 32.0);
+        let t = crate::tree::tests::planted(&w, 1.0);
+        w.set_trees(&[t.clone()]);
+        (w, t)
+    }
+
+    #[test]
+    fn she_climbs_the_trunk_sits_on_the_branch_and_jumps_to_the_window() {
+        let (w, t) = with_tree();
+        let g = Graph::build(&w, Reach::default());
+        let mut b = Body::new(v2(t.x - 150.0, 1040.0), 2.4);
+        b.surface = Some(Surface::Floor);
+        let goal = Goal { surface: Surface::Window(5), at: v2(1200.0, 150.0) };
+        assert!(b.go(&w, &g, goal, Gait::Walk));
+        let (mut climbed, mut on_branch) = (false, false);
+        run_seed(&mut b, &w, 90.0, 1, |b| {
+            climbed |= matches!(b.motion, Motion::Climb { .. });
+            on_branch |= b.surface == Some(Surface::Tree(t.id));
+        });
+        assert!(climbed && on_branch && b.arrived, "{:?} {:?}", b.pos, b.motion);
+        assert_eq!(b.surface, Some(Surface::Window(5)));
+        // And down again by the trunk.
+        assert!(b.go(&w, &g, Goal { surface: Surface::Floor, at: v2(300.0, 1040.0) }, Gait::Walk));
+        let mut down = false;
+        run_seed(&mut b, &w, 90.0, 2, |b| down |= matches!(b.motion, Motion::Climb { down: true, .. }));
+        assert!(down && b.arrived);
+    }
+
+    #[test]
+    fn the_window_moving_or_closing_during_the_climb_makes_her_let_go() {
+        for close in [false, true] {
+            let (w, t) = with_tree();
+            let g = Graph::build(&w, Reach::default());
+            let mut b = Body::new(v2(t.x - 150.0, 1040.0), 2.4);
+            b.surface = Some(Surface::Floor);
+            assert!(b.go(&w, &g, Goal { surface: Surface::Window(5), at: v2(1200.0, 150.0) }, Gait::Walk));
+            let mut rng = Rng::new(1);
+            for _ in 0..(60 * 60) {
+                b.update(1.0 / 60.0, &w, &mut rng);
+                if matches!(b.motion, Motion::Climb { y, .. } if y < 700.0) {
+                    break;
+                }
+            }
+            assert!(matches!(b.motion, Motion::Climb { .. }), "{:?}", b.motion);
+            let mut d = w.desk.clone();
+            if close {
+                d.windows.clear();
+            } else {
+                d.windows[0].rect.l += 50.0;
+                d.windows[0].rect.r += 50.0;
+            }
+            let mut after = World::build(&d, 32.0);
+            after.set_trees(&[t.clone()]);
+            b.rehome(&w, &after);
+            assert!(b.fell, "she lets go");
+            run_seed(&mut b, &after, 8.0, 2, |_| {});
+            assert!(b.on_ground() && b.pos.y == 1040.0 && !b.busy_moving(), "{:?} {:?}", b.motion, b.pos);
+        }
     }
 }

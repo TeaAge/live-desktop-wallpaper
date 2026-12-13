@@ -32,7 +32,7 @@ pub enum Happened {
 pub(crate) const TOO_FAST: f32 = 220.0;
 
 /// The ones she starts on her own accord; they share one pause.
-const OWN: [Kind; 14] = [
+const OWN: [Kind; 15] = [
     Kind::PeekOver,
     Kind::HangEdge,
     Kind::SlideDown,
@@ -47,6 +47,7 @@ const OWN: [Kind; 14] = [
     Kind::ChasePointer,
     Kind::RubPointer,
     Kind::AwaitPointer,
+    Kind::SniffTree,
 ];
 
 /// One of the activities of this module.
@@ -57,7 +58,7 @@ pub(crate) fn is_one(k: Kind) -> bool {
 /// Those that take her somewhere first: not while she stays put.
 pub(crate) fn walks(k: Kind) -> bool {
     use Kind::*;
-    matches!(k, SlideDown | ScratchFrame | TapClose | SniffIcon | PawIcon | SitIcon | StalkIcon | BatBin | StalkPointer | ChasePointer | RubPointer | AwaitPointer)
+    matches!(k, SlideDown | ScratchFrame | TapClose | SniffTree | SniffIcon | PawIcon | SitIcon | StalkIcon | BatBin | StalkPointer | ChasePointer | RubPointer | AwaitPointer)
 }
 
 // ---- what is there ------------------------------------------------------------------------------
@@ -160,6 +161,22 @@ fn icons_near(c: &Ctx) -> Vec<Icon> {
     c.w.icons.iter().filter(|i| can_reach(c, &reach, i)).copied().collect()
 }
 
+/// A growing (or grown) tree on ground she can walk to: its id.
+fn tree_near(c: &Ctx) -> Option<u32> {
+    let here = c.body.platform(c.w)?;
+    if c.w.trees.is_empty() && c.w.sprouts.is_empty() {
+        return None;
+    }
+    let reach = c.g.reachable(c.w.platforms.len(), here);
+    let s = c.scale();
+    c.w.trees
+        .iter()
+        .chain(c.w.sprouts.iter())
+        .filter(|t| (t.x - c.body.pos.x).abs() < 700.0 * s && c.w.platforms.iter().enumerate().any(|(i, p)| reach[i] && !matches!(p.surface, Surface::Tree(_)) && (p.y - t.base).abs() <= 3.0 && t.x >= p.x0 && t.x <= p.x1))
+        .min_by(|a, b| (a.x - c.body.pos.x).abs().partial_cmp(&(b.x - c.body.pos.x).abs()).unwrap_or(core::cmp::Ordering::Equal))
+        .map(|t| t.id)
+}
+
 /// The pointer is about at her level, over the surface she is on.
 fn pointer_level(c: &Ctx) -> bool {
     let Some(p) = c.body.platform(c.w).and_then(|i| c.w.platforms.get(i)) else { return false };
@@ -214,6 +231,9 @@ pub(crate) fn urges(c: &Ctx, since: &dyn Fn(Kind) -> f32) -> Vec<(Kind, f32)> {
     }
     if frame_spot(c).is_some() {
         add(Kind::ScratchFrame, 2700.0, 0.32 + n.groom * 0.3);
+    }
+    if tree_near(c).is_some() {
+        add(Kind::SniffTree, 240.0, 0.4 + me.curious * 0.45);
     }
     let icons = icons_near(c);
     if !icons.is_empty() {
@@ -300,6 +320,7 @@ pub(crate) fn make(c: &mut Ctx, k: Kind) -> Option<Box<dyn Act>> {
             let i = near[c.rng.weighted(&w)];
             Box::new(IconVisit::new(c.rng, k, i.id))
         }
+        Kind::SniffTree => Box::new(TreeVisit { id: tree_near(c)?, stage: 0, t: 0.0, len: c.rng.range(5.0, 12.0), side: c.rng.sign(), sniff: c.rng.chance(0.6) }),
         Kind::StalkPointer => Box::new(StalkPointer { t: 0.0, stage: 0, wiggle: c.rng.range(0.8, 1.8) }),
         Kind::ChasePointer => Box::new(ChasePointer { t: 0.0, len: c.rng.range(4.0, 8.0), rest: 0.0 }),
         Kind::RubPointer => Box::new(RubPointer { t: 0.0, stage: 0, len: c.rng.range(4.0, 8.0) }),
@@ -1235,6 +1256,81 @@ impl Act for AwaitPointer {
                 c.d.lids = 0.5;
                 if self.t > self.len {
                     c.needs.attention = (c.needs.attention - 0.15).max(0.0);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// Goes to the foot of a growing tree, sniffs the sprout or sits there and looks up at the crown.
+struct TreeVisit {
+    id: u32,
+    stage: u8,
+    t: f32,
+    len: f32,
+    side: f32,
+    sniff: bool,
+}
+
+impl Act for TreeVisit {
+    fn kind(&self) -> Kind {
+        Kind::SniffTree
+    }
+    fn update(&mut self, c: &mut Ctx) -> bool {
+        // Gone: the window moved, or it faded away.
+        let Some(tree) = c.w.trees.iter().chain(c.w.sprouts.iter()).find(|t| t.id == self.id).cloned() else { return false };
+        self.t += c.dt;
+        let s = c.scale();
+        match self.stage {
+            0 => {
+                let x = tree.x + self.side * 16.0 * s;
+                let Some(p) = c.w.platforms.iter().find(|p| !matches!(p.surface, Surface::Tree(_)) && (p.y - tree.base).abs() <= 3.0 && x >= p.x0 && x <= p.x1) else { return false };
+                if !c.body.go(c.w, c.g, Goal { surface: p.surface, at: v2(x, p.y) }, Gait::Walk) {
+                    return false;
+                }
+                self.stage = 1;
+                self.t = 0.0;
+            }
+            1 => {
+                c.walking();
+                if c.body.stuck || self.t > 60.0 {
+                    c.body.stop();
+                    return false;
+                }
+                if c.body.arrived || (!c.body.busy_moving() && c.body.on_ground()) {
+                    c.body.arrived = false;
+                    self.stage = 2;
+                    self.t = 0.0;
+                    if c.body.dir != -self.side {
+                        c.body.turn(-self.side, true);
+                    }
+                }
+            }
+            _ => {
+                let low = v2(tree.x, tree.base - (12.0 + 30.0 * tree.growth.min(1.0)) * s);
+                if self.sniff && tree.growth < 0.6 {
+                    // Nose to the sprout.
+                    let mut p = Pose::stand();
+                    let bob = (self.t * 6.0).sin();
+                    p.neck = v2(10.0, 3.5 + 1.2 * (self.t * 1.1).sin());
+                    p.head_pitch = -0.4 + bob * 0.06;
+                    p.whiskers = 0.8;
+                    c.d.pose = p;
+                    c.d.direct_head = bob > 0.0;
+                    c.d.ears = EarMode::Forward;
+                    c.look_screen(low, 0.7);
+                } else {
+                    // Sits and looks up at the crown.
+                    c.d.pose = Pose::sit();
+                    c.d.ears = EarMode::Forward;
+                    c.d.lids = 0.9;
+                    c.look_screen(v2(tree.x, tree.base - (tree.base - tree.top) * tree.growth.min(1.0) - 20.0 * s), 0.9);
+                }
+                if self.t > self.len {
+                    c.needs.explore = (c.needs.explore - 0.12).max(0.0);
+                    settle_down(c);
                     return false;
                 }
             }

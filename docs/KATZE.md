@@ -236,6 +236,32 @@ reads no content. The one thing she may touch is the mouse pointer, which she ca
 then ([the swat](#the-swat), which you can switch off). She only knows *when* a key was last
 pressed, never which key.
 
+### Reaching high windows
+
+A window that floats high above everything else used to be out of her reach. She now gets up
+there by herself, in one of two ways, chosen by the height, her personality and what is there:
+
+- **The big jump.** For heights up to about two and a half times her normal jump (a shy cat
+  manages about one and a half to two times, a bold one the full height). She crouches for a long
+  moment with a wiggle of her rear, launches, flies stretched out, catches the window's top edge
+  with her front paws and scrambles up. Now and then she misses: she dangles for a moment, drops
+  back down and leaves it alone for a minute and a half before she tries again.
+- **The growing tree.** For a window that is too high even for that, and that has stayed still for
+  at least a minute, a small tree sprouts on the ground beside it (an oak, a pine or a beanstalk).
+  It takes about five minutes to grow to the window's height. Only when it is fully grown does it
+  count as a way up: she climbs the trunk, sits on the branch near the window's top edge and
+  jumps across. At most two trees stand at a time. While one grows she sometimes sniffs the
+  sprout or sits beneath it and looks up. A tree fades away after a few seconds when its window is
+  moved or closed, when nobody used it for a quarter of an hour, or a couple of minutes after she
+  used it. A bold cat prefers the big jump where both would do; a shy one prefers the tree.
+
+The trees are only pictures: they are drawn in the cat's own click-through overlay, never block or
+cover a window, an icon or a file, and are not drawn over fullscreen apps and games. Switch them off
+with `baeume=aus` (tray: „Bäume wachsen lassen, damit sie hohe Fenster erreicht“, Let trees grow so
+she can reach high windows). The big jump stays; without trees a very high window is just out of her
+reach. `cargo run --release -p windmill-cat --example film -- out.gif reach:bigjump` (or
+`reach:tree`) films both.
+
 ### With the things on your screen
 
 Now and then, between all the resting, she does something with what is really there. These are
@@ -411,6 +437,7 @@ Her icon's menu contains the main settings. They are stored in
 | `fell` | `0` to `8` | brown tabby, gray tabby, red tabby, black, tuxedo, calico, Siamese, blue-gray, tabby and white |
 | `samen` | number | Her personality and appearance |
 | `charakter` | `faul`, `ruhig`, `neugierig`, `verspielt`, `wild`, `zufall` | Personality: how much she moves and sleeps; `ruhig` if missing |
+| `baeume` | `an`, `aus` | Trees may grow beside windows that are too high for her; `an` if missing |
 | `empfindlichkeit` | `aus`, `gelassen`, `normal`, `diva` | How easily she is offended |
 | `spieltoene` / `toene` | `an`, `aus` | Sound while playing / at other times too |
 | `lautstaerke` | `0` to `1` | Volume |

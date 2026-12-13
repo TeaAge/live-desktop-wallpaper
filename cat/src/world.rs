@@ -89,6 +89,8 @@ pub enum Surface {
     Scene(u32),
     /// The ledge at the foot of a desktop icon; it only exists while she is interested in it.
     Icon(u32),
+    /// The branch of a fully grown tree beside a high window (see `tree`), by the tree's id.
+    Tree(u32),
 }
 
 /// A horizontal stretch the cat can stand on.
@@ -147,6 +149,10 @@ pub struct World {
     pub bounds: Rect,
     /// The desktop icons that no window covers.
     pub icons: Vec<Icon>,
+    /// The grown trees she can climb (see `tree`); one that is still growing is not here.
+    pub trees: Vec<crate::tree::Tree>,
+    /// Trees that are still growing (not surfaces): she may look at them.
+    pub sprouts: Vec<crate::tree::Tree>,
 }
 
 impl World {
@@ -225,12 +231,29 @@ impl World {
         if let Some(scene) = scene {
             platforms.extend(scene.platforms(desk, headroom_cm));
         }
-        World { desk: desk.clone(), platforms, headroom_cm, bounds, icons: Vec::new() }
+        World { desk: desk.clone(), platforms, headroom_cm, bounds, icons: Vec::new(), trees: Vec::new(), sprouts: Vec::new() }
     }
 
     /// Show her the desktop icons: only those that are free to see.
     pub fn set_icons(&mut self, icons: &[Icon]) {
         self.icons = icons.iter().filter(|i| self.monitor_at(i.rect.center()).is_some() && !self.covered(&i.rect, usize::MAX)).copied().collect();
+    }
+
+    /// Give her the trees that are grown and still beside the window they grew for: each adds
+    /// its branch as a surface. A tree that is half grown, fading, or whose window moved or
+    /// closed adds nothing, so no way leads over it.
+    pub fn set_trees(&mut self, trees: &[crate::tree::Tree]) {
+        self.platforms.retain(|p| !matches!(p.surface, Surface::Tree(_)));
+        self.trees.clear();
+        self.sprouts = trees.iter().filter(|t| !t.dying && !t.grown() && t.growth > 0.03).cloned().collect();
+        for t in trees {
+            if !t.grown() || !self.desk.windows.iter().any(|w| w.id == t.window && w.rect == t.rect) || t.monitor >= self.desk.monitors.len() {
+                continue;
+            }
+            let (x0, x1) = t.branch();
+            self.platforms.push(Platform { y: t.top, x0, x1, surface: Surface::Tree(t.id), monitor: t.monitor, z: usize::MAX, still: 1e6, busy: false });
+            self.trees.push(t.clone());
+        }
     }
 
     /// The free icon with this id.

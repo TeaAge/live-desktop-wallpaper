@@ -43,6 +43,7 @@ pub mod social;
 pub mod sprites;
 pub mod together;
 pub mod toys;
+pub mod tree;
 pub mod typing;
 pub mod unpng;
 pub mod voice;

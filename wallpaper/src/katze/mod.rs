@@ -24,6 +24,7 @@ mod host;
 mod ki;
 #[cfg(any(windows, target_os = "linux"))]
 mod slide;
+mod trees;
 
 #[cfg(windows)]
 #[path = "windows/mod.rs"]

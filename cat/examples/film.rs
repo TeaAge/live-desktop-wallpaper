@@ -5,6 +5,9 @@
 //! hangedge, slidedown, scratchframe, tapclose, ride, hopoff, wonder, snifficon, pawicon,
 //! siticon, stalkicon, batbin, stalkpointer, chasepointer, rubpointer, awaitpointer, swat):
 //! the real cat on a pretend desktop, in the pixel look (LOOK=fell for the drawn one).
+//! `reach:bigjump` and `reach:tree` (#34) show how she gets up to a window that floats high: the
+//! big athletic jump (LOOK, SEED and SKIP variables as below), and the growing tree (the time it
+//! takes to grow is skipped), then the climb up the trunk, the sit on the branch and the jump.
 //! An `out` ending in .png gives a contact sheet instead of a GIF.
 use windmill_cat::anim::{Animator, Drive, EarMode, Gait, TailMode};
 use windmill_cat::brain::Kind;
@@ -23,6 +26,10 @@ fn main() {
     let script = args.get(2).cloned().unwrap_or("walk".into());
     if let Some(name) = script.strip_prefix("screen:") {
         screen(&out, Kind::from_name(name).expect("unknown activity"));
+        return;
+    }
+    if let Some(name) = script.strip_prefix("reach:") {
+        reach(&out, name);
         return;
     }
     let coat = std::env::var("COAT").ok().and_then(|s| s.parse().ok()).unwrap_or(0usize);
@@ -297,4 +304,121 @@ fn screen(out: &str, kind: Kind) {
         std::fs::write(out, windmill_cat::gif::encode(view().0, view().1, &frames, 5)).unwrap();
     }
     eprintln!("{} frames", frames.len());
+}
+
+/// Composite a premultiplied BGRA picture onto an RGBA frame; `pos` is its screen position and
+/// `at` the screen position of the frame's top left corner.
+fn blit(frame: &mut [u8], at: (f32, f32), img: &windmill_cat::raster::Image, pos: (i32, i32)) {
+    let (w, h) = view();
+    for yy in 0..img.h {
+        for xx in 0..img.w {
+            let (sx, sy) = (pos.0 + xx as i32 - at.0 as i32, pos.1 + yy as i32 - at.1 as i32);
+            if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+                continue;
+            }
+            let s = &img.px[(yy * img.w + xx) * 4..][..4];
+            let a = s[3] as u32;
+            let o = &mut frame[(sy as usize * w + sx as usize) * 4..][..4];
+            for c in 0..3 {
+                o[c] = (s[2 - c] as u32 + o[c] as u32 * (255 - a) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// How she reaches a window that floats high: `bigjump` (a window 170 cm up) or `tree` (371 cm up,
+/// too high for any jump: a tree grows, the time is skipped).
+fn reach(out: &str, which: &str) {
+    use windmill_cat::raster::Image;
+    let tree = which == "tree";
+    let pixel = std::env::var("LOOK").map(|v| v != "fell").unwrap_or(true);
+    let coat = std::env::var("COAT").ok().and_then(|s| s.parse().ok()).unwrap_or(2usize);
+    let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7u64);
+    let top = if tree { 150.0 } else { 632.0 };
+    let desk = Desk {
+        monitors: vec![Monitor { rect: Rect::new(0.0, 0.0, 1920.0, 1080.0), work: Rect::new(0.0, 0.0, 1920.0, FLOOR), scale: 2.4 }],
+        windows: vec![Window { id: 5, rect: Rect::new(900.0, top, 1500.0, top + 70.0), foreground: false, caption: 31.0, still: 600.0 }],
+    };
+    let mut input = Input { now: 1_700_000_000.0, hour: 13.0, day: 1, cursor: v2(1850.0, 1000.0), keys: 1000.0, idle: 20.0, ..Default::default() };
+    let mut cat = Cat::new(Settings { seed, coat, pixel, trees: tree, ..Settings::default() }, &desk, None, input.now);
+    cat.needs.energy = 0.9;
+    cat.body.pos = v2(500.0, FLOOR);
+    cat.body.surface = Some(Surface::Floor);
+    // Skip the waiting: a tree needs about five minutes (she is somewhere on the floor meanwhile).
+    let skip: f32 = if tree { 330.0 } else { 5.0 };
+    let mut t = 0.0;
+    while t < skip {
+        input.now += 0.25;
+        cat.update(0.25, &input);
+        t += 0.25;
+    }
+    let dt = 1.0 / 20.0;
+    let mut frames = Vec::new();
+    let mut cam = cat.pos();
+    let (mut started, mut up_at) = (None::<usize>, None::<usize>);
+    let mut zoom_img = Image::default();
+    for i in 0..(150.0 / dt) as usize {
+        if i % 20 == 0 && up_at.is_none() && started.is_none() && !cat.body.busy_moving() && cat.body.surface == Some(Surface::Floor) {
+            // She should go and look for the way up (the brain decides when she does; this asks).
+            cat.suggest(Kind::Explore);
+        }
+        input.now += dt as f64;
+        cat.update(dt, &input);
+        let moving = !cat.body.on_ground() || matches!(cat.body.motion, windmill_cat::body::Motion::Climb { .. });
+        if started.is_none() && moving && cat.body.pos.y < FLOOR - 20.0 || started.is_none() && matches!(cat.body.motion, windmill_cat::body::Motion::Climb { .. }) {
+            started = Some(frames.len());
+        }
+        if cat.body.surface == Some(Surface::Window(5)) && up_at.is_none() && cat.body.on_ground() {
+            up_at = Some(frames.len());
+        }
+        if std::env::var("DEBUG").is_ok() {
+            eprintln!("{i} {:?} speed {:.0} pos {:?} {:?}", cat.body.motion, cat.body.speed, cat.body.pos, cat.activity());
+        }
+        cam = cam.lerp(cat.pos(), 0.35);
+        let at = ((cam.x - view().0 as f32 * 0.5).round(), (cam.y - view().1 as f32 * 0.6).round().min(1080.0 - view().1 as f32));
+        let mut frame = vec![0u8; view().0 * view().1 * 4];
+        for px in frame.chunks_exact_mut(4) {
+            px.copy_from_slice(&[226, 228, 234, 255]);
+        }
+        for w in &cat.world().desk.windows {
+            fill(&mut frame, at, w.rect, [250, 250, 252]);
+            fill(&mut frame, at, Rect::new(w.rect.l, w.rect.t, w.rect.r, w.rect.t + w.caption), [170, 190, 220]);
+        }
+        fill(&mut frame, at, Rect::new(-1e4, FLOOR, 1e4, 1080.0), [200, 203, 212]);
+        for t in cat.trees() {
+            let pos = t.draw(5, &mut zoom_img);
+            blit(&mut frame, at, &zoom_img, pos);
+        }
+        if let Some((img, p)) = cat.render() {
+            blit(&mut frame, at, img, p);
+        }
+        frames.push(frame);
+        if let Some(u) = up_at {
+            if frames.len() > u + 30 {
+                break;
+            }
+        }
+    }
+    let from = started.map_or(0, |s| s.saturating_sub(30));
+    let frames: Vec<Vec<u8>> = frames.into_iter().skip(from).collect();
+    assert!(!frames.is_empty() && started.is_some(), "she never set off ({which})");
+    eprintln!("{} frames, up at {:?}", frames.len(), up_at.map(|u| u - from));
+    if out.ends_with(".png") {
+        let n: usize = std::env::var("SHOTS").ok().and_then(|s| s.parse().ok()).unwrap_or(12).min(frames.len());
+        let cols = std::env::var("COLS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+        let (w, h) = (view().0, view().1);
+        let rows = n.div_ceil(cols);
+        let mut sheet = vec![0u8; w * cols * h * rows * 4];
+        for i in 0..n {
+            let f = &frames[(i * (frames.len() - 1)) / (n - 1).max(1)];
+            let (cx, cy) = ((i % cols) * w, (i / cols) * h);
+            for y in 0..h - 2 {
+                let dst = ((cy + y) * w * cols + cx) * 4;
+                sheet[dst..dst + (w - 2) * 4].copy_from_slice(&f[y * w * 4..(y * w + w - 2) * 4]);
+            }
+        }
+        std::fs::write(out, windmill_cat::png::encode_rgba(w * cols, h * rows, &sheet)).unwrap();
+    } else {
+        std::fs::write(out, windmill_cat::gif::encode(view().0, view().1, &frames, 5)).unwrap();
+    }
 }

@@ -350,9 +350,11 @@ pub enum Kind {
     Firefly,
     /// Watches a ladybird, creeps up and pats it.
     Ladybird,
+    /// Sniffs a growing tree, or sits under it and looks up (#34).
+    SniffTree,
 }
 
-pub const KINDS: usize = 88;
+pub const KINDS: usize = 89;
 
 impl Kind {
     pub const ALL: [Kind; KINDS] = [
@@ -444,6 +446,7 @@ impl Kind {
         Kind::Snail,
         Kind::Firefly,
         Kind::Ladybird,
+        Kind::SniffTree,
     ];
 
     pub const GESTURES: [Kind; 27] = [
@@ -567,6 +570,7 @@ impl Kind {
             Kind::Snail => "snail",
             Kind::Firefly => "firefly",
             Kind::Ladybird => "ladybird",
+            Kind::SniffTree => "snifftree",
         }
     }
 
@@ -2286,7 +2290,7 @@ impl Brain {
                 // It has gone.
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
             },
-            k if (Kind::PeekOver as usize..=Kind::Swat as usize).contains(&(k as usize)) => match crate::interact::make(c, k) {
+            k if (Kind::PeekOver as usize..=Kind::Swat as usize).contains(&(k as usize)) || k == Kind::SniffTree => match crate::interact::make(c, k) {
                 Some(a) => a,
                 // Nothing like that here (any more).
                 None => Box::new(RestAct::new(c.rng, Rest::Sit, 5.0)),
