@@ -2,9 +2,9 @@
 
 ## Language: always English
 
-Write everything new in English: code, comments, commit messages, documentation, issues, pull
-requests and review comments. This applies even when the conversation with the owner is in
-German.
+Write everything new in English: replies to the owner, code, comments, commit messages,
+documentation, issues, pull requests and review comments. This applies even when the owner
+writes in German. Never answer in German.
 
 Exceptions, because changing them would break things that already exist:
 
