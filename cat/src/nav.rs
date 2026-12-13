@@ -11,6 +11,12 @@ pub enum LinkKind {
     /// Up a window's side edge (`left` side of the window or not), or down it.
     Climb { left: bool },
     ClimbDown { left: bool },
+    /// A big athletic jump up to a window top far above her usual reach: long crouch, flight,
+    /// front paws on the edge, a scramble up (she may miss).
+    BigJump,
+    /// Up the trunk of a grown tree to its branch (`left`: she stands left of the trunk), and down.
+    TreeUp { left: bool },
+    TreeDown { left: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,11 +37,24 @@ pub struct Reach {
     pub up: f32,
     pub down: f32,
     pub across: f32,
+    /// The highest big jump (0: none); see [`Reach::for_cat`].
+    pub big: f32,
+    /// How bold she is (0 shy … 1 bold): a bold cat prefers the big jump, a shy one the tree.
+    pub bold: f32,
 }
 
 impl Default for Reach {
     fn default() -> Self {
-        Reach { up: 125.0, down: 520.0, across: 150.0 }
+        Reach::for_cat(0.5)
+    }
+}
+
+impl Reach {
+    /// Her limits with this boldness: a bold cat jumps up to 2.5 times the usual height, a shy
+    /// one only about 1.6 times.
+    pub fn for_cat(bold: f32) -> Reach {
+        let bold = bold.clamp(0.0, 1.0);
+        Reach { up: 125.0, down: 520.0, across: 150.0, big: 125.0 * (1.6 + 0.9 * bold), bold }
     }
 }
 
@@ -134,6 +153,8 @@ impl Graph {
                 }
             }
         }
+        big_jump_links(w, reach, &mut links);
+        tree_links(w, reach, &mut links);
         Graph { links }
     }
 
@@ -215,6 +236,48 @@ impl Graph {
     }
 }
 
+/// Window tops (or other surfaces) higher than the usual jump but within the big one.
+fn big_jump_links(w: &World, reach: Reach, links: &mut Vec<Link>) {
+    for (a, pa) in w.platforms.iter().enumerate() {
+        let s = w.desk.monitors.get(pa.monitor).map(|m| m.scale).unwrap_or(2.4);
+        let margin = 9.0 * s;
+        for (b, pb) in w.platforms.iter().enumerate() {
+            let rise = pa.y - pb.y;
+            if a == b || rise <= reach.up * s || rise > reach.big * s || matches!(pb.surface, Surface::Icon(_)) || !crate::ui::linkable(pa, pb) {
+                continue;
+            }
+            let height = rise / s;
+            // Cheap for a bold cat, dear for a shy one.
+            let cost = 60.0 + height * (2.4 - 1.6 * reach.bold);
+            let (lo, hi) = (pa.x0.max(pb.x0), pa.x1.min(pb.x1));
+            if hi - lo > 2.0 * margin {
+                let x = (lo + hi) * 0.5;
+                links.push(Link { from: a, to: b, x0: pa.clamp(x), x1: pb.clamp(x), kind: LinkKind::BigJump, cost });
+            } else {
+                let (x0, x1) = if pb.x0 >= pa.x1 - margin { (pa.x1, pb.x0 + margin) } else if pb.x1 <= pa.x0 + margin { (pa.x0, pb.x1 - margin) } else { continue };
+                if (x1 - x0).abs() / s <= reach.across * 0.4 {
+                    links.push(Link { from: a, to: b, x0, x1: pb.clamp(x1), kind: LinkKind::BigJump, cost: cost + (x1 - x0).abs() / s });
+                }
+            }
+        }
+    }
+}
+
+/// Up and down the trunk of every grown tree (its branch is a platform, see `World::set_trees`).
+fn tree_links(w: &World, reach: Reach, links: &mut Vec<Link>) {
+    for t in &w.trees {
+        let Some(b) = w.platforms.iter().position(|p| p.surface == Surface::Tree(t.id)) else { continue };
+        let s = t.scale;
+        let Some(a) = w.platforms.iter().position(|p| !matches!(p.surface, Surface::Tree(_) | Surface::Icon(_)) && (p.y - t.base).abs() <= 3.0 && t.x - 6.0 * s * t.dir >= p.x0 && t.x - 6.0 * s * t.dir <= p.x1) else { continue };
+        let height = (t.base - t.top) / s;
+        let up = t.x - t.dir * 6.0 * s;
+        let top = t.x + t.dir * 14.0 * s;
+        let down = t.x + t.dir * 6.0 * s;
+        links.push(Link { from: a, to: b, x0: up, x1: top, kind: LinkKind::TreeUp { left: t.dir > 0.0 }, cost: 120.0 + height * (0.5 + 0.8 * reach.bold) });
+        links.push(Link { from: b, to: a, x0: down, x1: up, kind: LinkKind::TreeDown { left: t.dir < 0.0 }, cost: 30.0 + height * 0.3 });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +320,89 @@ mod tests {
         let p = g.path(&w, floor0, 1800.0, floor1, 2500.0).unwrap();
         assert_eq!(p.len(), 1);
         assert!(g.reachable(w.platforms.len(), floor0).iter().all(|&r| r));
+    }
+
+    fn floor_of(w: &World) -> usize {
+        w.platforms.iter().position(|p| p.surface == Surface::Floor).unwrap()
+    }
+
+    fn top_of(w: &World, id: u64) -> usize {
+        w.platforms.iter().position(|p| p.surface == Surface::Window(id)).unwrap()
+    }
+
+    /// A window 220 cm up with nothing under it: out of the usual reach, within the big jump.
+    fn floating() -> World {
+        let mut d = desk();
+        d.windows = vec![Window { id: 3, rect: Rect::new(700.0, 512.0, 1300.0, 700.0), foreground: false, caption: 31.0, still: 600.0 }];
+        World::build(&d, 32.0)
+    }
+
+    #[test]
+    fn a_window_with_nothing_beneath_is_reached_by_the_big_jump() {
+        let w = floating();
+        let (floor, win) = (floor_of(&w), top_of(&w, 3));
+        let none = Graph::build(&w, Reach { big: 0.0, ..Reach::default() });
+        assert!(!none.reachable(w.platforms.len(), floor)[win], "out of reach without it");
+        let g = Graph::build(&w, Reach::default());
+        let p = g.path(&w, floor, 200.0, win, 1000.0).expect("a way up");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].kind, LinkKind::BigJump);
+        // Down again is the usual jump or a climb, no big jump needed.
+        assert!(g.path(&w, win, 1000.0, floor, 200.0).is_some());
+        // A shy cat jumps less high than a bold one.
+        assert!(Reach::for_cat(0.0).big < Reach::for_cat(1.0).big);
+        assert!((Reach::for_cat(1.0).big / Reach::default().up - 2.5).abs() < 0.01);
+    }
+
+    /// The window of the tree tests: 371 cm up, too high even for the big jump.
+    fn high() -> (World, crate::tree::Tree) {
+        let w = World::build(&crate::tree::tests::high_desk(), 32.0);
+        let t = crate::tree::tests::planted(&w, 1.0);
+        (w, t)
+    }
+
+    #[test]
+    fn the_tree_is_used_only_when_fully_grown() {
+        let (mut w, mut t) = high();
+        let (floor, win) = (floor_of(&w), top_of(&w, 5));
+        assert!(!Graph::build(&w, Reach::for_cat(1.0)).reachable(w.platforms.len(), floor)[win], "too high for any jump");
+        // Half grown: no surface, no link.
+        t.growth = 0.5;
+        w.set_trees(&[t.clone()]);
+        assert!(!w.platforms.iter().any(|p| matches!(p.surface, Surface::Tree(_))));
+        assert!(w.sprouts.len() == 1);
+        assert!(!Graph::build(&w, Reach::default()).reachable(w.platforms.len(), floor)[win]);
+        // Grown: up the trunk, then across to the window.
+        t.growth = 1.0;
+        w.set_trees(&[t.clone()]);
+        let g = Graph::build(&w, Reach::default());
+        let win = top_of(&w, 5);
+        let p = g.path(&w, floor, 100.0, win, 1200.0).expect("by tree");
+        assert!(matches!(p[0].kind, LinkKind::TreeUp { .. }), "{p:?}");
+        assert!(p.iter().any(|l| l.kind == LinkKind::Jump));
+        assert!(g.links.iter().any(|l| matches!(l.kind, LinkKind::TreeDown { .. })));
+    }
+
+    #[test]
+    fn no_way_over_a_removed_or_orphaned_tree() {
+        let (mut w, t) = high();
+        let floor = floor_of(&w);
+        // The tree is gone from the list: nothing left of it.
+        w.set_trees(&[]);
+        assert!(w.trees.is_empty() && !w.platforms.iter().any(|p| matches!(p.surface, Surface::Tree(_))));
+        assert!(!Graph::build(&w, Reach::default()).links.iter().any(|l| matches!(l.kind, LinkKind::TreeUp { .. })));
+        // The window moved: its tree is no surface, wherever it still stands in the list.
+        let mut d = w.desk.clone();
+        d.windows[0].rect.l += 30.0;
+        d.windows[0].rect.r += 30.0;
+        let mut moved = World::build(&d, 32.0);
+        moved.set_trees(&[t.clone()]);
+        assert!(moved.trees.is_empty());
+        assert!(!Graph::build(&moved, Reach::default()).reachable(moved.platforms.len(), floor)[top_of(&moved, 5)]);
+        // Fading: not a surface either.
+        let mut fading = t;
+        fading.fade = 0.5;
+        w.set_trees(&[fading]);
+        assert!(w.trees.is_empty());
     }
 }

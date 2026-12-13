@@ -12,7 +12,7 @@ use crate::house::HouseMemory;
 use crate::math::*;
 use crate::model::{self, camera_dir, project, unproject, view_rot, Placement};
 use crate::mood::{Character, Mood, Needs, Personality, Sensitivity, Stage};
-use crate::nav::Graph;
+use crate::nav::{Graph, Reach};
 use crate::play::{Eat, Held, InBox, Petted, Play};
 use crate::raster::{Image, Raster};
 use crate::rig::{Anatomy, Pose, Skeleton};
@@ -42,11 +42,14 @@ pub struct Settings {
     pub quality: u8,
     /// Pixel art from the Pet Cats Pack (true) or the drawn, furred cat.
     pub pixel: bool,
+    /// Trees may grow beside windows that are too high to reach (#34). Off here; the host
+    /// switches it on from `katze.ini` (`baeume`) for the main cat only.
+    pub trees: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { size: 1.0, coat: 0, seed: 1, character: Character::Calm, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1, pixel: true }
+        Settings { size: 1.0, coat: 0, seed: 1, character: Character::Calm, sensitivity: Sensitivity::Normal, sounds: false, play_sounds: true, quality: 1, pixel: true, trees: false }
     }
 }
 
@@ -115,6 +118,7 @@ pub struct Cat {
     an: Anatomy,
     world: World,
     graph: Graph,
+    grove: crate::tree::Grove,
     pub body: Body,
     anim: Animator,
     brain: Brain,
@@ -230,6 +234,7 @@ impl Cat {
     pub fn new(settings: Settings, desk: &Desk, memory: Option<&str>, now: f64) -> Cat {
         let mut rng = Rng::new(settings.seed ^ (now as u64).wrapping_mul(0x9E37));
         let character = settings.character;
+        let seed = settings.seed;
         let me = character.personality(settings.seed);
         let (mut mood, needs) = match memory {
             Some(t) => Mood::load(t),
@@ -239,7 +244,7 @@ impl Cat {
         let habits = memory.map(Habits::load).unwrap_or_default();
         mood.arrive(now);
         let world = World::build(desk, headroom(&settings));
-        let graph = Graph::build(&world, Default::default());
+        let graph = Graph::build(&world, Reach::for_cat(me.bold));
         // Start on the floor of the first monitor, towards the right.
         let start = world
             .desk
@@ -249,6 +254,7 @@ impl Cat {
             .unwrap_or(v2(400.0, 400.0));
         let scale = world.scale_at(start);
         let mut body = Body::new(start, scale);
+        body.reach = Reach::for_cat(me.bold);
         body.surface = world.platform_at(start).map(|i| world.platforms[i].surface);
         let an = anatomy(settings.seed);
         let pose = Pose::sit();
@@ -288,6 +294,7 @@ impl Cat {
             an,
             world,
             graph,
+            grove: crate::tree::Grove::new(seed),
             body,
             anim,
             brain,
@@ -373,7 +380,7 @@ impl Cat {
         let appeared = self.scene.is_none() && scene.is_some();
         let new = self.build_world(&self.world.desk, scene.as_ref());
         self.body.rehome(&self.world, &new);
-        self.graph = Graph::build(&new, Default::default());
+        self.graph = Graph::build(&new, self.body.reach);
         self.world = new;
         self.scene = scene;
         if self.scene.is_none() {
@@ -539,7 +546,7 @@ impl Cat {
             }
         }
         self.body.rehome(&self.world, &new);
-        self.graph = Graph::build(&new, Default::default());
+        self.graph = Graph::build(&new, self.body.reach);
         self.world = new;
     }
 
@@ -583,13 +590,14 @@ impl Cat {
         for &p in &self.perches {
             w.add_perch(p);
         }
+        w.set_trees(&self.grove.all());
         w
     }
 
     fn rebuild_world(&mut self) {
         let new = self.build_world(&self.world.desk, self.scene.as_ref());
         self.body.rehome(&self.world, &new);
-        self.graph = Graph::build(&new, Default::default());
+        self.graph = Graph::build(&new, self.body.reach);
         self.world = new;
     }
 
@@ -1024,6 +1032,7 @@ impl Cat {
             self.mood.present(dt, self.settings.sensitivity);
         }
         self.decay_bias(dt);
+        self.grow_trees(dt);
 
         // ---- interruptions ---------------------------------------------------------------------
         let kind = self.brain.act.kind();
@@ -1272,6 +1281,8 @@ impl Cat {
             air: matches!(self.body.motion, Motion::Air { .. }),
             climb: match self.body.motion {
                 Motion::Climb { down, .. } => Some(!down),
+                // Hanging by the paws at an edge: the clinging picture.
+                Motion::Scramble { .. } => Some(true),
                 _ => None,
             },
             held: self.body.held(),
@@ -1536,6 +1547,30 @@ impl Cat {
             self.character = self.settings.character;
             self.me = self.character.personality(self.settings.seed);
             self.brain.new_character(&self.me);
+            self.body.reach = Reach::for_cat(self.me.bold);
+        }
+    }
+
+    /// The trees of the desktop (for drawing): sprouts, grown ones and fading ones.
+    pub fn trees(&self) -> &[crate::tree::Tree] {
+        &self.grove.trees
+    }
+
+    /// Let the trees grow, plant one for a window that is too high, and rebuild the world when a
+    /// tree became a surface or stopped being one.
+    fn grow_trees(&mut self, dt: f32) {
+        let enabled = self.settings.trees && self.scene.is_none();
+        if self.grove.trees.is_empty() && !enabled {
+            return;
+        }
+        let reach = if enabled && self.grove.due() {
+            self.world.platforms.iter().position(|p| p.surface == Surface::Floor).map(|f| self.graph.reachable(self.world.platforms.len(), f))
+        } else {
+            None
+        };
+        let on = self.body.surface;
+        if self.grove.step(dt, &self.world, reach.as_deref(), on, enabled) {
+            self.rebuild_world();
         }
     }
 

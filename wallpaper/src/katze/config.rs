@@ -44,6 +44,9 @@ pub struct Config {
     /// Also over borderless fullscreen apps and video players (never over exclusive fullscreen).
     pub slide_fullscreen: bool,
     pub live_in_cat_house: bool,
+    /// Trees may grow beside windows that are too high for her ("baeume"); drawn in her own
+    /// click-through overlay, never over fullscreen apps.
+    pub trees: bool,
     /// She is wanted on the desktop (stored as "aktiv"); turning her off is remembered.
     pub enabled: bool,
     pub primary_only: bool,
@@ -100,6 +103,7 @@ impl Default for Config {
             slide_frequency: 1,
             slide_fullscreen: false,
             live_in_cat_house: true,
+            trees: true,
             enabled: true,
             primary_only: false,
             hide_from_capture: false,
@@ -183,6 +187,7 @@ impl Config {
                 "rutschhaeufigkeit" => c.slide_frequency = v.parse().unwrap_or(1).min(2),
                 "rutsche_vollbild" => c.slide_fullscreen = on(v),
                 "katzenhaus" => c.live_in_cat_house = on(v),
+                "baeume" => c.trees = !matches!(v.trim().to_lowercase().as_str(), "aus" | "nein" | "off" | "0"),
                 "qualitaet" => c.quality = QUALITY_NAMES.iter().position(|q| *q == v.to_lowercase()).or_else(|| v.parse().ok()).unwrap_or(1).min(2) as u8,
                 "monitore" => c.primary_only = v.eq_ignore_ascii_case("haupt"),
                 "aufnahmen" => c.hide_from_capture = v.eq_ignore_ascii_case("verstecken"),
@@ -240,6 +245,7 @@ impl Config {
         kv("rutschhaeufigkeit", &self.slide_frequency.min(2).to_string());
         kv("rutsche_vollbild", word(self.slide_fullscreen));
         kv("katzenhaus", word(self.live_in_cat_house));
+        kv("baeume", word(self.trees));
         kv("monitore", if self.primary_only { "haupt" } else { "alle" });
         kv("aufnahmen", if self.hide_from_capture { "verstecken" } else { "zeigen" });
         kv("tastenkuerzel", word(self.hotkey));
@@ -319,6 +325,15 @@ mod tests {
         assert!(Config::default().live_in_cat_house);
         assert!(!Config::parse("katzenhaus=aus").live_in_cat_house);
         assert!(Config::parse("katzenhaus=an").live_in_cat_house);
+    }
+
+    #[test]
+    fn trees_default_on_and_can_be_disabled() {
+        assert!(Config::default().trees);
+        let off = Config::parse("baeume=aus");
+        assert!(!off.trees);
+        assert!(!Config::parse(&off.to_text()).trees);
+        assert!(Config::parse("baeume=an").trees);
     }
 
     #[test]

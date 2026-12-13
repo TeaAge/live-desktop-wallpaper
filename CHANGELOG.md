@@ -15,6 +15,52 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ### 2026-12-13
 
+- **The cat reaches any window on her own: a big athletic jump and a growing tree** (#34, branch
+  `issue-34-high-windows`). A window floating high with nothing beneath it was unreachable. Two new
+  ways up, chosen by the planner from height and boldness. Issue #34 stays open for its "other
+  ideas" (vines, balloons, window-hopping chains), which were not built.
+  - *Big jump:* new `LinkKind::BigJump` in `nav.rs` for rises from `Reach.up` up to `Reach.big`
+    (`Reach::for_cat(bold)`: 1.6 to 2.5 times `up`). `body.rs` gets `Motion::Scramble`: a long
+    crouch with the rear wiggle, an arc whose top is just above the edge (`big_arc`), front paws
+    hanging on the edge (`Pose::rear_up`, kicking legs), a scramble up. About one in seven times
+    she misses, slips, drops back and tires for 90 s (`big_cool`, `stuck`), then tries again.
+  - *Tree:* new `cat/src/tree.rs` (plain data: `Tree` with growth 0..1, `Grove` planting and
+    fading, and the pixel-look drawing). A tree is planted for a window that stayed still for 60 s
+    and cannot be reached otherwise (at most two, oak, pine or beanstalk), grows in about 300 s,
+    and only when grown does `World::set_trees` add its branch as `Surface::Tree` and `nav.rs`
+    add `TreeUp` / `TreeDown` links (the trunk reuses `Motion::Climb`). It fades when the window
+    moves or closes, when it was unused for 15 min, or 150 s after she used it. A sprout is data
+    in `World::sprouts`; new activity `Kind::SniffTree` (`interact.rs`): she sniffs it or sits
+    beneath and looks up.
+  - *Planner:* big jump cost `60 + h * (2.4 - 1.6 * bold)`, trunk `120 + h * (0.5 + 0.8 * bold)`
+    plus the jump from the branch, so a bold cat prefers the jump and a shy one the tree. Bodies
+    that lose their target (window moved or closed during crouch, flight, hang or climb) fall
+    gracefully (`Body::rehome`).
+  - *Setting and host:* `katze.ini` key `baeume` (default `an`), tray item through `tr(...)`
+    (`host.rs`, `config.rs`), `Settings.trees` (off in `Settings::default()`, on for the main cat
+    only). New `wallpaper/src/katze/trees.rs` draws each tree in its own click-through sprite
+    window (`Role::Other(-5)`, `-6`), hidden over fullscreen apps, while away or hidden; no new
+    system calls, so Windows and Linux share it.
+  - Files: `cat/src/{tree,nav,body,world,sim,brain,interact,guest,lib}.rs`,
+    `cat/examples/film.rs` (`reach:bigjump`, `reach:tree`), `wallpaper/src/katze/{trees,host,
+    config,mod}.rs`, `docs/KATZE.md`.
+  - Tests: new ones for plant conditions, growth time, the two-tree cap, fading, drawing, the
+    cat growing and climbing a tree, big jump success and miss, tiredness, closing during crouch
+    and flight, climbing with a moved or closed window, path only over a fully grown tree and
+    none over a removed one, config key. Existing tests unchanged. I looked at the rendered film
+    frames (drawn look): crouch, launch, stretched flight, hang at the edge, scramble; the walk
+    to the trunk, climb, branch and jump across. In the pixel look (the default) the hang at the
+    edge now uses the clinging picture instead of the flat air picture.
+  - *Climbing fix, also for window sides:* during a climb `Body::pos` stayed where she started,
+    and the pixel look is drawn at `pos`, so she stood at the foot of the trunk (or window side)
+    the whole climb and popped up at the end. `pos.y` now climbs with her paws (`body.rs`).
+    Checked in the pixel-look sheets `reach:tree` and `reach:bigjump`: she goes up the trunk,
+    sits on the branch and jumps across; crouch, flight, hang and scramble of the big jump.
+  - Merged with #36: big jumps obey `ui::linkable` too, so she never jumps from one window's
+    elements to another window's (`nav.rs`; caught by the #36 test after the merge).
+  - Open: the trees are fairly plain (thin branch, small crown, no seasons); the window top must
+    have free room beside it for a tree; companion cats and visitors never grow trees.
+
 - **The cat walks on elements inside browsers and File Explorer** (#36, branch
   `issue-36-ui-elements`, first supported case; Linux and other programs are open). Until now a
   window was one flat surface. With the new setting she can also stand on the tab strip, the

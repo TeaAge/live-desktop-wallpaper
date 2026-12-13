@@ -276,7 +276,7 @@ impl Guest {
         let body = match who {
             Who::Friend(_) | Who::Stranger => {
                 let f = face(who, home.settings.seed, home.settings.coat, seed);
-                let settings = Settings { seed: f.seed, coat: f.coat, sounds: false, play_sounds: false, ..home.settings.clone() };
+                let settings = Settings { seed: f.seed, coat: f.coat, sounds: false, play_sounds: false, trees: false, ..home.settings.clone() };
                 let mut cat = Cat::new(settings, home.desk, memory, home.now);
                 cat.id = f.id;
                 cat.walk_in(side);

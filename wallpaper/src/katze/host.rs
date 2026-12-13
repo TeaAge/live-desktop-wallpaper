@@ -19,6 +19,7 @@ use super::dragon::DragonHost;
 use super::elements::Elements;
 use super::ki::{self, Ki};
 use super::slide::SlideHost;
+use super::trees::TreeHost;
 use super::sys::{self, hand, house, icons, DeskWatch, Shell, Sprite};
 use super::{bubble, ARG};
 use crate::house_guest::Handoff;
@@ -77,6 +78,7 @@ const ID_SLIDE_FREQ: u32 = 200;
 const ID_DESIGN: u32 = 195;
 const ID_GUESTS: u32 = 205;
 const ID_GUEST_FREQ: u32 = 206;
+const ID_TREES: u32 = 207;
 pub const ID_GUEST_NOW: u32 = 209;
 pub const ID_KI: u32 = 300;
 const ID_COMPANION_ADD: u32 = 490;
@@ -147,7 +149,7 @@ pub enum Role {
     Cat(u8),
     /// A toy, by its id.
     Toy(u32),
-    /// Anything that never takes clicks (bubble -1, visitor -2, dragon -3, slide -4).
+    /// Anything that never takes clicks (bubble -1, visitor -2, dragon -3, slide -4, trees -5 and -6).
     Other(isize),
 }
 
@@ -323,6 +325,7 @@ fn doing(kind: Kind, asleep: bool, hidden: bool) -> &'static str {
         Kind::HopOff => tr("ist genervt abgesprungen", "has hopped off, annoyed"),
         Kind::Wonder => tr("wundert sich über ein Fenster", "is wondering about a window"),
         Kind::SniffIcon => tr("beschnuppert ein Symbol", "is sniffing an icon"),
+        Kind::SniffTree => tr("beschnuppert einen wachsenden Baum", "is looking at a growing tree"),
         Kind::PawIcon => tr("tippt ein Symbol mit der Pfote an", "is pawing at an icon"),
         Kind::SitIcon => tr("sitzt bei einem Symbol", "is sitting by an icon"),
         Kind::StalkIcon => tr("belauert ein Symbol", "is stalking an icon"),
@@ -364,6 +367,7 @@ fn cat_settings(c: &Config) -> Settings {
         play_sounds: c.play_sounds,
         quality: c.quality,
         pixel: c.pixel,
+        trees: c.trees,
     }
 }
 
@@ -451,7 +455,8 @@ impl Companion {
         cfg.character = template.character.clone();
         let memory_path = dir.join(format!("katze-{slot}-gedaechtnis.txt"));
         let memory = std::fs::read_to_string(&memory_path).ok();
-        let cat = Cat::new(cat_settings(&cfg), &Self::scale_desk(desk, template.size, cfg.size), memory.as_deref(), now);
+        // Only the main cat's trees grow (one tree for a window is enough).
+        let cat = Cat::new(Settings { trees: false, ..cat_settings(&cfg) }, &Self::scale_desk(desk, template.size, cfg.size), memory.as_deref(), now);
         let sprite = shell.sprite(Role::Cat(slot))?;
         sprite.exclude_from_capture(template.hide_from_capture);
         Ok(Self { slot, cfg, cat, sprite, toy_sprites: Vec::new(), memory_path, pressing: false })
@@ -556,6 +561,7 @@ struct App {
     social_path: PathBuf,
     dragon: Option<DragonHost>,
     slide: Option<SlideHost>,
+    trees: Option<TreeHost>,
     schedule: Schedule,
     /// The menu asked for a guest right now.
     invite_now: bool,
@@ -656,6 +662,10 @@ impl App {
             Ok(s) => Some(s),
             Err(e) => { log(&format!("Slide window: {e}")); None }
         };
+        let trees = match TreeHost::new(&shell, cfg.hide_from_capture) {
+            Ok(t) => Some(t),
+            Err(e) => { log(&format!("Tree windows: {e}")); None }
+        };
         let house_link = if cfg.live_in_cat_house { house::Link::open() } else { None };
         let social_path = dir.join("katze-beziehungen.txt");
         let social = std::fs::read_to_string(&social_path).ok().map_or_else(windmill_cat::encounter::SocialGroup::default, |s| windmill_cat::encounter::SocialGroup::load(&s));
@@ -713,6 +723,7 @@ impl App {
             social_path,
             dragon,
             slide,
+            trees,
             // The first visit: after a while (WINDMILL_KATZE_BESUCH: right away, for tests).
             schedule,
             invite_now: false,
@@ -1031,6 +1042,7 @@ impl App {
             let sound = self.cfg.sounds && self.audio.is_some();
             s.frame(dt, unix_now(), &desk_for_dragon, &cond, self.cfg.coat % COATS.len(), sound);
         }
+        self.draw_trees();
         self.draw();
         self.sound(dt);
         if self.last_save.elapsed() > Duration::from_secs(120) {
@@ -1324,6 +1336,21 @@ impl App {
         }
     }
 
+    /// The growing trees: in their own overlay, never over fullscreen apps, while she is away
+    /// or hidden.
+    fn draw_trees(&mut self) {
+        let visible = self.cfg.trees && self.handoff.is_none() && !(self.input.fullscreen || self.input.away || self.cat.hidden);
+        let Some(t) = self.trees.as_mut() else { return };
+        if t.frame(self.cat.trees(), visible) {
+            // Her windows stay above the trees.
+            self.sprite.raise();
+            for (_, s) in &self.toys {
+                s.raise();
+            }
+            self.bubble.raise();
+        }
+    }
+
     fn draw(&mut self) {
         if self.handoff.is_some() {
             let op = if self.input.fullscreen || self.input.away { 0.0 } else { 1.0 };
@@ -1571,6 +1598,7 @@ impl App {
         }
         if self.cfg.hide_from_capture != old.hide_from_capture {
             if let Some(s) = self.slide.as_ref() { s.exclude_from_capture(self.cfg.hide_from_capture); }
+            if let Some(t) = self.trees.as_ref() { t.exclude_from_capture(self.cfg.hide_from_capture); }
             self.sprite.exclude_from_capture(self.cfg.hide_from_capture);
             for c in &self.companions {
                 c.sprite.exclude_from_capture(self.cfg.hide_from_capture);
@@ -1822,6 +1850,7 @@ impl App {
         }
         set.submenu(tr("Häufigkeit der Besuche", "Visit frequency"), guest_frequency);
         set.item(ID_GUEST_NOW, tr("Jetzt Besuch einladen", "Invite a guest now"), false, false);
+        set.item(ID_TREES, tr("Bäume wachsen lassen, damit sie hohe Fenster erreicht", "Let trees grow so she can reach high windows"), c.trees, false);
         set.item(ID_DRAGON, tr("Seltenen Drachenbesuch erlauben", "Allow rare dragon visits"), c.dragon, false);
         let mut dragon_frequency = Menu::new();
         for (i,(de,en)) in [("Selten", "Rare"), ("Gelegentlich", "Occasional"), ("Etwas öfter", "A little more often")].iter().enumerate() {
@@ -2009,6 +2038,10 @@ impl App {
             ID_GUEST_NOW => {
                 self.invite_now = true;
             }
+            ID_TREES => {
+                c.trees = !c.trees;
+                self.apply(c, true);
+            }
             ID_DRAGON => {
                 c.dragon = !c.dragon;
                 self.apply(c, true);
@@ -2101,6 +2134,7 @@ impl App {
         self.bubble.hide();
         if let Some(d) = self.dragon.as_mut() { d.shutdown(); }
         if let Some(s) = self.slide.as_mut() { s.shutdown(); }
+        if let Some(t) = self.trees.as_mut() { t.shutdown(); }
         self.toys.clear();
         self.sprite.hide();
         self.audio = None;
