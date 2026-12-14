@@ -1456,6 +1456,22 @@ impl Cat {
                 self.img.h = h;
                 let at = self.body.pos + self.shift;
                 self.img_at = (at.x.round() as i32 - foot.0, at.y.round() as i32 - foot.1);
+                // Hanging at an edge after a big jump: the top of the picture (her front paws)
+                // is at the edge, and it moves with her when she slips or pulls herself up.
+                if let Motion::Scramble { at, then, .. } = self.body.motion {
+                    self.img_at.1 = (then.y + self.body.pos.y - at.y).round() as i32 - 2;
+                }
+                // The clinging picture hangs below her paws (hind legs and tail). It never goes
+                // into the ground that she climbs from or to.
+                if matches!(self.body.motion, Motion::Climb { pull, .. } if pull == 0.0) || matches!(self.body.motion, Motion::Scramble { .. }) {
+                    if let Some(i) = self.world.platform_below(v2(self.body.pos.x, self.body.pos.y - 2.0), 0.0) {
+                        let ground = self.world.platforms[i].y.round() as i32;
+                        let bottom = self.img_at.1 + h as i32;
+                        if bottom > ground {
+                            self.img_at.1 -= bottom - ground;
+                        }
+                    }
+                }
                 let side = if left { -1 } else { 1 };
                 self.add_zzz(foot.0 + side * 7 * zoom as i32);
                 return Some(());

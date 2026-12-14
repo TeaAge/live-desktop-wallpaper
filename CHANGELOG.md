@@ -13,6 +13,28 @@ code. Releases are listed newest first. Changes made after the last release are 
 
 ## Unreleased
 
+### 2026-12-14
+
+- **Fix: the climbing cat hangs into the floor** (#34, committed on `v1.2`, owner's report with
+  a screenshot). In 1.4.7 the pixel look showed the climbing picture partly below the taskbar
+  when a climb started or ended at the floor. Also, when a climb started at a window's bottom
+  edge above her feet, the picture stayed up to 130 px below her paws. After a big jump, the
+  hanging picture was about 36 px below the window's top edge.
+  - Cause: the 1.4.7 climb fix moved `Body::pos` by the change of the paws. This kept the
+    distance from where she stood, not from her paws. The clinging picture also hangs below the
+    foot point (hind legs and tail).
+  - `cat/src/body.rs`: during a climb, `pos` is now at a fixed distance from the paws (14 cm
+    below them going up, above them going down). The pull over the edge starts from there.
+  - `cat/src/sim.rs`: the clinging picture never goes below the ground under her. During the
+    hang after a big jump, the top of the picture (the front paws) is at the edge and moves
+    with her when she slips or pulls herself up.
+  - Tested with a temporary probe (three cats, one hour, four seeds): frames with the climbing
+    picture below the floor went from 85 and 17 to 0. Only the planned slip after a missed jump
+    remains. Checked in the pixel-look sheets `film reach:bigjump` and `reach:tree`. All 208
+    `windmill-cat` tests pass.
+  - Not changed: when a window's bottom edge is above her feet, her picture moves up to it when
+    the climb starts (the drawn look does the same).
+
 ## 1.4.7 (released 2026-12-13)
 
 Tag `v1.4.7` from `v1.2`. User notes are in `packaging/release-notes/v1.4.7.md`.

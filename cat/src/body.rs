@@ -589,7 +589,8 @@ impl Body {
                 if pull > 0.0 {
                     // Pulling up over the edge (or hopping off at the bottom).
                     pull += dt / 0.45;
-                    let from = v2(x, end);
+                    // From where her picture was at the end of the climb (see below).
+                    let from = v2(x, end + if down { -14.0 } else { 14.0 } * s);
                     let k = ease(pull.min(1.0));
                     self.pos = from.lerp(then, k) - v2(0.0, (PI * k).sin() * 8.0 * s);
                     self.pitch.step(0.0, 0.12, dt);
@@ -614,12 +615,12 @@ impl Body {
                 } else {
                     let speed = if down && self.sliding { 130.0 } else if self.tree.is_some() { 75.0 } else { 55.0 };
                     let v = speed * s * dt;
-                    let before = y;
                     y = if down { (y + v).min(end) } else { (y - v).max(end) };
-                    // Her position climbs with her paws: the pixel look is drawn at `pos`, and
-                    // without this she stayed at the foot of a trunk or window side and popped
-                    // up at the end.
-                    self.pos.y += y - before;
+                    // Her position stays at a fixed distance from her paws (below them going up,
+                    // above them going down): the pixel look is drawn at `pos`. A climb can start
+                    // higher than her feet (at a window's bottom edge), so the distance is set
+                    // here and not carried along from where she stood.
+                    self.pos = v2(self.pos.x, y + if down { -14.0 } else { 14.0 } * s);
                     if (y - end).abs() < 0.5 {
                         pull = 1e-4;
                     }
